@@ -108,6 +108,41 @@ node --experimental-vm-modules --test tests/*.test.mjs
 
 ---
 
+## Build Installer `.exe` (Windows x64 / amd64) & GitHub Actions
+
+### 1. Cara Build Installer `.exe` Secara Lokal di PC Sendiri
+Dengan Tauri v2, installer Windows `x64` (`amd64`) sudah bawaan (tidak perlu script tambahan):
+```powershell
+npm install
+npm run tauri build
+```
+Setelah selesai, file installer otomatis muncul di:
+- **NSIS Installer (`.exe`):** `src-tauri\target\release\bundle\nsis\YuchiVers_0.1.0_x64-setup.exe`
+- **MSI Installer (`.msi`):** `src-tauri\target\release\bundle\msi\YuchiVers_0.1.0_x64_en-US.msi`
+
+### 2. Cara Kerja GitHub Actions Auto-Release (`.github/workflows/release.yml`)
+**GitHub Actions BUKAN jalan saat orang `git clone` atau download ZIP.**
+GitHub Actions adalah "komputer otomatis milik GitHub di cloud" yang hanya menyala saat **kamu** memicunya dengan salah satu dari 2 cara ini:
+1. **Otomatis saat push tag versi (`v*`):**
+   ```powershell
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+   Begitu tag `v0.1.0` masuk ke GitHub, server Windows milik GitHub otomatis menjalankan `npm ci` + `npm run tauri build`, lalu membuat **Draft Release** berisi file `YuchiVers_0.1.0_x64-setup.exe` siap kamu klik **Publish**.
+2. **Manual lewat tombol di web GitHub:**
+   Buka tab **Actions** → pilih **Build & Release Windows Installer (x64)** → klik **Run workflow**.
+
+### 3. Push Eksperimen ke Branch Baru (Bukan `main`)
+> Catatan: Nama branch Git tidak boleh mengandung spasi, jadi gunakan tanda hubung `-` (misal `YuchiVers-Rust-test`).
+```powershell
+git checkout -b YuchiVers-Rust-test
+git add .
+git commit -m "feat(rust): port io, fonts, translation, onnx ai, and typeset to rust"
+git push -u origin YuchiVers-Rust-test
+```
+
+---
+
 ## Penulis & Lisensi
 
 - **Author:** Bagas
