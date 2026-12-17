@@ -1,78 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static INSTANCE_MUTEX: Mutex<Option<isize>> = Mutex::new(None);
-static BACKEND_JOB: Mutex<Option<isize>> = Mutex::new(None);
-
-pub(crate) fn assign_child_to_kill_on_close_job(child: &Child) {
-    use std::os::windows::io::AsRawHandle;
-
-    #[repr(C)]
-    struct IoCounters {
-        read_op: u64,
-        write_op: u64,
-        other_op: u64,
-        read_tr: u64,
-        write_tr: u64,
-        other_tr: u64,
-    }
-    #[repr(C)]
-    struct JobObjectBasicLimitInformation {
-        per_process_user_time_limit: i64,
-        per_job_user_time_limit: i64,
-        limit_flags: u32,
-        minimum_working_set_size: usize,
-        maximum_working_set_size: usize,
-        active_process_limit: u32,
-        affinity: usize,
-        priority_class: u32,
-        scheduling_class: u32,
-    }
-    #[repr(C)]
-    struct JobObjectExtendedLimitInformation {
-        basic_limit_information: JobObjectBasicLimitInformation,
-        io_info: IoCounters,
-        process_memory_limit: usize,
-        job_memory_limit: usize,
-        peak_process_memory_used: usize,
-        peak_job_memory_used: usize,
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CreateJobObjectW(attrs: *const core::ffi::c_void, name: *const u16) -> isize;
-        fn SetInformationJobObject(job: isize, class: u32, info: *const core::ffi::c_void, len: u32) -> i32;
-        fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
-    }
-
-    let job_handle = {
-        let Ok(mut guard) = BACKEND_JOB.lock() else { return; };
-        if let Some(h) = *guard {
-            h
-        } else {
-            unsafe {
-                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if h == 0 {
-                    return;
-                }
-                let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
-                info.basic_limit_information.limit_flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                let _ = SetInformationJobObject(
-                    h,
-                    9, // JobObjectExtendedLimitInformation
-                    &info as *const _ as *const core::ffi::c_void,
-                    std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
-                );
-                *guard = Some(h);
-                h
-            }
-        }
-    };
-    unsafe {
-        let _ = AssignProcessToJobObject(job_handle, child.as_raw_handle() as isize);
-    }
-}
 
 pub(crate) fn query_system_ram_gb() -> (f64, f64, i64) {
     #[repr(C)]
@@ -271,22 +201,6 @@ pub(crate) fn pick_folder_modern_win32(title: &str, initial_dir: Option<&str>) -
             CoUninitialize();
         }
         Ok(chosen)
-    }
-}
-
-pub(crate) fn current_process_creation_filetime() -> Option<u64> {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentProcess() -> isize;
-        fn GetProcessTimes(process: isize, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
-    }
-    unsafe {
-        let (mut ctime, mut etime, mut ktime, mut utime) = (0u64, 0u64, 0u64, 0u64);
-        if GetProcessTimes(GetCurrentProcess(), &mut ctime, &mut etime, &mut ktime, &mut utime) != 0 {
-            Some(ctime)
-        } else {
-            None
-        }
     }
 }
 

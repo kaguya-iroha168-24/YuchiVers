@@ -3,7 +3,7 @@
 **Local-first Desktop Studio for Manga Cleaning, Digital Image Processing, and Scanlation**  
 Created by **Bagas**
 
-YuchiVers adalah aplikasi desktop Windows berbasis **Tauri 2 + React 19 + TypeScript + FastAPI (Python) + ONNX Runtime** untuk membersihkan teks, melakukan OCR, menerjemahkan, dan menata ulang tipografi halaman manga secara lokal (*local-first*).
+YuchiVers adalah aplikasi desktop Windows **100% Pure Rust + React** berbasis **Tauri 2 + React 19 + TypeScript + Embedded Axum (Rust) + ONNX Runtime (`ort`)** untuk membersihkan teks, melakukan OCR, menerjemahkan, dan menata ulang tipografi halaman manga secara lokal (*local-first*) — **tanpa Python sama sekali**.
 
 ---
 
@@ -12,8 +12,9 @@ YuchiVers adalah aplikasi desktop Windows berbasis **Tauri 2 + React 19 + TypeSc
 ### Prasyarat
 - **Windows 10/11** (dengan WebView2 Runtime)
 - **Git for Windows** (dengan **Git LFS** aktif)
-- **Node.js 20+** & **Python 3.12**
+- **Node.js 20+**
 - **Rust (`rustup` + `cargo`)** & **Microsoft C++ Build Tools** (MSVC)
+*(Tidak butuh Python, pip, atau PyTorch!)*
 
 ### 1. Clone Repositori
 ```powershell
@@ -24,12 +25,8 @@ cd YuchiVers
 
 ### 2. Install Dependensi
 ```powershell
-# Frontend
+# Frontend (dependensi Rust otomatis di-download Cargo dari src-tauri/Cargo.toml)
 npm install
-
-# Backend Python (CPU FastAPI + ONNX Runtime, tanpa PyTorch)
-python -m venv .venv-standalone
-.\.venv-standalone\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 ### 3. Jalankan Aplikasi
@@ -77,18 +74,16 @@ Pilih salah satu cara berikut:
 
 ```text
 ├─ src/               # Frontend React 19 + TypeScript + Vite 7 (Graphite Night + Calm Blue UI)
-├─ src-tauri/         # Desktop shell Rust (Tauri 2 → YuchiVers.exe)
-├─ engine/            # Backend Python
-│  ├─ backend/        # FastAPI + Uvicorn (API, workflow, translation, export)
-│  └─ YuchiClean/     # Inti PCD (inpainting, masking, deteksi, OCR, typesetting)
+├─ src-tauri/         # Backend & Engine 100% Rust (Tauri 2 + Axum + ort ONNX + image + ab_glyph)
+│  └─ src/            # ai/ (ogkalu, ppocr, lama), server/ (axum HTTP/WS), io/, fonts, translation, typeset
 ├─ resources/         # Aset & bobot model lokal
 │  ├─ models/         # Model ONNX lokal (lama, ogkalu, ppocr_v4_en)
 │  ├─ configs/        # Konfigurasi lokal (detection.json, ocr.json)
 │  └─ assets/         # Aset pendukung
-├─ scripts/           # Skrip dev, build/staging rilis, dan worker inferensi
-├─ tests/             # 129 unit test frontend (Node) + unit test backend (Python)
+├─ rust/              # Dokumentasi migrasi (DECISIONS.md, GLOSSARY.md, MAP.md)
+├─ tests/             # Unit test frontend (Node)
 ├─ docs/              # PRD, spesifikasi desain UI, dan dokumen PCD
-└─ Start-YuchiVers-Dev.cmd
+└─ .github/workflows/ # GitHub Actions Auto-Release installer Windows x64 (.exe & .msi)
 ```
 
 ---
@@ -102,8 +97,8 @@ npm run build
 # 2. Frontend unit tests (129 tests)
 node --experimental-vm-modules --test tests/*.test.mjs
 
-# 3. Backend Python unit tests
-.\.venv-standalone\Scripts\python.exe -m unittest tests\test_manual_bridge.py tests\test_ocr_preprocessing_and_ppocr.py tests\test_p0_p1_regressions.py tests\test_release_staging.py
+# 3. Backend & AI Rust unit + integration tests (23 tests termasuk 4 model ONNX)
+cargo test --manifest-path src-tauri\Cargo.toml --lib
 ```
 
 ---

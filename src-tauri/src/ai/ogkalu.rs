@@ -281,13 +281,264 @@ pub fn detect_text_bubbles_in_image(
         raw_candidates.extend(run_tile(&mut session, &rgb, include_free_text, 0)?);
     }
 
-    let boxes = nms_candidates(raw_candidates, 0.55);
+    let deduped = nms_candidates(raw_candidates, 0.55);
+    let boxes: Vec<DetectedBox> = deduped
+        .into_iter()
+        .filter(|b| is_plausible_text_box(&rgb, b.rect, b.label, b.score))
+        .collect();
     Ok(OgkaluDetectionOutput {
         detector: DETECTOR_NAME.to_string(),
         width,
         height,
         boxes,
     })
+}
+
+fn rgb_luma(r: u8, g: u8, b: u8) -> u8 {
+    ((0.299 * r as f32) + (0.587 * g as f32) + (0.114 * b as f32))
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+fn otsu_threshold(gray: &[u8]) -> u8 {
+    if gray.is_empty() {
+        return 128;
+    }
+    let mut hist = [0u64; 256];
+    for &v in gray {
+        hist[v as usize] += 1;
+    }
+    let total = gray.len() as f64;
+    let mut sum_all = 0.0f64;
+    for (i, &c) in hist.iter().enumerate() {
+        sum_all += i as f64 * c as f64;
+    }
+    let mut sum_b = 0.0f64;
+    let mut w_b = 0.0f64;
+    let mut max_var = -1.0f64;
+    let mut best_t = 128u8;
+    for (t, &c) in hist.iter().enumerate() {
+        w_b += c as f64;
+        if w_b <= 0.0 {
+            continue;
+        }
+        let w_f = total - w_b;
+        if w_f <= 0.0 {
+            break;
+        }
+        sum_b += t as f64 * c as f64;
+        let m_b = sum_b / w_b;
+        let m_f = (sum_all - sum_b) / w_f;
+        let diff = m_b - m_f;
+        let var = w_b * w_f * diff * diff;
+        if var > max_var {
+            max_var = var;
+            best_t = t as u8;
+        }
+    }
+    best_t
+}
+
+/// Port of `ogkalu_text._is_plausible_text_box`: rejects artwork outlines,
+/// connected fragments, parallel hatching/blush, hollow emotes, and outer-margin page numbers.
+pub fn is_plausible_text_box(rgb: &RgbImage, rect: Rect, label: i64, score: f32) -> bool {
+    if label == 1 && score >= 0.72 {
+        return true;
+    }
+    let (img_w, img_h) = rgb.dimensions();
+    if rect.w < 8 || rect.h < 8 {
+        return false;
+    }
+    let pad = 12u32;
+    let x0 = rect.x.saturating_sub(pad);
+    let y0 = rect.y.saturating_sub(pad);
+    let x1 = (rect.x + rect.w + pad).min(img_w);
+    let y1 = (rect.y + rect.h + pad).min(img_h);
+    let rw = (x1 - x0) as usize;
+    let rh = (y1 - y0) as usize;
+    if rw == 0 || rh == 0 {
+        return false;
+    }
+
+    let rx0 = (rect.x - x0) as usize;
+    let ry0 = (rect.y - y0) as usize;
+    let rx1 = (rx0 + rect.w as usize).min(rw);
+    let ry1 = (ry0 + rect.h as usize).min(rh);
+    let cw = rx1.saturating_sub(rx0);
+    let ch = ry1.saturating_sub(ry0);
+    if cw == 0 || ch == 0 {
+        return false;
+    }
+
+    let mut roi_gray = vec![0u8; rw * rh];
+    let mut crop_gray = Vec::with_capacity(cw * ch);
+    let mut bright_count = 0usize;
+    for y in 0..rh {
+        for x in 0..rw {
+            let p = rgb.get_pixel(x0 + x as u32, y0 + y as u32).0;
+            let g = rgb_luma(p[0], p[1], p[2]);
+            roi_gray[y * rw + x] = g;
+            if x >= rx0 && x < rx1 && y >= ry0 && y < ry1 {
+                crop_gray.push(g);
+                if g >= 210 {
+                    bright_count += 1;
+                }
+            }
+        }
+    }
+
+    let thresh = otsu_threshold(&crop_gray).clamp(50, 200);
+    // Connected components on ink pixels (<= thresh) in ROI
+    let mut labels = vec![0u32; rw * rh];
+    let mut next_label = 1u32;
+    let mut stack = Vec::new();
+    let mut keep_label = vec![false]; // index 0 = background
+
+    for y in 0..rh {
+        for x in 0..rw {
+            let start = y * rw + x;
+            if labels[start] != 0 || roi_gray[start] > thresh {
+                continue;
+            }
+            let lbl = next_label;
+            next_label += 1;
+            labels[start] = lbl;
+            stack.push((x, y));
+
+            let (mut min_x, mut max_x) = (x, x);
+            let (mut min_y, mut max_y) = (y, y);
+            let mut area = 0usize;
+            while let Some((cx, cy)) = stack.pop() {
+                area += 1;
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
+                for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                    let nx = cx as isize + dx;
+                    let ny = cy as isize + dy;
+                    if nx >= 0 && ny >= 0 && (nx as usize) < rw && (ny as usize) < rh {
+                        let nidx = ny as usize * rw + nx as usize;
+                        if labels[nidx] == 0 && roi_gray[nidx] <= thresh {
+                            labels[nidx] = lbl;
+                            stack.push((nx as usize, ny as usize));
+                        }
+                    }
+                }
+            }
+
+            let touches_outer = min_x == 0 || min_y == 0 || max_x + 1 >= rw || max_y + 1 >= rh;
+            let outside = (rx0.saturating_sub(min_x))
+                .max((max_x + 1).saturating_sub(rx1))
+                .max(ry0.saturating_sub(min_y))
+                .max((max_y + 1).saturating_sub(ry1));
+            let too_big = area as f64 > 0.45 * (rw * rh) as f64;
+            keep_label.push(!touches_outer && outside < 8 && !too_big);
+        }
+    }
+
+    let mut isolated_pixels = 0usize;
+    let mut total_ink_crop = 0usize;
+    for y in ry0..ry1 {
+        for x in rx0..rx1 {
+            let idx = y * rw + x;
+            if roi_gray[idx] <= thresh {
+                total_ink_crop += 1;
+            }
+            let lbl = labels[idx] as usize;
+            if lbl > 0 && keep_label[lbl] {
+                isolated_pixels += 1;
+            }
+        }
+    }
+
+    let box_area = (cw * ch).max(1) as f64;
+    let bright_ratio = bright_count as f64 / box_area;
+    let bright_bubble = label == 1 && score >= 0.50 && bright_ratio >= 0.65;
+    let min_pixels = if bright_bubble { 8 } else { 12 };
+    let min_ratio = if bright_bubble { 0.006 } else { 0.010 };
+    if isolated_pixels < min_pixels || (isolated_pixels as f64 / box_area) < min_ratio {
+        return false;
+    }
+
+    if label == 2 && score >= 0.78 {
+        return true;
+    }
+
+    // Reject connected artwork fragments leaking outside the box
+    let iso_frac = isolated_pixels as f64 / total_ink_crop.max(1) as f64;
+    if label == 2 && score < 0.50 && iso_frac < 0.22 {
+        return false;
+    }
+
+    // Reject bottom outer-margin page numbers in pure white margin
+    if label == 2
+        && score < 0.35
+        && img_h >= 400
+        && (rect.y as f64 / img_h as f64) >= 0.93
+        && (rect.w as f64) <= 0.12 * img_w as f64
+        && (rect.h as f64) <= 0.05 * img_h as f64
+    {
+        let mut ring_total = 0usize;
+        let mut ring_white = 0usize;
+        for y in ry0.saturating_sub(3)..(ry1 + 3).min(rh) {
+            for x in rx0.saturating_sub(3)..(rx1 + 3).min(rw) {
+                if x >= rx0 && x < rx1 && y >= ry0 && y < ry1 {
+                    continue;
+                }
+                ring_total += 1;
+                if roi_gray[y * rw + x] >= 220 {
+                    ring_white += 1;
+                }
+            }
+        }
+        if ring_total > 0 && (ring_white as f64 / ring_total as f64) >= 0.95 {
+            return false;
+        }
+    }
+
+    // Reject parallel hatching / blush strips via Sobel structure tensor coherence
+    if cw >= 3 && ch >= 3 && (rect.w as f64) >= 1.35 * (rect.h as f64) {
+        let mut jxx = 0.0f64;
+        let mut jyy = 0.0f64;
+        let mut jxy = 0.0f64;
+        for y in 1..(ch - 1) {
+            for x in 1..(cw - 1) {
+                let lbl = labels[(ry0 + y) * rw + (rx0 + x)] as usize;
+                if lbl == 0 || !keep_label[lbl] {
+                    continue;
+                }
+                let at = |xx: usize, yy: usize| crop_gray[yy * cw + xx] as f64;
+                let gx = -at(x - 1, y - 1) + at(x + 1, y - 1)
+                    - 2.0 * at(x - 1, y)
+                    + 2.0 * at(x + 1, y)
+                    - at(x - 1, y + 1)
+                    + at(x + 1, y + 1);
+                let gy = -at(x - 1, y - 1) - 2.0 * at(x, y - 1) - at(x + 1, y - 1)
+                    + at(x - 1, y + 1)
+                    + 2.0 * at(x, y + 1)
+                    + at(x + 1, y + 1);
+                jxx += gx * gx;
+                jyy += gy * gy;
+                jxy += gx * gy;
+            }
+        }
+        let denom = jxx + jyy + 1e-6;
+        let coherence = ((jxx - jyy).hypot(2.0 * jxy)) / denom;
+        if coherence >= 0.68 && score < 0.55 {
+            return false;
+        }
+    }
+
+    true
+}
+
+/// Sort manga rects in natural right-to-left, top-to-bottom reading order.
+pub fn manga_rtl_sort_key(rect: [i32; 4], page_height: u32) -> (i32, i32) {
+    let band = ((page_height as f32) * 0.14).max(80.0) as i32;
+    let cy = rect[1] + rect[3] / 2;
+    let cx = rect[0] + rect[2] / 2;
+    (cy / band.max(1), -cx)
 }
 
 #[tauri::command]

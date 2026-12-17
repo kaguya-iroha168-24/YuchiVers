@@ -1,23 +1,13 @@
-use tauri::Manager;
-
-use crate::backend::{
-    ensure_backend_process, frontend_origin, wait_for_backend_healthy, BackendState, Session,
-};
+use crate::backend::{frontend_origin, Session};
+use crate::server::ensure_rust_server;
 #[cfg(windows)]
 use crate::win32;
 
 #[tauri::command]
-pub(crate) async fn bootstrap(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<Session, String> {
-    // Use the actual native URL, including Tauri CLI's built-in dev server.
-    // No token or caller-supplied origin is accepted from React.
-    let origin = frontend_origin(&window.url().map_err(|error| error.to_string())?)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<BackendState>();
-        let (port, session, pid) = ensure_backend_process(&state, Some(&origin))?;
-        wait_for_backend_healthy(&state, port, &session, pid)
-    })
-    .await
-    .map_err(|e| format!("Bootstrap worker failed: {e}"))?
+pub(crate) async fn bootstrap(window: tauri::WebviewWindow) -> Result<Session, String> {
+    // Verify caller is the native local WebView origin, then start/return the embedded Rust axum server.
+    let _origin = frontend_origin(&window.url().map_err(|error| error.to_string())?)?;
+    ensure_rust_server().await
 }
 
 #[tauri::command]

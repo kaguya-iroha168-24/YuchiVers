@@ -1,1 +1,0 @@
-"""GUI-independent image processing."""

@@ -3,21 +3,17 @@ mod backend;
 mod commands;
 mod fonts;
 mod io;
+mod server;
 mod telemetry;
 mod translation;
 mod typeset;
 #[cfg(windows)]
 mod win32;
 
-use backend::{check_webview_profile_available, shutdown_owned_backend, workspace, BackendState};
-#[cfg(not(debug_assertions))]
-use backend::{ensure_backend_process, wait_for_backend_healthy};
-#[cfg(not(debug_assertions))]
-use tauri::Manager;
+use backend::{check_webview_profile_available, workspace};
 
 pub fn run() {
     tauri::Builder::default()
-        .manage(BackendState::default())
         .setup(|app| {
             let root = workspace().map_err(std::io::Error::other)?;
             #[cfg(windows)]
@@ -66,22 +62,11 @@ pub fn run() {
                 #[cfg(not(windows))]
                 return Err(std::io::Error::other(lock_err).into());
             }
-            #[cfg(not(debug_assertions))]
-            if let Some(state) = app.try_state::<BackendState>() {
-                if let Ok((port, session, pid)) = ensure_backend_process(&state, None) {
-                    let app_handle = app.handle().clone();
-                    std::thread::spawn(move || {
-                        if let Some(st) = app_handle.try_state::<BackendState>() {
-                            let _ = wait_for_backend_healthy(&st, port, &session, pid);
-                        }
-                    });
-                }
-            }
+            // Pure Rust mode (ADR-003): embedded axum server starts on demand in ~2ms (no Python spawn).
             let config = app.config().app.windows[0].clone();
             if let Err(error) = tauri::WebviewWindowBuilder::from_config(app, &config)
                 .and_then(|builder| builder.data_directory(data.clone()).build())
             {
-                shutdown_owned_backend(app.handle());
                 #[cfg(windows)]
                 {
                     let (existing_pid, focused) = win32::find_and_focus_same_exe_window();
@@ -123,15 +108,8 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build YuchiVers")
-        .run(|app, event| match event {
-            tauri::RunEvent::WindowEvent {
-                event: tauri::WindowEvent::Destroyed,
-                ..
-            } => {
-                shutdown_owned_backend(app);
-            }
+        .run(|_app, event| match event {
             tauri::RunEvent::Exit => {
-                shutdown_owned_backend(app);
                 #[cfg(windows)]
                 win32::release_instance_mutex();
             }
