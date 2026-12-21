@@ -40,7 +40,7 @@ pub fn run() {
                 );
                 std::process::exit(0);
             }
-            let data = root.join(".cache/webview");
+            let data = backend::writable_data_dir().join("webview");
             if let Err(lock_err) = check_webview_profile_available(&data) {
                 #[cfg(windows)]
                 {
@@ -63,6 +63,8 @@ pub fn run() {
                 return Err(std::io::Error::other(lock_err).into());
             }
             // Pure Rust mode (ADR-003): embedded axum server starts on demand in ~2ms (no Python spawn).
+            #[cfg(windows)]
+            win32::ensure_yui_file_association(&root);
             let config = app.config().app.windows[0].clone();
             if let Err(error) = tauri::WebviewWindowBuilder::from_config(app, &config)
                 .and_then(|builder| builder.data_directory(data.clone()).build())

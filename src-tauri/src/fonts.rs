@@ -96,6 +96,14 @@ fn user_fonts_dir() -> Option<PathBuf> {
 }
 
 fn app_fonts_dir() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let direct = exe_dir.join("resources").join("fonts");
+            if direct.is_dir() {
+                return Some(direct);
+            }
+        }
+    }
     workspace().ok().map(|root| root.join("resources").join("fonts"))
 }
 

@@ -19,12 +19,23 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "fileAssociations": [
+      {
+        "ext": ["yui"],
+        "name": "YuchiVers Manga Project",
+        "description": "YuchiVers Manga Project File",
+        "role": "Editor",
+        "mimeType": "application/x-yuchivers-project"
+      }
+    ],
     "resources": [
-      "../resources/models/**/*"
+      "../resources/models/**/*",
+      "icons/yui-file.ico"
     ],
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "nsis/hooks.nsh"
       }
     }
   }

@@ -1,0 +1,857 @@
+//! 1:1 Rust port of Python `text_regions.py::fit_region_to_bubble_shape` (Chisa-style bubble snapping &
+//! adaptive corner radius) plus non-lexical dot/ellipsis bubble detection so vertical `⋮⋮⋮⋮` / `......?`
+//! manga art is preserved untouched instead of erased into empty bubbles.
+
+use image::RgbImage;
+use std::collections::VecDeque;
+
+fn rgb_luma(r: u8, g: u8, b: u8) -> u8 {
+    ((0.299 * r as f32) + (0.587 * g as f32) + (0.114 * b as f32))
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+/// Pairwise overlap ratios `(iou, containment_of_a_in_b)` matching `suggestions.py::overlap`.
+fn rect_overlap(a: [i32; 4], b: [i32; 4]) -> (f32, f32) {
+    let ax1 = a[0] + a[2];
+    let ay1 = a[1] + a[3];
+    let bx1 = b[0] + b[2];
+    let by1 = b[1] + b[3];
+    let ix = (ax1.min(bx1) - a[0].max(b[0])).max(0) as f32;
+    let iy = (ay1.min(by1) - a[1].max(b[1])).max(0) as f32;
+    let inter = ix * iy;
+    if inter <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let aa = (a[2].max(1) as f32) * (a[3].max(1) as f32);
+    let ba = (b[2].max(1) as f32) * (b[3].max(1) as f32);
+    let union = (aa + ba - inter).max(1.0);
+    (inter / union, inter / aa.min(ba).max(1.0))
+}
+
+fn clamp_expansion_against_siblings(
+    orig: [i32; 4],
+    lim_local: (i32, i32, i32, i32),
+    x0: i32,
+    y0: i32,
+    siblings: &[[i32; 4]],
+) -> (i32, i32, i32, i32) {
+    if siblings.is_empty() {
+        return lim_local;
+    }
+    let [ox, oy, ow, oh] = orig;
+    let (ox1, oy1) = (ox + ow, oy + oh);
+    let (mut px0, mut py0, mut px1, mut py1) = (
+        x0 + lim_local.0,
+        y0 + lim_local.1,
+        x0 + lim_local.2,
+        y0 + lim_local.3,
+    );
+    let gap = 2;
+    for &sib in siblings {
+        let [sx, sy, sw, sh] = sib;
+        if sw <= 0 || sh <= 0 {
+            continue;
+        }
+        let (sx1, sy1) = (sx + sw, sy + sh);
+        let o_ix = (ox1.min(sx1) - ox.max(sx)).max(0) as f32;
+        let o_iy = (oy1.min(sy1) - oy.max(sy)).max(0) as f32;
+        if (o_ix * o_iy) / (ow * oh).min(sw * sh).max(1) as f32 >= 0.25 {
+            continue;
+        }
+        if px1 <= sx - gap || px0 >= sx1 + gap || py1 <= sy - gap || py0 >= sy1 + gap {
+            continue;
+        }
+        let sep_left = sx - ox1;
+        let sep_right = ox - sx1;
+        let sep_top = sy - oy1;
+        let sep_bottom = oy - sy1;
+        let best_h = sep_left.max(sep_right);
+        let best_v = sep_top.max(sep_bottom);
+        if best_h >= best_v {
+            if sep_left >= sep_right {
+                let limit_r = if sep_left > 0 {
+                    (sx - gap).min((ox1 + sx) / 2)
+                } else {
+                    sx - gap
+                };
+                px1 = px1.min(ox1.max(limit_r));
+            } else {
+                let limit_l = if sep_right > 0 {
+                    (sx1 + gap).max((sx1 + ox) / 2)
+                } else {
+                    sx1 + gap
+                };
+                px0 = px0.max(ox.min(limit_l));
+            }
+        } else if sep_top >= sep_bottom {
+            let limit_b = if sep_top > 0 {
+                (sy - gap).min((oy1 + sy) / 2)
+            } else {
+                sy - gap
+            };
+            py1 = py1.min(oy1.max(limit_b));
+        } else {
+            let limit_t = if sep_bottom > 0 {
+                (sy1 + gap).max((sy1 + oy) / 2)
+            } else {
+                sy1 + gap
+            };
+            py0 = py0.max(oy.min(limit_t));
+        }
+    }
+    (px0 - x0, py0 - y0, px1 - x0, py1 - y0)
+}
+
+fn dilate_square(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+    if radius == 0 {
+        return src.to_vec();
+    }
+    let mut tmp = vec![0u8; w * h];
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius).min(w - 1);
+            let mut hit = 0u8;
+            for xx in x0..=x1 {
+                if src[row + xx] > 0 {
+                    hit = 255;
+                    break;
+                }
+            }
+            tmp[row + x] = hit;
+        }
+    }
+    let mut out = vec![0u8; w * h];
+    for y in 0..h {
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius).min(h - 1);
+        for x in 0..w {
+            let mut hit = 0u8;
+            for yy in y0..=y1 {
+                if tmp[yy * w + x] > 0 {
+                    hit = 255;
+                    break;
+                }
+            }
+            out[y * w + x] = hit;
+        }
+    }
+    out
+}
+
+fn morph_open_ellipse(src: &[u8], w: usize, h: usize, ksize: usize) -> Vec<u8> {
+    let r = ksize / 2;
+    if r == 0 {
+        return src.to_vec();
+    }
+    let r2 = (r * r) as isize;
+    let mut offsets = Vec::new();
+    for dy in -(r as isize)..=(r as isize) {
+        for dx in -(r as isize)..=(r as isize) {
+            if dx * dx + dy * dy <= r2 {
+                offsets.push((dx, dy));
+            }
+        }
+    }
+    // Erode
+    let mut eroded = vec![0u8; w * h];
+    for y in r..h.saturating_sub(r) {
+        for x in r..w.saturating_sub(r) {
+            if src[y * w + x] == 0 {
+                continue;
+            }
+            let mut all = true;
+            for &(dx, dy) in &offsets {
+                let nx = (x as isize + dx) as usize;
+                let ny = (y as isize + dy) as usize;
+                if src[ny * w + nx] == 0 {
+                    all = false;
+                    break;
+                }
+            }
+            if all {
+                eroded[y * w + x] = 255;
+            }
+        }
+    }
+    // Dilate
+    let mut opened = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            if eroded[y * w + x] == 0 {
+                continue;
+            }
+            for &(dx, dy) in &offsets {
+                let nx = x as isize + dx;
+                let ny = y as isize + dy;
+                if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                    opened[ny as usize * w + nx as usize] = 255;
+                }
+            }
+        }
+    }
+    opened
+}
+
+fn connected_components_8(mask: &[u8], w: usize, h: usize) -> (Vec<i32>, Vec<(usize, usize, usize, usize, usize)>) {
+    let n = w * h;
+    let mut labels = vec![0i32; n];
+    // index 0 is unused placeholder; real labels start at 1
+    let mut stats = vec![(0usize, 0usize, 0usize, 0usize, 0usize)];
+    let mut queue = VecDeque::new();
+    let mut cur = 0i32;
+
+    for sy in 0..h {
+        for sx in 0..w {
+            let start = sy * w + sx;
+            if mask[start] == 0 || labels[start] != 0 {
+                continue;
+            }
+            cur += 1;
+            labels[start] = cur;
+            queue.clear();
+            queue.push_back((sx, sy));
+            let (mut min_x, mut max_x) = (sx, sx);
+            let (mut min_y, mut max_y) = (sy, sy);
+            let mut area = 0usize;
+            while let Some((cx, cy)) = queue.pop_front() {
+                area += 1;
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = cx as isize + dx;
+                        let ny = cy as isize + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                            let ni = ny as usize * w + nx as usize;
+                            if mask[ni] > 0 && labels[ni] == 0 {
+                                labels[ni] = cur;
+                                queue.push_back((nx as usize, ny as usize));
+                            }
+                        }
+                    }
+                }
+            }
+            stats.push((min_x, min_y, max_x - min_x + 1, max_y - min_y + 1, area));
+        }
+    }
+    (labels, stats)
+}
+
+fn inside_rounded_rect(x: usize, y: usize, w: usize, h: usize, r: usize) -> bool {
+    if r == 0 {
+        return true;
+    }
+    let r = r.min(w / 2).min(h / 2);
+    if (x >= r && x < w - r) || (y >= r && y < h - r) {
+        return true;
+    }
+    let cx = if x < r { r } else { w - 1 - r };
+    let cy = if y < r { r } else { h - 1 - r };
+    let dx = x as isize - cx as isize;
+    let dy = y as isize - cy as isize;
+    dx * dx + dy * dy <= (r * r) as isize
+}
+
+/// 1:1 port of Python `text_regions.py::fit_region_to_bubble_shape`:
+/// Expands tight Ogkalu text boxes to hug the enclosing speech bubble cavity (stopping cleanly
+/// before sibling boxes in double bubbles) and computes adaptive Chisa-style rounded corners.
+pub(crate) fn fit_region_to_bubble_shape(
+    img: &RgbImage,
+    rect: [i32; 4],
+    sibling_rects: &[[i32; 4]],
+) -> ([i32; 4], String, Option<f32>) {
+    let [x, y, w, h] = rect;
+    let min_dim = w.min(h);
+    if min_dim < 12 {
+        return (rect, "rect".to_string(), None);
+    }
+    let (img_w, img_h) = img.dimensions();
+    let pad = ((w.max(h) as f32 * 0.85) as i32).clamp(72, 160);
+    let x0 = (x - pad).max(0);
+    let y0 = (y - pad).max(0);
+    let x1 = (x + w + pad).min(img_w as i32);
+    let y1 = (y + h + pad).min(img_h as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return (rect, "rect".to_string(), None);
+    }
+    let rw = (x1 - x0) as usize;
+    let rh = (y1 - y0) as usize;
+    let rx0 = (x - x0) as usize;
+    let ry0 = (y - y0) as usize;
+    let rx1 = (rx0 + w as usize).min(rw);
+    let ry1 = (ry0 + h as usize).min(rh);
+
+    let mut gray = vec![255u8; rw * rh];
+    let mut bright_inner = 0usize;
+    let mut inner_total = 0usize;
+    for yy in 0..rh {
+        for xx in 0..rw {
+            let p = img.get_pixel((x0 as usize + xx) as u32, (y0 as usize + yy) as u32);
+            let l = rgb_luma(p[0], p[1], p[2]);
+            gray[yy * rw + xx] = l;
+            if xx >= rx0 && xx < rx1 && yy >= ry0 && yy < ry1 {
+                inner_total += 1;
+                if l >= 210 {
+                    bright_inner += 1;
+                }
+            }
+        }
+    }
+    if inner_total == 0 || (bright_inner as f32 / inner_total as f32) < 0.45 {
+        return (rect, "rect".to_string(), None);
+    }
+
+    let ink: Vec<u8> = gray.iter().map(|&g| if g < 175 { 255 } else { 0 }).collect();
+    let (labels, stats) = connected_components_8(&ink, rw, rh);
+    let mut is_struct = vec![false; stats.len()];
+    let roi_area = (rw * rh) as f32;
+    for (lbl, &(cx, cy, cw, ch, area)) in stats.iter().enumerate().skip(1) {
+        let touches_outer = cx == 0 || cy == 0 || cx + cw >= rw || cy + ch >= rh;
+        let out_l = rx0.saturating_sub(cx);
+        let out_r = (cx + cw).saturating_sub(rx1);
+        let out_t = ry0.saturating_sub(cy);
+        let out_b = (cy + ch).saturating_sub(ry1);
+        let outside = out_l.max(out_r).max(out_t).max(out_b);
+        let is_long = (cw as f32 >= 0.72 * w as f32) || (ch as f32 >= 0.72 * h as f32);
+        if touches_outer
+            || outside >= 8
+            || (is_long && outside >= 3)
+            || (area as f32 > 0.35 * roi_area)
+        {
+            is_struct[lbl] = true;
+        }
+    }
+    let struct_mask: Vec<u8> = labels
+        .iter()
+        .map(|&l| if l > 0 && is_struct[l as usize] { 255 } else { 0 })
+        .collect();
+
+    let cy_c = (ry0 + (h as usize) / 2).min(rh - 1);
+    let cx_c = (rx0 + (w as usize) / 2).min(rw - 1);
+    let max_comp_area = ((7.5 * (w as f32) * (h as f32)) as usize).max(65000);
+
+    let mut matched: Option<(Vec<u8>, Vec<u8>, usize, (usize, usize, usize, usize, usize))> = None;
+    for radius in [1usize, 2usize] {
+        let wall = dilate_square(&struct_mask, rw, rh, radius);
+        let open_space: Vec<u8> = wall.iter().map(|&v| if v == 0 { 255 } else { 0 }).collect();
+        let (clabels, cstats) = connected_components_8(&open_space, rw, rh);
+        let mut center_lbl = clabels[cy_c * rw + cx_c];
+        if center_lbl == 0 {
+            let mut counts: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
+            for yy in ry0..ry1 {
+                for xx in rx0..rx1 {
+                    let l = clabels[yy * rw + xx];
+                    if l > 0 {
+                        *counts.entry(l).or_insert(0) += 1;
+                    }
+                }
+            }
+            if let Some((&best_l, _)) = counts.iter().max_by_key(|(_, &c)| c) {
+                center_lbl = best_l;
+            } else {
+                continue;
+            }
+        }
+        let st = cstats[center_lbl as usize];
+        let comp: Vec<u8> = clabels
+            .iter()
+            .map(|&l| if l == center_lbl { 255 } else { 0 })
+            .collect();
+        let touch_top = (0..rw).any(|xx| comp[xx] > 0) as usize;
+        let touch_bot = (0..rw).any(|xx| comp[(rh - 1) * rw + xx] > 0) as usize;
+        let touch_left = (0..rh).any(|yy| comp[yy * rw] > 0) as usize;
+        let touch_right = (0..rh).any(|yy| comp[yy * rw + (rw - 1)] > 0) as usize;
+        let edge_touches = touch_top + touch_bot + touch_left + touch_right;
+        if edge_touches <= 2 && st.4 <= max_comp_area {
+            matched = Some((comp, wall, edge_touches, st));
+            break;
+        }
+    }
+
+    let Some((matched_comp, matched_wall, matched_edge_touches, (bx_c, by_c, bw_c, bh_c, comp_area))) =
+        matched
+    else {
+        return (rect, "rect".to_string(), None);
+    };
+
+    let rectangularity = comp_area as f32 / (bw_c * bh_c).max(1) as f32;
+    let is_sharp_rect = rectangularity >= 0.89;
+
+    let mut fx0 = rx0 as i32;
+    let mut fy0 = ry0 as i32;
+    let mut fx1 = rx1 as i32;
+    let mut fy1 = ry1 as i32;
+
+    if matched_edge_touches == 0 && bw_c >= 12 && bh_c >= 12 {
+        let box_area = (w * h).max(1) as f32;
+        let mut orig_ink_px = 0usize;
+        let mut comp_ink_px = 0usize;
+        for yy in ry0..ry1 {
+            for xx in rx0..rx1 {
+                let idx = yy * rw + xx;
+                if ink[idx] > 0 && matched_wall[idx] == 0 {
+                    orig_ink_px += 1;
+                    if matched_comp[idx] > 0 {
+                        comp_ink_px += 1;
+                    }
+                }
+            }
+        }
+        let ink_enclosed = orig_ink_px == 0 || (comp_ink_px as f32 >= 0.85 * orig_ink_px as f32);
+
+        if ink_enclosed {
+            let (mut body_x, mut body_y, mut body_w, mut body_h) = (bx_c, by_c, bw_c, bh_c);
+            if !is_sharp_rect {
+                let tk = ((bw_c.min(bh_c) / 4) | 1).clamp(5, 15);
+                let core = morph_open_ellipse(&matched_comp, rw, rh, tk);
+                let (core_labels, core_stats) = connected_components_8(&core, rw, rh);
+                if let Some((best_lbl, &(cx2, cy2, cw2, ch2, carea))) = core_stats
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .max_by_key(|(_, s)| s.4)
+                {
+                    if carea as f32 >= 0.55 * comp_area as f32 {
+                        let mut core_ink = 0usize;
+                        for yy in cy2..(cy2 + ch2).min(rh) {
+                            for xx in cx2..(cx2 + cw2).min(rw) {
+                                let idx = yy * rw + xx;
+                                if ink[idx] > 0
+                                    && matched_wall[idx] == 0
+                                    && core_labels[idx] == best_lbl as i32
+                                {
+                                    core_ink += 1;
+                                }
+                            }
+                        }
+                        if orig_ink_px == 0 || (core_ink as f32 >= 0.90 * comp_ink_px as f32) {
+                            body_x = cx2;
+                            body_y = cy2;
+                            body_w = cw2;
+                            body_h = ch2;
+                        }
+                    }
+                }
+            }
+
+            let inset = if is_sharp_rect { 2i32 } else { 1i32 };
+            let lim_x0 = (body_x as i32 + inset).min(rw as i32 - 8).max(0);
+            let lim_y0 = (body_y as i32 + inset).min(rh as i32 - 8).max(0);
+            let lim_x1 = (body_x as i32 + body_w as i32 - inset).max(lim_x0 + 8).min(rw as i32);
+            let lim_y1 = (body_y as i32 + body_h as i32 - inset).max(lim_y0 + 8).min(rh as i32);
+
+            // Clamp sides that leaked past black walls
+            let cl_x0 = (rx0 as i32).max(lim_x0);
+            let cl_y0 = (ry0 as i32).max(lim_y0);
+            let cl_x1 = (rx1 as i32).min(lim_x1);
+            let cl_y1 = (ry1 as i32).min(lim_y1);
+            if cl_x1 - cl_x0 >= 8 && cl_y1 - cl_y0 >= 8 {
+                let mut c_ink = 0usize;
+                for yy in cl_y0 as usize..cl_y1 as usize {
+                    for xx in cl_x0 as usize..cl_x1 as usize {
+                        let idx = yy * rw + xx;
+                        if ink[idx] > 0 && matched_wall[idx] == 0 {
+                            c_ink += 1;
+                        }
+                    }
+                }
+                if orig_ink_px == 0 || (c_ink as f32 >= 0.92 * comp_ink_px as f32) {
+                    fx0 = cl_x0;
+                    fy0 = cl_y0;
+                    fx1 = cl_x1;
+                    fy1 = cl_y1;
+                }
+            }
+
+            // Gently expand to match full bubble interior while respecting sibling text boxes
+            let (exp_x0, exp_y0, exp_x1, exp_y1) = clamp_expansion_against_siblings(
+                rect,
+                (lim_x0, lim_y0, lim_x1, lim_y1),
+                x0,
+                y0,
+                sibling_rects,
+            );
+            let exp_w = exp_x1 - exp_x0;
+            let exp_h = exp_y1 - exp_y0;
+            let body_area = (exp_w.max(1) * exp_h.max(1)) as f32;
+            let max_area_mult = if is_sharp_rect { 2.8 } else { 14.0 };
+            let max_dim_mult = if is_sharp_rect { 1.8 } else { 5.0 };
+            if exp_w >= 8
+                && exp_h >= 8
+                && body_area <= (box_area * max_area_mult).min(90_000.0)
+                && (exp_w as f32) <= (w as f32) * max_dim_mult
+                && (exp_h as f32) <= (h as f32) * max_dim_mult
+                && exp_x0 <= rx0 as i32 + 6
+                && exp_x1 >= rx1 as i32 - 6
+                && exp_y0 <= ry0 as i32 + 6
+                && exp_y1 >= ry1 as i32 - 6
+            {
+                let cand_page = [x0 + exp_x0, y0 + exp_y0, exp_w, exp_h];
+                let mut sib_collision = false;
+                for &sib in sibling_rects {
+                    if sib[2] <= 0 || sib[3] <= 0 {
+                        continue;
+                    }
+                    if rect_overlap(rect, sib).1 >= 0.25 {
+                        continue;
+                    }
+                    if rect_overlap(cand_page, sib).1 >= 0.05 {
+                        sib_collision = true;
+                        break;
+                    }
+                }
+                if !sib_collision {
+                    let mut exp_ink = 0usize;
+                    for yy in (exp_y0.max(0) as usize)..(exp_y1.min(rh as i32) as usize) {
+                        for xx in (exp_x0.max(0) as usize)..(exp_x1.min(rw as i32) as usize) {
+                            let idx = yy * rw + xx;
+                            if ink[idx] > 0 && matched_wall[idx] == 0 {
+                                exp_ink += 1;
+                            }
+                        }
+                    }
+                    let max_exp_ink = (orig_ink_px + 24).max((orig_ink_px as f32 * 1.18) as usize);
+                    if exp_ink <= max_exp_ink {
+                        fx0 = exp_x0.max(0);
+                        fy0 = exp_y0.max(0);
+                        fx1 = exp_x1.min(rw as i32);
+                        fy1 = exp_y1.min(rh as i32);
+                    }
+                }
+            }
+        }
+    }
+
+    let fitted = [
+        (x0 + fx0).clamp(0, img_w as i32 - 8),
+        (y0 + fy0).clamp(0, img_h as i32 - 8),
+        (fx1 - fx0).max(8).min(img_w as i32 - (x0 + fx0).max(0)),
+        (fy1 - fy0).max(8).min(img_h as i32 - (y0 + fy0).max(0)),
+    ];
+    if is_sharp_rect {
+        return (fitted, "rect".to_string(), Some(0.0));
+    }
+
+    // Adaptive Chisa-style rounded corner radius (never clips >2 glyph pixels)
+    let bw_local = (fx1 - fx0).max(1) as usize;
+    let bh_local = (fy1 - fy0).max(1) as usize;
+    let min_local = bw_local.min(bh_local);
+    let mut total_glyph = 0usize;
+    let mut comp_inside = 0usize;
+    let mut any_wall = false;
+    for ly in 0..bh_local {
+        for lx in 0..bw_local {
+            let idx = (fy0 as usize + ly) * rw + (fx0 as usize + lx);
+            if matched_comp[idx] > 0 {
+                comp_inside += 1;
+            }
+            if matched_wall[idx] > 0 {
+                any_wall = true;
+            } else if ink[idx] > 0 {
+                total_glyph += 1;
+            }
+        }
+    }
+
+    let fracs = [0.08f32, 0.12, 0.16, 0.22, 0.275, 0.32, 0.375, 0.425, 0.475];
+    let mut r_tiers: Vec<usize> = fracs
+        .iter()
+        .map(|&f| ((min_local as f32 * f).round() as usize).max(3))
+        .filter(|&r| r <= min_local / 2)
+        .collect();
+    r_tiers.sort_unstable();
+    r_tiers.dedup();
+    if r_tiers.is_empty() {
+        return (
+            fitted,
+            "rounded".to_string(),
+            Some(((min_local as f32 * 0.16).round()).max(3.0)),
+        );
+    }
+
+    let clipped_glyphs = |r_try: usize| -> usize {
+        if total_glyph == 0 {
+            return 0;
+        }
+        let mut clipped = 0usize;
+        for ly in 0..bh_local {
+            for lx in 0..bw_local {
+                let idx = (fy0 as usize + ly) * rw + (fx0 as usize + lx);
+                if matched_wall[idx] == 0 && ink[idx] > 0 && !inside_rounded_rect(lx, ly, bw_local, bh_local, r_try) {
+                    clipped += 1;
+                    if clipped > 2 {
+                        return clipped;
+                    }
+                }
+            }
+        }
+        clipped
+    };
+
+    let local_area = (bw_local * bh_local).max(1) as f32;
+    let comp_fill = comp_inside as f32 / local_area;
+
+    if comp_fill >= 0.96 && !any_wall {
+        let target_frac = if rectangularity <= 0.81 {
+            0.475
+        } else if rectangularity <= 0.85 {
+            0.375
+        } else {
+            0.275
+        };
+        let target_r = (min_local as f32 * target_frac).round() as usize;
+        let mut best_r: Option<usize> = None;
+        for &r_try in &r_tiers {
+            if r_try > target_r {
+                break;
+            }
+            if clipped_glyphs(r_try) > 2 {
+                continue;
+            }
+            best_r = Some(r_try);
+        }
+        if let Some(r) = best_r {
+            return (fitted, "rounded".to_string(), Some(r as f32));
+        }
+        return (fitted, "rect".to_string(), Some(0.0));
+    }
+
+    let mut best_r: Option<usize> = None;
+    let mut best_score = f32::NEG_INFINITY;
+    for &r_try in &r_tiers {
+        if clipped_glyphs(r_try) > 2 {
+            continue;
+        }
+        let mut inter = 0usize;
+        let mut union = 0usize;
+        let mut wall_ov = 0usize;
+        for ly in 0..bh_local {
+            for lx in 0..bw_local {
+                let idx = (fy0 as usize + ly) * rw + (fx0 as usize + lx);
+                let in_r = inside_rounded_rect(lx, ly, bw_local, bh_local, r_try);
+                let in_c = matched_comp[idx] > 0;
+                if in_r && in_c {
+                    inter += 1;
+                }
+                if in_r || in_c {
+                    union += 1;
+                }
+                if in_r && matched_wall[idx] > 0 {
+                    wall_ov += 1;
+                }
+            }
+        }
+        let iou = inter as f32 / union.max(1) as f32;
+        let score = iou - 2.2 * (wall_ov as f32 / local_area);
+        if score > best_score {
+            best_score = score;
+            best_r = Some(r_try);
+        }
+    }
+
+    match best_r {
+        Some(r) => (fitted, "rounded".to_string(), Some(r as f32)),
+        None => (fitted, "rect".to_string(), Some(0.0)),
+    }
+}
+
+/// Detect non-lexical pure-dot / vertical-ellipsis bubbles (e.g. `⋮⋮⋮⋮`, `........`, `......?`)
+/// so Auto-Clean preserves the original manga dots intact and Manual Bridge skips them instead
+/// of leaving empty erased bubbles or horizontal dots.
+pub(crate) fn is_non_lexical_symbol_crop(img: &RgbImage, rect: [i32; 4]) -> bool {
+    let (iw, ih) = img.dimensions();
+    let x0 = rect[0].max(0) as u32;
+    let y0 = rect[1].max(0) as u32;
+    let w = (rect[2].max(1) as u32).min(iw.saturating_sub(x0)) as usize;
+    let h = (rect[3].max(1) as u32).min(ih.saturating_sub(y0)) as usize;
+    if w < 6 || h < 6 {
+        return false;
+    }
+
+    let mut ink = vec![0u8; w * h];
+    let mut bright = 0usize;
+    for yy in 0..h {
+        for xx in 0..w {
+            let p = img.get_pixel(x0 + xx as u32, y0 + yy as u32);
+            let l = rgb_luma(p[0], p[1], p[2]);
+            if l >= 200 {
+                bright += 1;
+            }
+            if l < 155 {
+                ink[yy * w + xx] = 255;
+            }
+        }
+    }
+    if (bright as f32 / (w * h) as f32) < 0.55 {
+        return false;
+    }
+
+    let (_labels, stats) = connected_components_8(&ink, w, h);
+    // Keep only isolated interior components (ignore bubble wall edges touching crop border)
+    let mut comps: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+    for &(cx, cy, cw, ch, area) in stats.iter().skip(1) {
+        if area < 3 {
+            continue;
+        }
+        let touches_border = cx == 0 || cy == 0 || cx + cw >= w || cy + ch >= h;
+        if touches_border && (cw >= w / 2 || ch >= h / 2 || area > (w * h) / 6) {
+            continue;
+        }
+        comps.push((cx, cy, cw, ch, area));
+    }
+    if comps.len() < 3 {
+        return false;
+    }
+
+    let mut dot_count = 0usize;
+    let mut min_cx = f32::MAX;
+    let mut max_cx = f32::MIN;
+    let mut min_cy = f32::MAX;
+    let mut max_cy = f32::MIN;
+
+    for &(cx, cy, cw, ch, area) in &comps {
+        let mid_x = cx as f32 + cw as f32 * 0.5;
+        let mid_y = cy as f32 + ch as f32 * 0.5;
+        min_cx = min_cx.min(mid_x);
+        max_cx = max_cx.max(mid_x);
+        min_cy = min_cy.min(mid_y);
+        max_cy = max_cy.max(mid_y);
+
+        let fill = area as f32 / (cw * ch).max(1) as f32;
+        let aspect = cw as f32 / ch.max(1) as f32;
+        if cw <= 13 && ch <= 13 && cw >= 2 && ch >= 2 && area <= 115 && fill >= 0.42 && (0.45..=2.2).contains(&aspect) {
+            dot_count += 1;
+        }
+    }
+
+    let x_spread = (max_cx - min_cx).max(0.0);
+    let y_spread = (max_cy - min_cy).max(0.0);
+    let col_aligned = y_spread >= 14.0 && x_spread <= (h as f32 * 0.25).clamp(12.0, 22.0);
+    let row_aligned = x_spread >= 14.0 && y_spread <= (w as f32 * 0.25).clamp(12.0, 22.0);
+    if !col_aligned && !row_aligned {
+        return false;
+    }
+
+    let non_dots = comps.len().saturating_sub(dot_count);
+    // Pure dots (`⋮⋮⋮⋮`, `........`) OR dots + single trailing `?` / `!` (`......?` has 1 curved stem + dot)
+    dot_count >= 3 && (non_dots == 0 || (col_aligned && non_dots <= 2 && dot_count >= 4))
+}
+
+/// Returns true for pure punctuation / ellipsis / musical-note non-translatable text.
+pub(crate) fn is_non_lexical_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.chars().all(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '.' | '…'
+                    | '!'
+                    | '?'
+                    | '-'
+                    | '—'
+                    | '–'
+                    | '―'
+                    | '~'
+                    | '・'
+                    | '。'
+                    | '、'
+                    | '「'
+                    | '」'
+                    | '『'
+                    | '』'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '！'
+                    | '？'
+                    | '♪'
+                    | '♫'
+                    | '♩'
+                    | '♬'
+                    | '♡'
+                    | '♥'
+                    | '★'
+                    | '☆'
+            )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgb;
+
+    #[test]
+    fn detects_vertical_ellipsis_dots_but_not_real_text() {
+        // Synthetic vertical bubble with 8 round dots stacked in a column (like Screenshot 5/6)
+        let mut img = RgbImage::from_pixel(60, 180, Rgb([255, 255, 255]));
+        for i in 0..8 {
+            let cy = 20 + i * 18;
+            for dy in -2i32..=2 {
+                for dx in -2i32..=2 {
+                    if dx * dx + dy * dy <= 5 {
+                        img.put_pixel((30 + dx) as u32, (cy + dy) as u32, Rgb([15, 15, 15]));
+                    }
+                }
+            }
+        }
+        assert!(is_non_lexical_symbol_crop(&img, [4, 4, 52, 172]));
+
+        // Synthetic wide block of regular letter strokes (not tiny round dots) must NOT trigger
+        let mut text_img = RgbImage::from_pixel(120, 80, Rgb([255, 255, 255]));
+        for x in [18u32, 42, 66, 90] {
+            for y in 20..44 {
+                text_img.put_pixel(x, y, Rgb([15, 15, 15]));
+                text_img.put_pixel(x + 1, y, Rgb([15, 15, 15]));
+            }
+            for xx in x..x + 14 {
+                text_img.put_pixel(xx, 32, Rgb([15, 15, 15]));
+            }
+        }
+        assert!(!is_non_lexical_symbol_crop(&text_img, [4, 4, 112, 72]));
+    }
+
+    #[test]
+    fn fits_tight_box_to_enclosed_oval_bubble_with_rounded_corners() {
+        let mut img = RgbImage::from_pixel(220, 220, Rgb([255, 255, 255]));
+        // Draw dark oval bubble wall centered at (110,110), rx=65, ry=80
+        for y in 0..220i32 {
+            for x in 0..220i32 {
+                let dx = (x - 110) as f32 / 65.0;
+                let dy = (y - 110) as f32 / 80.0;
+                let d = dx * dx + dy * dy;
+                if (0.88..=1.08).contains(&d) {
+                    img.put_pixel(x as u32, y as u32, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        // Small glyph block inside center
+        for y in 95..125 {
+            for x in 90..130 {
+                if (x + y) % 4 == 0 {
+                    img.put_pixel(x, y, Rgb([20, 20, 20]));
+                }
+            }
+        }
+        let tight = [88, 92, 44, 36];
+        let (fitted, shape, rad) = fit_region_to_bubble_shape(&img, tight, &[]);
+        assert_eq!(shape, "rounded");
+        assert!(rad.unwrap_or(0.0) >= 8.0, "oval bubble should get rounded corner radius, got {rad:?}");
+        assert!(
+            fitted[2] > tight[2] + 30 && fitted[3] > tight[3] + 40,
+            "tight text box should expand to hug oval bubble interior, got {fitted:?}"
+        );
+    }
+}

@@ -1,5 +1,4 @@
 use base64::Engine;
-use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{GrayImage, RgbImage};
 use serde::{Deserialize, Serialize};
@@ -92,28 +91,70 @@ pub struct DialogueStyleDto {
     pub stroke_color: Option<String>,
 }
 
+fn default_true_bool() -> bool {
+    true
+}
+fn default_font_family() -> String {
+    "Komika Text Tight".to_string()
+}
+fn default_font_size() -> f32 {
+    22.0
+}
+fn default_font_weight() -> u16 {
+    400
+}
+fn default_min_font_size() -> f32 {
+    8.0
+}
+fn default_text_color() -> String {
+    "#141418".to_string()
+}
+fn default_alignment() -> String {
+    "center".to_string()
+}
+fn default_padding() -> f32 {
+    6.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DialogueDto {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub text: String,
+    #[serde(default)]
     pub bubble_id: Option<String>,
+    #[serde(default)]
     pub source_region_id: Option<String>,
+    #[serde(default)]
     pub x: f32,
+    #[serde(default)]
     pub y: f32,
+    #[serde(default)]
     pub width: f32,
+    #[serde(default)]
     pub height: f32,
+    #[serde(default = "default_font_family")]
     pub family: String,
+    #[serde(default = "default_font_size")]
     pub size: f32,
+    #[serde(default = "default_font_weight")]
     pub weight: u16,
+    #[serde(default = "default_min_font_size")]
     pub minimum_size: f32,
+    #[serde(default = "default_text_color")]
     pub color: String,
+    #[serde(default = "default_alignment")]
     pub alignment: String,
+    #[serde(default = "default_true_bool")]
     pub visible: bool,
+    #[serde(default = "default_true_bool")]
     pub auto_fit: bool,
+    #[serde(default = "default_padding")]
     pub padding: f32,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<DialogueStyleDto>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
 }
 
@@ -131,8 +172,8 @@ impl Default for PageCompositionDto {
         Self {
             artwork: "working".to_string(),
             artwork_locked: false,
-            brightness: 1.0,
-            contrast: 1.0,
+            brightness: 0.0,
+            contrast: 0.0,
             text_mode: "clean".to_string(),
         }
     }
@@ -203,7 +244,7 @@ pub struct PagePreviewMetaDto {
     pub working_differs: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobDto {
     pub id: String,
@@ -213,9 +254,42 @@ pub struct JobDto {
     pub progress: f32,
     pub cancel_requested: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_current: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_total: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_current: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_total: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editing_allowed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_page_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+}
+
+pub fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -231,6 +305,7 @@ pub struct ApiStateDto {
 
 #[derive(Clone)]
 pub struct PageSnapshot {
+    pub source: Option<RgbImage>,
     pub working: RgbImage,
     pub mask: GrayImage,
     pub bubbles: Vec<BubbleDto>,
@@ -270,7 +345,7 @@ impl PageRecord {
             working: source.clone(),
             source,
             mask: GrayImage::new(w, h),
-            revision: 1,
+            revision: 0,
             dirty: false,
             saved_path: None,
             bubbles: Vec::new(),
@@ -287,6 +362,7 @@ impl PageRecord {
 
     pub fn snapshot(&self) -> PageSnapshot {
         PageSnapshot {
+            source: None,
             working: self.working.clone(),
             mask: self.mask.clone(),
             bubbles: self.bubbles.clone(),
@@ -297,7 +373,18 @@ impl PageRecord {
         }
     }
 
-    pub fn apply_snapshot(&mut self, snap: PageSnapshot) {
+    pub fn snapshot_with_source(&self) -> PageSnapshot {
+        let mut s = self.snapshot();
+        s.source = Some(self.source.clone());
+        s
+    }
+
+    pub fn apply_snapshot(&mut self, snap: PageSnapshot) -> bool {
+        let mut source_changed = false;
+        if let Some(src) = snap.source {
+            self.source = src;
+            source_changed = true;
+        }
         self.working = snap.working;
         self.mask = snap.mask;
         self.bubbles = snap.bubbles;
@@ -305,8 +392,10 @@ impl PageRecord {
         self.dialogues = snap.dialogues;
         self.reading_order = snap.reading_order;
         self.composition = snap.composition;
+        self.thumbnail = encode_thumbnail_data_url(&self.working);
         self.revision += 1;
         self.dirty = true;
+        source_changed
     }
 
     #[allow(dead_code)]
@@ -318,24 +407,40 @@ impl PageRecord {
         self.redo_stack.clear();
     }
 
-    pub fn undo(&mut self) -> bool {
-        let Some(prev) = self.undo_stack.pop() else {
-            return false;
-        };
-        let current = self.snapshot();
-        self.redo_stack.push(current);
-        self.apply_snapshot(prev);
-        true
+    pub fn push_undo_with_source(&mut self) {
+        self.undo_stack.push(self.snapshot_with_source());
+        if self.undo_stack.len() > HISTORY_LIMIT {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
     }
 
-    pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo_stack.pop() else {
-            return false;
+    pub fn undo(&mut self) -> (bool, bool) {
+        let Some(prev) = self.undo_stack.pop() else {
+            return (false, false);
         };
-        let current = self.snapshot();
+        let current = if prev.source.is_some() {
+            self.snapshot_with_source()
+        } else {
+            self.snapshot()
+        };
+        self.redo_stack.push(current);
+        let source_changed = self.apply_snapshot(prev);
+        (true, source_changed)
+    }
+
+    pub fn redo(&mut self) -> (bool, bool) {
+        let Some(next) = self.redo_stack.pop() else {
+            return (false, false);
+        };
+        let current = if next.source.is_some() {
+            self.snapshot_with_source()
+        } else {
+            self.snapshot()
+        };
         self.undo_stack.push(current);
-        self.apply_snapshot(next);
-        true
+        let source_changed = self.apply_snapshot(next);
+        (true, source_changed)
     }
 
     pub fn to_document_dto(&self, project_name: Option<String>) -> DocumentStateDto {
@@ -384,12 +489,18 @@ impl PageRecord {
 
     pub fn to_preview_meta(&self) -> PagePreviewMetaDto {
         let (width, height) = self.source.dimensions();
+        let active_bubbles: Vec<BubbleDto> = self
+            .bubbles
+            .iter()
+            .filter(|b| !b.excluded.unwrap_or(false))
+            .cloned()
+            .collect();
         PagePreviewMetaDto {
             page_id: self.id.clone(),
             revision: self.revision,
             width,
             height,
-            bubbles: self.bubbles.clone(),
+            bubbles: active_bubbles,
             text_regions: self.text_regions.clone(),
             reading_order: self.reading_order.clone(),
             dialogues: self.dialogues.clone(),
@@ -406,10 +517,10 @@ pub fn encode_thumbnail_data_url(img: &RgbImage) -> Option<String> {
     let th = ((h as f32 * scale).round() as u32).max(1);
     let thumb = image::imageops::resize(img, tw, th, FilterType::Triangle);
     let mut buf = Cursor::new(Vec::new());
-    let mut enc = JpegEncoder::new_with_quality(&mut buf, 78);
-    enc.encode_image(&thumb).ok()?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(buf.into_inner());
-    Some(format!("data:image/jpeg;base64,{b64}"))
+    image::DynamicImage::ImageRgb8(thumb)
+        .write_to(&mut buf, image::ImageFormat::Png)
+        .ok()?;
+    Some(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
 }
 
 pub struct ChapterSession {
@@ -458,6 +569,7 @@ impl ChapterSession {
 
 pub struct PreviewState {
     pub id: String,
+    pub page_id: String,
     pub revision: u64,
     pub mask: GrayImage,
     pub safe: GrayImage,
@@ -472,6 +584,7 @@ pub struct AppStoreInner {
     pub job: Option<JobDto>,
     pub preview: Option<PreviewState>,
     pub last_open_dir: Option<PathBuf>,
+    pub recent_manual_batches: std::collections::VecDeque<(String, Vec<String>)>,
 }
 
 impl Default for AppStoreInner {
@@ -481,6 +594,7 @@ impl Default for AppStoreInner {
             job: None,
             preview: None,
             last_open_dir: None,
+            recent_manual_batches: std::collections::VecDeque::new(),
         }
     }
 }

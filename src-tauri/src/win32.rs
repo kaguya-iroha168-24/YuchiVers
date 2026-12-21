@@ -418,3 +418,152 @@ pub(crate) fn record_and_notify_startup_guard(
         }
     }
 }
+
+/// Ensure Windows Explorer displays the custom `.yui` file icon (`yui-file.ico`) in HKCU.
+/// Fast, idempotent, requires no elevation, and refreshes Shell icon cache only when updated.
+pub(crate) fn ensure_yui_file_association(root: &Path) {
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
+    const KEY_READ: u32 = 0x20019;
+    const KEY_WRITE: u32 = 0x20006;
+    const REG_SZ: u32 = 1;
+    const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            hkey: isize,
+            subkey: *const u16,
+            options: u32,
+            sam: u32,
+            result: *mut isize,
+        ) -> i32;
+        fn RegCreateKeyExW(
+            hkey: isize,
+            subkey: *const u16,
+            reserved: u32,
+            class: *const u16,
+            options: u32,
+            sam: u32,
+            sec: *const core::ffi::c_void,
+            result: *mut isize,
+            disp: *mut u32,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hkey: isize,
+            name: *const u16,
+            reserved: *const u32,
+            ty: *mut u32,
+            data: *mut u8,
+            size: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: isize,
+            name: *const u16,
+            reserved: u32,
+            ty: u32,
+            data: *const u8,
+            size: u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHChangeNotify(event_id: i32, flags: u32, item1: *const core::ffi::c_void, item2: *const core::ffi::c_void);
+    }
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut candidates = Vec::new();
+    if let Some(dir) = exe.parent() {
+        candidates.push(dir.join("icons").join("yui-file.ico"));
+        candidates.push(dir.join("resources").join("icons").join("yui-file.ico"));
+    }
+    candidates.push(root.join("src-tauri").join("icons").join("yui-file.ico"));
+    candidates.push(root.join("icons").join("yui-file.ico"));
+
+    let Some(icon_path) = candidates.into_iter().find(|p| p.is_file()) else {
+        return;
+    };
+    let icon_val = format!("\"{}\",0", icon_path.to_string_lossy());
+    let cmd_val = format!("\"{}\" \"%1\"", exe.to_string_lossy());
+
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+
+    let read_default = |subkey: &str| -> Option<String> {
+        let sk = to_wide(subkey);
+        let mut hk: isize = 0;
+        unsafe {
+            if RegOpenKeyExW(HKEY_CURRENT_USER, sk.as_ptr(), 0, KEY_READ, &mut hk) != 0 {
+                return None;
+            }
+            let mut ty: u32 = 0;
+            let mut size: u32 = 0;
+            let rc = RegQueryValueExW(hk, std::ptr::null(), std::ptr::null(), &mut ty, std::ptr::null_mut(), &mut size);
+            if rc != 0 || ty != REG_SZ || size < 2 || size > 4096 {
+                RegCloseKey(hk);
+                return None;
+            }
+            let mut buf = vec![0u16; (size as usize) / 2];
+            let rc2 = RegQueryValueExW(hk, std::ptr::null(), std::ptr::null(), &mut ty, buf.as_mut_ptr() as *mut u8, &mut size);
+            RegCloseKey(hk);
+            if rc2 != 0 {
+                return None;
+            }
+            while buf.last() == Some(&0) {
+                buf.pop();
+            }
+            Some(String::from_utf16_lossy(&buf))
+        }
+    };
+
+    let write_value = |subkey: &str, name: Option<&str>, value: &str| -> bool {
+        let sk = to_wide(subkey);
+        let nm = name.map(&to_wide);
+        let val = to_wide(value);
+        let mut hk: isize = 0;
+        unsafe {
+            if RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                sk.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_WRITE,
+                std::ptr::null(),
+                &mut hk,
+                std::ptr::null_mut(),
+            ) != 0
+            {
+                return false;
+            }
+            let ok = RegSetValueExW(
+                hk,
+                nm.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                0,
+                REG_SZ,
+                val.as_ptr() as *const u8,
+                (val.len() * 2) as u32,
+            ) == 0;
+            RegCloseKey(hk);
+            ok
+        }
+    };
+
+    if read_default(r"Software\Classes\.yui").as_deref() == Some("YuchiVers.yui")
+        && read_default(r"Software\Classes\YuchiVers.yui\DefaultIcon").as_deref() == Some(icon_val.as_str())
+    {
+        return;
+    }
+
+    let ok1 = write_value(r"Software\Classes\.yui", None, "YuchiVers.yui");
+    let _ = write_value(r"Software\Classes\.yui", Some("Content Type"), "application/x-yuchivers-project");
+    let _ = write_value(r"Software\Classes\YuchiVers.yui", None, "YuchiVers Manga Project");
+    let ok2 = write_value(r"Software\Classes\YuchiVers.yui\DefaultIcon", None, &icon_val);
+    let _ = write_value(r"Software\Classes\YuchiVers.yui\shell\open\command", None, &cmd_val);
+    if ok1 && ok2 {
+        unsafe {
+            SHChangeNotify(SHCNE_ASSOCCHANGED, 0, std::ptr::null(), std::ptr::null());
+        }
+    }
+}

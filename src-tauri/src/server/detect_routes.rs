@@ -9,8 +9,46 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use crate::ai::ogkalu::{detect_text_bubbles_in_image, manga_rtl_sort_key, DETECTOR_NAME};
+use crate::server::bubble_fit::{fit_region_to_bubble_shape, is_non_lexical_symbol_crop};
 use crate::server::routes::require_auth;
 use crate::server::state::{BubbleDto, JobDto, PageRecord, ServerState, TextRegionDto};
+
+/// Sync any unlocked Dialogue linked to a moved/resized bubble or text region (fixes text staying behind on drag!).
+fn sync_linked_dialogues_rect(
+    page: &mut PageRecord,
+    bubble_id: Option<&str>,
+    region_id: Option<&str>,
+    rect: [i32; 4],
+) {
+    let mut linked_rids: Vec<String> = Vec::new();
+    if let Some(rid) = region_id {
+        linked_rids.push(rid.to_string());
+    }
+    if let Some(bid) = bubble_id {
+        for r in &page.text_regions {
+            if r.bubble_id.as_deref() == Some(bid) && !linked_rids.contains(&r.id) {
+                linked_rids.push(r.id.clone());
+            }
+        }
+    }
+    for d in &mut page.dialogues {
+        if d.locked.unwrap_or(false) {
+            continue;
+        }
+        let by_bubble = bubble_id.is_some() && d.bubble_id.as_deref() == bubble_id;
+        let by_region = d
+            .source_region_id
+            .as_deref()
+            .map(|sr| linked_rids.iter().any(|id| id == sr))
+            .unwrap_or(false);
+        if by_bubble || by_region {
+            d.x = rect[0] as f32;
+            d.y = rect[1] as f32;
+            d.width = rect[2].max(8) as f32;
+            d.height = rect[3].max(8) as f32;
+        }
+    }
+}
 
 fn api_error(status: StatusCode, detail: impl Into<String>) -> Response {
     (status, Json(json!({ "detail": detail.into() }))).into_response()
@@ -89,9 +127,16 @@ pub(crate) async fn start_detect(
         kind: "detect".to_string(),
         status: "queued".to_string(),
         progress: 0.05,
-        cancel_requested: false,
+        stage: Some("detect".to_string()),
+        phase: Some("detect".to_string()),
+        phase_label: Some("Detecting bubbles & text".to_string()),
+        page_current: Some(1),
+        page_total: Some(1),
+        engine_label: Some("Ogkalu ONNX (Rust)".to_string()),
+        started_at: Some(crate::server::state::now_epoch_ms()),
+        current_page_id: Some(page_id.clone()),
         message: Some("Running Ogkalu Rust ONNX detector...".to_string()),
-        error: None,
+        ..Default::default()
     };
     st.publish_job(Some(initial_job.clone()));
 
@@ -101,19 +146,56 @@ pub(crate) async fn start_detect(
     let requested_device = payload.device.unwrap_or_else(|| "cpu".to_string());
 
     tokio::spawn(async move {
+        let started = crate::server::state::now_epoch_ms();
         st_bg.publish_job(Some(JobDto {
             id: job_id.clone(),
             kind: "detect".to_string(),
             status: "running".to_string(),
             progress: 0.25,
-            cancel_requested: false,
+            stage: Some("detect".to_string()),
+            phase: Some("detect".to_string()),
+            phase_label: Some("Running Ogkalu ONNX detector".to_string()),
+            page_current: Some(1),
+            page_total: Some(1),
+            engine_label: Some("Ogkalu ONNX (Rust)".to_string()),
+            started_at: Some(started),
+            current_page_id: Some(page_id.clone()),
             message: Some("Detecting manga bubbles & text (Rust ONNX)...".to_string()),
-            error: None,
+            ..Default::default()
         }));
 
         let res = tokio::task::spawn_blocking(move || {
-            let dyn_img = DynamicImage::ImageRgb8(source_img);
-            detect_text_bubbles_in_image(&dyn_img, include_free)
+            let dyn_img = DynamicImage::ImageRgb8(source_img.clone());
+            let out = detect_text_bubbles_in_image(&dyn_img, include_free)?;
+            let (w, h) = source_img.dimensions();
+            let mut detect_mask = image::GrayImage::new(w, h);
+            let raw_rects: Vec<[i32; 4]> = out
+                .boxes
+                .iter()
+                .map(|det| [det.rect.x as i32, det.rect.y as i32, det.rect.w as i32, det.rect.h as i32])
+                .collect();
+            let mut fitted_meta: Vec<([i32; 4], String, Option<f32>, bool)> = Vec::with_capacity(raw_rects.len());
+            let mut placed_rects: Vec<[i32; 4]> = Vec::with_capacity(raw_rects.len());
+            for (i, &raw_rect) in raw_rects.iter().enumerate() {
+                let mut siblings = Vec::with_capacity(raw_rects.len());
+                siblings.extend_from_slice(&placed_rects);
+                if i + 1 < raw_rects.len() {
+                    siblings.extend_from_slice(&raw_rects[i + 1..]);
+                }
+                let (fitted, shape, rad) = fit_region_to_bubble_shape(&source_img, raw_rect, &siblings);
+                let is_symbol = is_non_lexical_symbol_crop(&source_img, raw_rect);
+                placed_rects.push(fitted);
+                if !is_symbol {
+                    let (m, _safe) = crate::server::clean_routes::build_rect_text_mask(&source_img, fitted);
+                    for (dst, &src) in detect_mask.as_mut().iter_mut().zip(m.as_raw().iter()) {
+                        if src > 0 {
+                            *dst = 255;
+                        }
+                    }
+                }
+                fitted_meta.push((fitted, shape, rad, is_symbol));
+            }
+            Ok::<_, String>((out, detect_mask, fitted_meta))
         })
         .await;
 
@@ -125,13 +207,13 @@ pub(crate) async fn start_detect(
                 progress: 1.0,
                 cancel_requested: true,
                 message: Some("Deteksi dibatalkan.".to_string()),
-                error: None,
+                ..Default::default()
             }));
             return;
         }
 
         match res {
-            Ok(Ok(out)) => {
+            Ok(Ok((out, detect_mask, fitted_meta))) => {
                 let mut guard = st_bg.store.write().unwrap();
                 if let Some(page) = guard
                     .chapter
@@ -142,33 +224,37 @@ pub(crate) async fn start_detect(
                         page.push_undo();
                         let mut bubbles = Vec::with_capacity(out.boxes.len());
                         let mut regions = Vec::with_capacity(out.boxes.len());
-                        for det in &out.boxes {
+                        for (det, (rect, shape, corner_radius, is_symbol)) in
+                            out.boxes.iter().zip(fitted_meta.into_iter())
+                        {
                             let b_id = short_id("b");
                             let r_id = short_id("tr");
-                            let rect = [
-                                det.rect.x as i32,
-                                det.rect.y as i32,
-                                det.rect.w as i32,
-                                det.rect.h as i32,
-                            ];
                             let kind = if det.label == 2 { "Free Text" } else { "Speech Bubble" };
                             bubbles.push(BubbleDto {
                                 id: b_id.clone(),
                                 rect,
-                                excluded: Some(false),
+                                excluded: Some(is_symbol),
                                 manual_region: Some(false),
                                 has_applied_mask: Some(false),
                                 prediction_rect: Some(rect),
-                                container_pixels: (det.rect.w * det.rect.h) as usize,
+                                container_pixels: (rect[2].max(1) * rect[3].max(1)) as usize,
                                 confidence: Some(det.score),
                                 source: DETECTOR_NAME.to_string(),
                                 review: "Accepted".to_string(),
                                 kind: kind.to_string(),
-                                cleaning: "Needs Review".to_string(),
-                                message: String::new(),
+                                cleaning: if is_symbol {
+                                    "Skipped (Symbol)".to_string()
+                                } else {
+                                    "Needs Review".to_string()
+                                },
+                                message: if is_symbol {
+                                    "Preserved non-text ellipsis/dots".to_string()
+                                } else {
+                                    String::new()
+                                },
                                 text_regions: vec![rect],
-                                shape: Some("rect".to_string()),
-                                corner_radius: None,
+                                shape: Some(shape.clone()),
+                                corner_radius,
                             });
                             regions.push(TextRegionDto {
                                 id: r_id,
@@ -180,12 +266,13 @@ pub(crate) async fn start_detect(
                                 kind: kind.to_string(),
                                 direction: "unspecified".to_string(),
                                 ocr: None,
-                                shape: Some("rect".to_string()),
-                                corner_radius: None,
+                                shape: Some(shape),
+                                corner_radius,
                             });
                         }
                         page.bubbles = bubbles;
                         page.text_regions = regions;
+                        page.mask = detect_mask;
                         sort_page_rtl(page);
                         page.detection_runs.push(json!({
                             "provider": requested_provider,
@@ -203,9 +290,15 @@ pub(crate) async fn start_detect(
                     kind: "detect".to_string(),
                     status: "done".to_string(),
                     progress: 1.0,
-                    cancel_requested: false,
+                    stage: Some("done".to_string()),
                     message: Some(format!("Ditemukan {} area teks/balon.", out.boxes.len())),
-                    error: None,
+                    result: Some(json!({
+                        "processedPages": 1,
+                        "attemptedPages": 1,
+                        "detectedPages": 1,
+                        "textRegionsDetected": out.boxes.len()
+                    })),
+                    ..Default::default()
                 }));
             }
             Ok(Err(err)) => {
@@ -214,9 +307,8 @@ pub(crate) async fn start_detect(
                     kind: "detect".to_string(),
                     status: "failed".to_string(),
                     progress: 1.0,
-                    cancel_requested: false,
-                    message: None,
                     error: Some(err),
+                    ..Default::default()
                 }));
             }
             Err(join_err) => {
@@ -225,9 +317,8 @@ pub(crate) async fn start_detect(
                     kind: "detect".to_string(),
                     status: "failed".to_string(),
                     progress: 1.0,
-                    cancel_requested: false,
-                    message: None,
                     error: Some(format!("Detect worker panicked: {join_err}")),
+                    ..Default::default()
                 }));
             }
         }
@@ -296,7 +387,7 @@ pub(crate) async fn review_bubble(
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(st.public_state(false, false, false)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -359,7 +450,7 @@ pub(crate) async fn add_manual_bubble(
             rect,
             text: String::new(),
             bubble_id: Some(b_id),
-            origin: Some("manual_region".to_string()),
+            origin: Some("manual".to_string()),
             source_edited: Some(false),
             kind: "Speech Bubble".to_string(),
             direction: "unspecified".to_string(),
@@ -371,7 +462,7 @@ pub(crate) async fn add_manual_bubble(
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(st.public_state(false, false, false)).into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -379,6 +470,45 @@ pub(crate) async fn add_manual_bubble(
 pub(crate) struct ActivePagePayload {
     #[serde(default)]
     page_id: Option<String>,
+}
+
+pub(crate) async fn delete_manual_bubble(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(payload): Json<ActivePagePayload>,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    {
+        let mut guard = st.store.write().unwrap();
+        guard.preview = None;
+        let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
+            return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
+        };
+        if let Some(ref pid) = payload.page_id {
+            if pid != &page.id {
+                return api_error(StatusCode::CONFLICT, "Page changed before the manual bubble could be deleted.");
+            }
+        }
+        let Some(b) = page.bubbles.iter().find(|b| b.id == id) else {
+            return api_error(StatusCode::NOT_FOUND, "Kandidat tidak ditemukan.");
+        };
+        if !b.manual_region.unwrap_or(false) || b.has_applied_mask.unwrap_or(false) {
+            return api_error(StatusCode::CONFLICT, "Hanya balon manual yang belum dibersihkan yang dapat dihapus tanpa merestorasi gambar.");
+        }
+        page.push_undo();
+        page.bubbles.retain(|b| b.id != id);
+        for r in &mut page.text_regions {
+            if r.bubble_id.as_deref() == Some(id.as_str()) {
+                r.bubble_id = None;
+            }
+        }
+        page.revision += 1;
+        page.dirty = true;
+    }
+    Json(st.public_state(false, false, false)).into_response()
 }
 
 pub(crate) async fn delete_bubble(
@@ -392,6 +522,7 @@ pub(crate) async fn delete_bubble(
     }
     {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
         };
@@ -419,10 +550,11 @@ pub(crate) async fn delete_bubble(
             }
         }
         restore_source_rect(page, rect);
+        page.thumbnail = crate::server::state::encode_thumbnail_data_url(&page.working);
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, true, false)).into_response()
+    Json(st.public_state(false, true, false)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -455,7 +587,7 @@ pub(crate) async fn exclude_bubble(
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(st.public_state(false, false, false)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -496,10 +628,11 @@ pub(crate) async fn edit_bubble_geometry(
                 r.rect = rect;
             }
         }
+        sync_linked_dialogues_rect(page, Some(&id), None, rect);
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(st.public_state(false, false, false)).into_response()
 }
 
 pub(crate) async fn sort_bubbles_rtl(
@@ -520,11 +653,14 @@ pub(crate) async fn sort_bubbles_rtl(
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(st.public_state(false, false, false)).into_response()
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct BoxListPayload {
+    #[serde(default)]
+    page_id: Option<String>,
     ids: Vec<String>,
 }
 
@@ -538,9 +674,16 @@ pub(crate) async fn reorder_bubbles(
     }
     {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
         };
+        if let Some(ref pid) = payload.page_id {
+            if pid != &page.id {
+                return api_error(StatusCode::CONFLICT, "Page changed before bubbles could be reordered.");
+            }
+        }
+        page.push_undo();
         let mut map: HashMap<String, BubbleDto> = page
             .bubbles
             .drain(..)
@@ -554,10 +697,24 @@ pub(crate) async fn reorder_bubbles(
         }
         ordered.extend(map.into_values());
         page.bubbles = ordered;
+        // Reorder linked text_regions & reading_order to follow bubble order
+        let bubble_rank: HashMap<&str, usize> = page
+            .bubbles
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.id.as_str(), i))
+            .collect();
+        page.text_regions.sort_by_key(|r| {
+            r.bubble_id
+                .as_deref()
+                .and_then(|bid| bubble_rank.get(bid).copied())
+                .unwrap_or(usize::MAX)
+        });
+        page.reading_order = page.text_regions.iter().map(|r| r.id.clone()).collect();
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(st.public_state(false, false, false)).into_response()
 }
 
 pub(crate) async fn merge_bubbles(
@@ -571,11 +728,17 @@ pub(crate) async fn merge_bubbles(
     if payload.ids.len() < 2 {
         return api_error(StatusCode::UNPROCESSABLE_ENTITY, "Select at least two bubbles to merge.");
     }
-    {
+    let keep_id = {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
         };
+        if let Some(ref pid) = payload.page_id {
+            if pid != &page.id {
+                return api_error(StatusCode::CONFLICT, "Page changed before bubbles could be merged.");
+            }
+        }
         let id_set: HashSet<&str> = payload.ids.iter().map(|s| s.as_str()).collect();
         let selected: Vec<&BubbleDto> = page
             .bubbles
@@ -599,14 +762,52 @@ pub(crate) async fn merge_bubbles(
             keep.container_pixels = (merged_rect[2] * merged_rect[3]) as usize;
             keep.text_regions = vec![merged_rect];
         }
+        // Sync linked text_regions and dialogues
+        let merged_tr_text: String = page
+            .text_regions
+            .iter()
+            .filter(|r| r.bubble_id.as_deref().map(|b| id_set.contains(b)).unwrap_or(false))
+            .map(|r| r.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut kept_tr_id: Option<String> = None;
+        for r in &mut page.text_regions {
+            if r.bubble_id.as_deref() == Some(keep_id.as_str()) {
+                r.rect = merged_rect;
+                if !merged_tr_text.is_empty() {
+                    r.text = merged_tr_text.clone();
+                }
+                kept_tr_id = Some(r.id.clone());
+                break;
+            }
+        }
+        page.text_regions.retain(|r| {
+            let in_merged = r.bubble_id.as_deref().map(|b| id_set.contains(b)).unwrap_or(false);
+            !in_merged || kept_tr_id.as_deref() == Some(r.id.as_str())
+        });
+        for d in &mut page.dialogues {
+            if d.bubble_id.as_deref().map(|b| id_set.contains(b)).unwrap_or(false) {
+                d.bubble_id = Some(keep_id.clone());
+            }
+        }
+        page.reading_order = page.text_regions.iter().map(|r| r.id.clone()).collect();
         page.revision += 1;
         page.dirty = true;
+        keep_id
+    };
+    let mut val = serde_json::to_value(st.public_state(false, false, false)).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("mergedId".to_string(), json!(keep_id));
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(val).into_response()
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct BoxSplitPayload {
+    #[serde(default)]
+    page_id: Option<String>,
     id: String,
 }
 
@@ -618,11 +819,17 @@ pub(crate) async fn split_bubble(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    {
+    let (first_id, second_id) = {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
         };
+        if let Some(ref pid) = payload.page_id {
+            if pid != &page.id {
+                return api_error(StatusCode::CONFLICT, "Page changed before bubble could be split.");
+            }
+        }
         let Some(orig) = page.bubbles.iter().find(|b| b.id == payload.id).cloned() else {
             return api_error(StatusCode::NOT_FOUND, "Kandidat tidak ditemukan.");
         };
@@ -641,20 +848,50 @@ pub(crate) async fn split_bubble(
             first.text_regions = vec![r1];
         }
         let mut second = orig;
-        second.id = short_id("b");
+        let new_id = short_id("b");
+        second.id = new_id.clone();
         second.rect = r2;
         second.container_pixels = (r2[2] * r2[3]) as usize;
         second.text_regions = vec![r2];
         page.bubbles.push(second);
+        // Sync linked text region
+        for r in &mut page.text_regions {
+            if r.bubble_id.as_deref() == Some(payload.id.as_str()) {
+                r.rect = r1;
+            }
+        }
+        let tr2_id = short_id("tr");
+        page.text_regions.push(TextRegionDto {
+            id: tr2_id.clone(),
+            rect: r2,
+            text: String::new(),
+            bubble_id: Some(new_id.clone()),
+            origin: Some(DETECTOR_NAME.to_string()),
+            source_edited: Some(false),
+            kind: "Speech Bubble".to_string(),
+            direction: "unspecified".to_string(),
+            ocr: None,
+            shape: Some("rect".to_string()),
+            corner_radius: None,
+        });
+        page.reading_order.push(tr2_id);
         page.revision += 1;
         page.dirty = true;
+        (payload.id, new_id)
+    };
+    let mut val = serde_json::to_value(st.public_state(false, false, false)).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("splitIds".to_string(), json!([first_id, second_id]));
+        obj.insert("focusId".to_string(), json!(second_id));
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(val).into_response()
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BoxExpandPayload {
+    #[serde(default)]
+    page_id: Option<String>,
     #[serde(default = "default_expand_ratio")]
     padding_ratio: f32,
 }
@@ -672,17 +909,24 @@ pub(crate) async fn expand_bubble(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    {
+    let expanded_rect = {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
         };
+        if let Some(ref pid) = payload.page_id {
+            if pid != &page.id {
+                return api_error(StatusCode::CONFLICT, "Page changed before bubble could be expanded.");
+            }
+        }
         let (pw, ph) = page.source.dimensions();
         if !page.bubbles.iter().any(|b| b.id == id) {
             return api_error(StatusCode::NOT_FOUND, "Kandidat tidak ditemukan.");
         }
         page.push_undo();
         let ratio = payload.padding_ratio.clamp(0.05, 0.5);
+        let mut out_rect = [0i32; 4];
         if let Some(b) = page.bubbles.iter_mut().find(|b| b.id == id) {
             let [x, y, w, h] = b.rect;
             let dx = ((w as f32 * ratio).round() as i32).max(2);
@@ -695,11 +939,23 @@ pub(crate) async fn expand_bubble(
             b.rect = expanded;
             b.container_pixels = (expanded[2] * expanded[3]) as usize;
             b.text_regions = vec![expanded];
+            out_rect = expanded;
         }
+        for r in &mut page.text_regions {
+            if r.bubble_id.as_deref() == Some(id.as_str()) {
+                r.rect = out_rect;
+            }
+        }
+        sync_linked_dialogues_rect(page, Some(&id), None, out_rect);
         page.revision += 1;
         page.dirty = true;
+        out_rect
+    };
+    let mut val = serde_json::to_value(st.public_state(false, false, false)).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("rect".to_string(), json!(expanded_rect));
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(val).into_response()
 }
 
 #[derive(Deserialize)]
@@ -741,7 +997,7 @@ pub(crate) async fn create_text_region(
             rect,
             text: payload.text,
             bubble_id: payload.bubble_id,
-            origin: Some("manual_region".to_string()),
+            origin: Some("manual".to_string()),
             source_edited: Some(true),
             kind: payload.kind.unwrap_or_else(|| "Speech Bubble".to_string()),
             direction: payload.direction.unwrap_or_else(|| "unspecified".to_string()),
@@ -753,7 +1009,7 @@ pub(crate) async fn create_text_region(
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(st.public_state(false, false, false)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -791,7 +1047,9 @@ pub(crate) async fn update_text_region(
             None => None,
         };
         page.push_undo();
+        let mut linked_bid: Option<String> = None;
         if let Some(tr) = page.text_regions.iter_mut().find(|r| r.id == id) {
+            linked_bid = tr.bubble_id.clone();
             if let Some(r) = validated_rect {
                 tr.rect = r;
             }
@@ -806,10 +1064,20 @@ pub(crate) async fn update_text_region(
                 tr.direction = d;
             }
         }
+        if let Some(r) = validated_rect {
+            if let Some(ref bid) = linked_bid {
+                if let Some(b) = page.bubbles.iter_mut().find(|b| b.id == *bid) {
+                    b.rect = r;
+                    b.container_pixels = (r[2].max(1) * r[3].max(1)) as usize;
+                    b.text_regions = vec![r];
+                }
+            }
+            sync_linked_dialogues_rect(page, linked_bid.as_deref(), Some(&id), r);
+        }
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(st.public_state(false, false, false)).into_response()
 }
 
 pub(crate) async fn delete_text_region(
@@ -822,16 +1090,27 @@ pub(crate) async fn delete_text_region(
     }
     {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
+        };
+        let Some(rect) = page.text_regions.iter().find(|r| r.id == id).map(|r| r.rect) else {
+            return api_error(StatusCode::NOT_FOUND, "TextRegion tidak ditemukan.");
         };
         page.push_undo();
         page.text_regions.retain(|r| r.id != id);
         page.reading_order.retain(|rid| rid != &id);
+        for d in &mut page.dialogues {
+            if d.source_region_id.as_deref() == Some(id.as_str()) {
+                d.source_region_id = None;
+            }
+        }
+        restore_source_rect(page, rect);
+        page.thumbnail = crate::server::state::encode_thumbnail_data_url(&page.working);
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(st.public_state(false, true, false)).into_response()
 }
 
 pub(crate) async fn merge_text_regions(
@@ -845,8 +1124,9 @@ pub(crate) async fn merge_text_regions(
     if payload.ids.len() < 2 {
         return api_error(StatusCode::UNPROCESSABLE_ENTITY, "Select at least two text regions to merge.");
     }
-    {
+    let keep_id = {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
         };
@@ -882,8 +1162,13 @@ pub(crate) async fn merge_text_regions(
         }
         page.revision += 1;
         page.dirty = true;
+        keep_id
+    };
+    let mut val = serde_json::to_value(st.public_state(false, false, false)).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("mergedId".to_string(), json!(keep_id));
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(val).into_response()
 }
 
 pub(crate) async fn split_text_region(
@@ -894,8 +1179,9 @@ pub(crate) async fn split_text_region(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    {
+    let (first_id, second_id) = {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
         };
@@ -915,14 +1201,21 @@ pub(crate) async fn split_text_region(
             first.rect = r1;
         }
         let mut second = orig;
-        second.id = short_id("tr");
+        let new_id = short_id("tr");
+        second.id = new_id.clone();
         second.rect = r2;
-        page.reading_order.push(second.id.clone());
+        page.reading_order.push(new_id.clone());
         page.text_regions.push(second);
         page.revision += 1;
         page.dirty = true;
+        (payload.id, new_id)
+    };
+    let mut val = serde_json::to_value(st.public_state(false, false, false)).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("splitIds".to_string(), json!([first_id, second_id]));
+        obj.insert("focusId".to_string(), json!(second_id));
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(val).into_response()
 }
 
 pub(crate) async fn expand_text_region(
@@ -934,8 +1227,9 @@ pub(crate) async fn expand_text_region(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    {
+    let expanded_rect = {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
         };
@@ -945,7 +1239,10 @@ pub(crate) async fn expand_text_region(
         }
         page.push_undo();
         let ratio = payload.padding_ratio.clamp(0.05, 0.5);
+        let mut out_rect = [0i32; 4];
+        let mut linked_bid: Option<String> = None;
         if let Some(tr) = page.text_regions.iter_mut().find(|r| r.id == id) {
+            linked_bid = tr.bubble_id.clone();
             let [x, y, w, h] = tr.rect;
             let dx = ((w as f32 * ratio).round() as i32).max(2);
             let dy = ((h as f32 * ratio).round() as i32).max(2);
@@ -953,16 +1250,32 @@ pub(crate) async fn expand_text_region(
             let ny0 = (y - dy).max(0);
             let nx1 = (x + w + dx).min(pw as i32);
             let ny1 = (y + h + dy).min(ph as i32);
-            tr.rect = [nx0, ny0, (nx1 - nx0).max(8), (ny1 - ny0).max(8)];
+            let expanded = [nx0, ny0, (nx1 - nx0).max(8), (ny1 - ny0).max(8)];
+            tr.rect = expanded;
+            out_rect = expanded;
         }
+        if let Some(ref bid) = linked_bid {
+            if let Some(b) = page.bubbles.iter_mut().find(|b| b.id == *bid) {
+                b.rect = out_rect;
+                b.container_pixels = (out_rect[2].max(1) * out_rect[3].max(1)) as usize;
+                b.text_regions = vec![out_rect];
+            }
+        }
+        sync_linked_dialogues_rect(page, linked_bid.as_deref(), Some(&id), out_rect);
         page.revision += 1;
         page.dirty = true;
+        out_rect
+    };
+    let mut val = serde_json::to_value(st.public_state(false, false, false)).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("rect".to_string(), json!(expanded_rect));
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(val).into_response()
 }
 
 #[derive(Deserialize)]
 pub(crate) struct ReadingOrderPayload {
+    #[serde(alias = "ids")]
     order: Vec<String>,
 }
 
@@ -995,5 +1308,553 @@ pub(crate) async fn set_reading_order(
         page.revision += 1;
         page.dirty = true;
     }
-    Json(st.public_state(true, false, false)).into_response()
+    Json(st.public_state(false, false, false)).into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct ProcessScanPayload {
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    ids: Vec<String>,
+    #[serde(default)]
+    include_free_text: Option<bool>,
+    #[serde(default)]
+    output_mode: Option<String>,
+    #[serde(default)]
+    inpaint_method: Option<String>,
+    #[serde(default)]
+    automatic_clean: Option<bool>,
+    #[serde(default)]
+    detect_only: Option<bool>,
+}
+
+async fn run_pipeline_job(
+    st: ServerState,
+    headers: HeaderMap,
+    payload: ProcessScanPayload,
+    job_kind: &'static str,
+    auto_clean: bool,
+    text_only: bool,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+
+    let targets: Vec<(String, u64, image::RgbImage, image::RgbImage)> = {
+        let guard = st.store.read().unwrap();
+        if guard
+            .job
+            .as_ref()
+            .map(|j| matches!(j.status.as_str(), "queued" | "running"))
+            .unwrap_or(false)
+        {
+            return api_error(StatusCode::CONFLICT, "Pekerjaan lain masih berjalan.");
+        }
+        let Some(ref ch) = guard.chapter else {
+            return api_error(StatusCode::BAD_REQUEST, "Buka halaman manga terlebih dahulu.");
+        };
+        let requested_ids: Vec<String> = if payload.ids.is_empty() {
+            vec![ch.active_page_id.clone()]
+        } else {
+            payload.ids.clone()
+        };
+        let mut list = Vec::new();
+        for pid in requested_ids {
+            if let Some(p) = ch.pages.get(&pid) {
+                list.push((p.id.clone(), p.revision, p.source.clone(), p.working.clone()));
+            }
+        }
+        if list.is_empty() {
+            return api_error(StatusCode::BAD_REQUEST, "Halaman tidak ditemukan.");
+        }
+        list
+    };
+
+    let job_id = uuid::Uuid::new_v4().simple().to_string();
+    st.cancel_flag.store(false, Ordering::SeqCst);
+    let total_pages = targets.len();
+    let started_ms = crate::server::state::now_epoch_ms();
+    let engine_lbl = if text_only {
+        "Ogkalu Text (Rust ONNX)".to_string()
+    } else {
+        "Ogkalu + LaMa (Rust ONNX)".to_string()
+    };
+    let initial_job = JobDto {
+        id: job_id.clone(),
+        kind: job_kind.to_string(),
+        status: "running".to_string(),
+        progress: 0.05,
+        stage: Some("detect".to_string()),
+        phase: Some("detect".to_string()),
+        phase_label: Some(if auto_clean {
+            "Detecting & cleaning".to_string()
+        } else {
+            "Detecting regions".to_string()
+        }),
+        item_current: Some(0),
+        item_total: Some(0),
+        item_unit: Some(if text_only { "region" } else { "bubble" }.to_string()),
+        page_current: Some(1),
+        page_total: Some(total_pages),
+        engine_label: Some(engine_lbl.clone()),
+        started_at: Some(started_ms),
+        editing_allowed: Some(false),
+        current_page_id: targets.first().map(|t| t.0.clone()),
+        message: Some(if auto_clean {
+            format!("Auto-cleaning {total_pages} page(s) (Rust ONNX)...")
+        } else {
+            format!("Detecting {total_pages} page(s) (Rust ONNX)...")
+        }),
+        ..Default::default()
+    };
+    st.publish_job(Some(initial_job.clone()));
+
+    let st_bg = st.clone();
+    let include_free = payload.include_free_text.unwrap_or(text_only);
+    let requested_provider = payload.provider.unwrap_or_else(|| DETECTOR_NAME.to_string());
+    let requested_device = payload.device.unwrap_or_else(|| "cpu".to_string());
+    let inpaint_method = payload.inpaint_method.unwrap_or_else(|| "auto".to_string());
+    let output_mode_str = payload.output_mode.clone().unwrap_or_else(|| {
+        if auto_clean { "clean".to_string() } else { "overlay".to_string() }
+    });
+
+    tokio::spawn(async move {
+        let mut total_detected = 0usize;
+        let mut total_cleaned = 0usize;
+        let mut total_skipped = 0usize;
+        let mut total_already = 0usize;
+        let mut processed_pages = 0usize;
+        let mut failures: Vec<serde_json::Value> = Vec::new();
+        let mut first_error: Option<String> = None;
+
+        for (idx, (page_id, _rev, source_img, mut working_img)) in targets.into_iter().enumerate() {
+            if st_bg.cancel_flag.load(Ordering::SeqCst) {
+                st_bg.publish_job(Some(JobDto {
+                    id: job_id,
+                    kind: job_kind.to_string(),
+                    status: "cancelled".to_string(),
+                    progress: 1.0,
+                    cancel_requested: true,
+                    stage: Some("done".to_string()),
+                    started_at: Some(started_ms),
+                    message: Some("Proses dibatalkan.".to_string()),
+                    result: Some(json!({
+                        "processedPages": processed_pages,
+                        "attemptedPages": total_pages,
+                        "cleanedRegions": total_cleaned,
+                        "skippedRegions": total_skipped,
+                        "alreadyProcessedRegions": total_already,
+                        "failures": failures,
+                        "outputMode": output_mode_str,
+                    })),
+                    ..Default::default()
+                }));
+                return;
+            }
+
+            let base_prog = idx as f32 / total_pages.max(1) as f32;
+            let page_span = 1.0 / total_pages.max(1) as f32;
+            st_bg.publish_job(Some(JobDto {
+                id: job_id.clone(),
+                kind: job_kind.to_string(),
+                status: "running".to_string(),
+                progress: (base_prog + page_span * 0.2).clamp(0.05, 0.95),
+                stage: Some(if auto_clean { "clean" } else { "detect" }.to_string()),
+                phase: Some(if auto_clean { "inpaint" } else { "detect" }.to_string()),
+                phase_label: Some(format!("Page {}/{}", idx + 1, total_pages)),
+                page_current: Some(idx + 1),
+                page_total: Some(total_pages),
+                item_unit: Some(if text_only { "region" } else { "bubble" }.to_string()),
+                engine_label: Some(engine_lbl.clone()),
+                started_at: Some(started_ms),
+                editing_allowed: Some(false),
+                current_page_id: Some(page_id.clone()),
+                message: Some(format!(
+                    "Page {}/{}: Detecting bubbles & text...",
+                    idx + 1,
+                    total_pages
+                )),
+                ..Default::default()
+            }));
+
+            let method_clone = inpaint_method.clone();
+            let step_res = tokio::task::spawn_blocking(move || {
+                let (w, h) = source_img.dimensions();
+                let dyn_img = DynamicImage::ImageRgb8(source_img.clone());
+                let out = detect_text_bubbles_in_image(&dyn_img, include_free)?;
+                let mut cleaned_flags = vec![false; out.boxes.len()];
+                let mut already_flags = vec![false; out.boxes.len()];
+                let mut symbol_flags = vec![false; out.boxes.len()];
+                let mut fitted_meta: Vec<([i32; 4], String, Option<f32>)> =
+                    Vec::with_capacity(out.boxes.len());
+                let mut cleaned_count = 0usize;
+                let mut skipped_count = 0usize;
+                let mut already_count = 0usize;
+                let mut page_mask = image::GrayImage::new(w, h);
+
+                let raw_rects: Vec<[i32; 4]> = out
+                    .boxes
+                    .iter()
+                    .map(|det| {
+                        [
+                            det.rect.x as i32,
+                            det.rect.y as i32,
+                            det.rect.w as i32,
+                            det.rect.h as i32,
+                        ]
+                    })
+                    .collect();
+                let mut placed_rects: Vec<[i32; 4]> = Vec::with_capacity(raw_rects.len());
+                for (i, &raw_rect) in raw_rects.iter().enumerate() {
+                    let mut siblings = Vec::with_capacity(raw_rects.len());
+                    siblings.extend_from_slice(&placed_rects);
+                    if i + 1 < raw_rects.len() {
+                        siblings.extend_from_slice(&raw_rects[i + 1..]);
+                    }
+                    let (fitted, shape, rad) =
+                        fit_region_to_bubble_shape(&source_img, raw_rect, &siblings);
+                    placed_rects.push(fitted);
+                    fitted_meta.push((fitted, shape, rad));
+                }
+
+                let method_low = method_clone.to_ascii_lowercase();
+                for (bi, &raw_rect) in raw_rects.iter().enumerate() {
+                    let rect = fitted_meta[bi].0;
+                    // Preserve pure non-text vertical/horizontal ellipsis dots (`⋮⋮⋮⋮`, `......?`) untouched!
+                    if is_non_lexical_symbol_crop(&source_img, raw_rect) {
+                        symbol_flags[bi] = true;
+                        if auto_clean {
+                            skipped_count += 1;
+                        }
+                        continue;
+                    }
+
+                    let (mask, safe) =
+                        crate::server::clean_routes::build_rect_text_mask(&working_img, rect);
+                    let mask_px = crate::server::clean_routes::count_nonzero(&mask);
+
+                    // Always record text ink mask into page_mask (using source_img if working is already clean)
+                    if mask_px > 0 {
+                        for (dst, &src) in page_mask.as_mut().iter_mut().zip(mask.as_raw().iter()) {
+                            if src > 0 {
+                                *dst = 255;
+                            }
+                        }
+                    } else {
+                        let (src_mask, _) =
+                            crate::server::clean_routes::build_rect_text_mask(&source_img, rect);
+                        let src_px = crate::server::clean_routes::count_nonzero(&src_mask);
+                        if src_px > 0 {
+                            for (dst, &src) in
+                                page_mask.as_mut().iter_mut().zip(src_mask.as_raw().iter())
+                            {
+                                if src > 0 {
+                                    *dst = 255;
+                                }
+                            }
+                            if auto_clean {
+                                already_flags[bi] = true;
+                                already_count += 1;
+                            }
+                        } else if auto_clean {
+                            skipped_count += 1;
+                        }
+                        continue;
+                    }
+
+                    if !auto_clean {
+                        continue;
+                    }
+
+                    let (med_color, is_solid) =
+                        crate::server::clean_routes::analyze_background_ring(
+                            &working_img,
+                            &mask,
+                            Some(&safe),
+                        );
+                    let use_solid = method_low == "white"
+                        || method_low == "solid"
+                        || (method_low == "telea" && is_solid)
+                        || is_solid;
+
+                    if use_solid {
+                        let changed = crate::server::clean_routes::apply_solid_fill(
+                            &mut working_img,
+                            &mask,
+                            med_color,
+                        );
+                        if changed > 0 {
+                            cleaned_flags[bi] = true;
+                            cleaned_count += 1;
+                        } else {
+                            skipped_count += 1;
+                        }
+                    } else {
+                        // Textured/illustrated/screentone background: build white-halo LaMa mask clamped to safe
+                        let lama_mask = crate::server::clean_routes::prepare_lama_text_mask(
+                            &working_img,
+                            rect,
+                            Some(&safe),
+                        );
+                        let use_mask = if crate::server::clean_routes::count_nonzero(&lama_mask) > 0
+                        {
+                            for (dst, &src) in
+                                page_mask.as_mut().iter_mut().zip(lama_mask.as_raw().iter())
+                            {
+                                if src > 0 {
+                                    *dst = 255;
+                                }
+                            }
+                            lama_mask
+                        } else {
+                            mask
+                        };
+                        match crate::ai::inpaint::inpaint_lama(&working_img, &use_mask) {
+                            Ok((inpainted, changed)) if changed > 0 => {
+                                working_img = inpainted;
+                                cleaned_flags[bi] = true;
+                                cleaned_count += 1;
+                            }
+                            _ => {
+                                skipped_count += 1;
+                            }
+                        }
+                    }
+                }
+
+                Ok::<_, String>((
+                    out,
+                    working_img,
+                    page_mask,
+                    fitted_meta,
+                    cleaned_flags,
+                    already_flags,
+                    symbol_flags,
+                    cleaned_count,
+                    skipped_count,
+                    already_count,
+                ))
+            })
+            .await;
+
+            match step_res {
+                Ok(Ok((
+                    out,
+                    new_working,
+                    new_mask,
+                    fitted_meta,
+                    cleaned_flags,
+                    already_flags,
+                    symbol_flags,
+                    cleaned_count,
+                    skipped_count,
+                    already_count,
+                ))) => {
+                    processed_pages += 1;
+                    total_detected += out.boxes.len();
+                    total_cleaned += cleaned_count;
+                    total_skipped += skipped_count;
+                    total_already += already_count;
+
+                    let mut guard = st_bg.store.write().unwrap();
+                    if let Some(page) = guard
+                        .chapter
+                        .as_mut()
+                        .and_then(|c| c.pages.get_mut(&page_id))
+                    {
+                        page.push_undo();
+                        let mut bubbles = Vec::with_capacity(out.boxes.len());
+                        let mut regions = Vec::with_capacity(out.boxes.len());
+                        for (bi, (det, (rect, shape, corner_radius))) in
+                            out.boxes.iter().zip(fitted_meta.into_iter()).enumerate()
+                        {
+                            let b_id = short_id("b");
+                            let r_id = short_id("tr");
+                            let kind = if det.label == 2 {
+                                "Free Text"
+                            } else {
+                                "Speech Bubble"
+                            };
+                            let is_symbol = symbol_flags.get(bi).copied().unwrap_or(false);
+                            let was_cleaned = cleaned_flags.get(bi).copied().unwrap_or(false)
+                                || already_flags.get(bi).copied().unwrap_or(false);
+                            bubbles.push(BubbleDto {
+                                id: b_id.clone(),
+                                rect,
+                                excluded: Some(is_symbol),
+                                manual_region: Some(false),
+                                has_applied_mask: Some(was_cleaned),
+                                prediction_rect: Some(rect),
+                                container_pixels: (rect[2].max(1) * rect[3].max(1)) as usize,
+                                confidence: Some(det.score),
+                                source: DETECTOR_NAME.to_string(),
+                                review: "Accepted".to_string(),
+                                kind: kind.to_string(),
+                                cleaning: if is_symbol {
+                                    "Skipped (Symbol)".to_string()
+                                } else if was_cleaned {
+                                    "Cleaned".to_string()
+                                } else {
+                                    "Needs Review".to_string()
+                                },
+                                message: if is_symbol {
+                                    "Preserved non-text ellipsis/dots".to_string()
+                                } else {
+                                    String::new()
+                                },
+                                text_regions: vec![rect],
+                                shape: Some(shape.clone()),
+                                corner_radius,
+                            });
+                            regions.push(TextRegionDto {
+                                id: r_id,
+                                rect,
+                                text: String::new(),
+                                bubble_id: if text_only { None } else { Some(b_id) },
+                                origin: Some(if text_only {
+                                    "automatic_text_detection".to_string()
+                                } else {
+                                    DETECTOR_NAME.to_string()
+                                }),
+                                source_edited: Some(false),
+                                kind: kind.to_string(),
+                                direction: "unspecified".to_string(),
+                                ocr: None,
+                                shape: Some(shape),
+                                corner_radius,
+                            });
+                        }
+                        if output_mode_str == "overlay" {
+                            page.composition.text_mode = "overlay".to_string();
+                        }
+                        if auto_clean && cleaned_count > 0 {
+                            page.working = new_working;
+                            page.thumbnail =
+                                crate::server::state::encode_thumbnail_data_url(&page.working);
+                        }
+                        // Merge detected/cleaned mask into page.mask so Detection Mask view is always populated
+                        for (dst, &src) in page.mask.as_mut().iter_mut().zip(new_mask.as_raw().iter()) {
+                            if src > 0 {
+                                *dst = 255;
+                            }
+                        }
+                        if !text_only {
+                            page.bubbles = bubbles;
+                        }
+                        page.text_regions = regions;
+                        sort_page_rtl(page);
+                        page.detection_runs.push(json!({
+                            "provider": requested_provider,
+                            "effectiveProvider": DETECTOR_NAME,
+                            "device": requested_device,
+                            "count": page.bubbles.len(),
+                            "cleaned": cleaned_count
+                        }));
+                        page.revision += 1;
+                        page.dirty = true;
+                    }
+                }
+                Ok(Err(err)) => {
+                    failures.push(json!({ "pageId": page_id, "error": err }));
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+                Err(err) => {
+                    let msg = format!("Worker error: {err}");
+                    failures.push(json!({ "pageId": page_id, "error": msg }));
+                    if first_error.is_none() {
+                        first_error = Some(msg);
+                    }
+                }
+            }
+        }
+
+        let result_obj = json!({
+            "processedPages": processed_pages,
+            "attemptedPages": total_pages,
+            "detectedPages": processed_pages,
+            "cleanedRegions": total_cleaned,
+            "skippedRegions": total_skipped,
+            "alreadyProcessedRegions": total_already,
+            "textRegionsDetected": total_detected,
+            "failures": failures,
+            "outputMode": output_mode_str,
+        });
+
+        if let Some(err) = first_error {
+            if processed_pages == 0 {
+                st_bg.publish_job(Some(JobDto {
+                    id: job_id,
+                    kind: job_kind.to_string(),
+                    status: "failed".to_string(),
+                    progress: 1.0,
+                    stage: Some("done".to_string()),
+                    started_at: Some(started_ms),
+                    error: Some(err),
+                    result: Some(result_obj),
+                    ..Default::default()
+                }));
+                return;
+            }
+        }
+
+        st_bg.publish_job(Some(JobDto {
+            id: job_id,
+            kind: job_kind.to_string(),
+            status: "done".to_string(),
+            progress: 1.0,
+            stage: Some("done".to_string()),
+            phase: Some("done".to_string()),
+            page_current: Some(total_pages),
+            page_total: Some(total_pages),
+            engine_label: Some(engine_lbl),
+            started_at: Some(started_ms),
+            editing_allowed: Some(false),
+            message: Some(if auto_clean {
+                format!(
+                    "{processed_pages} page(s) processed · {total_cleaned} cleaned · {total_skipped} skipped."
+                )
+            } else {
+                format!("Detected {total_detected} region(s) across {processed_pages} page(s).")
+            }),
+            result: Some(result_obj),
+            ..Default::default()
+        }));
+    });
+
+    Json(initial_job).into_response()
+}
+
+pub(crate) async fn process_pages(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<ProcessScanPayload>,
+) -> Response {
+    let auto_clean = payload
+        .automatic_clean
+        .unwrap_or_else(|| payload.output_mode.as_deref().unwrap_or("clean") == "clean");
+    run_pipeline_job(st, headers, payload, "process", auto_clean, false).await
+}
+
+pub(crate) async fn detect_text_pages(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<ProcessScanPayload>,
+) -> Response {
+    run_pipeline_job(st, headers, payload, "detect-text", true, true).await
+}
+
+pub(crate) async fn scan_detect_pages(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<ProcessScanPayload>,
+) -> Response {
+    let detect_only = payload.detect_only.unwrap_or(false);
+    let auto_clean = !detect_only && payload.automatic_clean.unwrap_or(false);
+    let kind = if detect_only { "detect-bubbles" } else { "scan-detect" };
+    run_pipeline_job(st, headers, payload, kind, auto_clean, false).await
 }

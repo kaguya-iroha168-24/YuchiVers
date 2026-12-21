@@ -126,6 +126,7 @@ export function TypographyOverlay(props: {
         strokeWidth: text.style?.stroke_width ?? 0,
         strokeColor: text.style?.stroke_color ?? '#ffffff',
         padding: text.padding ?? 8,
+        rotation: text.style?.rotation ?? 0,
         autoFit: Boolean(text.auto_fit),
         useLiveFallback: Boolean(live.drafts[text.id] || live.loading[text.id]),
       },
@@ -658,6 +659,46 @@ export function TypographyControls({
                 formatValue={v => `${v > 0 ? '+' : ''}${v.toFixed(1)} px`}
                 disabled={disabled}
                 onChange={val => changeStyle({ letter_spacing: val })}
+                onCommit={commit}
+              />
+
+              <div className="hf-style-inline-pair">
+                <span className="hf-section-label">Rotasi</span>
+                <div className="hf-style-inline-btns" role="group" aria-label="Text rotation presets">
+                  {([
+                    { deg: 0, label: '0°', title: 'Horizontal (0°)' },
+                    { deg: -90, label: '-90°', title: 'Vertikal ke atas (-90°)' },
+                    { deg: 90, label: '+90°', title: 'Vertikal ke bawah (+90°)' },
+                  ] as const).map(opt => {
+                    const currentRot = Math.round(style.rotation ?? 0);
+                    return (
+                      <button
+                        key={opt.deg}
+                        type="button"
+                        aria-label={opt.title}
+                        aria-pressed={currentRot === opt.deg}
+                        disabled={disabled}
+                        title={opt.title}
+                        className={`hf-mini-toggle-btn ${currentRot === opt.deg ? 'is-active' : ''}`}
+                        style={{ minWidth: 34, padding: '0 6px', fontSize: 11 }}
+                        onClick={() => changeStyle({ rotation: opt.deg }, true)}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <HfScrubber
+                label="Angle"
+                value={Math.round(style.rotation ?? 0)}
+                min={-180}
+                max={180}
+                step={1}
+                unit="°"
+                disabled={disabled}
+                onChange={val => changeStyle({ rotation: val })}
                 onCommit={commit}
               />
 

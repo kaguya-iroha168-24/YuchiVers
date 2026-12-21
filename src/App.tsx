@@ -392,7 +392,8 @@ export default function App() {
     if (navigation.running && !knownState) return;
     const version = frames.version;
     const previousKey = lastDocumentFrameKey.current;
-    const next = knownState ?? await client.get<State>('/v1/state');
+    const rawNext = knownState ?? await client.get<State>('/v1/state');
+    const next = mergeChapterThumbnails(chapterRef.current, rawNext);
     if (version !== frames.version || (navigation.running && !knownState)) return;
     if (withImages && next.document) {
       const publish = (frame: PageFrame) => { setPageFrame(frame); setState(next); ready?.(); };

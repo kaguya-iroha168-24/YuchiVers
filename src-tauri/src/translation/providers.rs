@@ -8,7 +8,7 @@ use super::{
     cache_get, cache_put, compact_source_text, consistency_rules, format_context_block,
     is_non_lexical_dialogue, is_reasoning_model, normalize_model_id, resolve_provider_cheapest,
     sort_gemini_models, sort_openai_models, target_language_name, validate_model_id,
-    DEFAULT_MODEL, DEEPSEEK_HOST, GOOGLE_HOST, OPENAI_HOST,
+    DEFAULT_MODEL, DEEPSEEK_HOST, GOOGLE_HOST, OPENAI_HOST, VERTEX_EXPRESS_HOST,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -48,7 +48,11 @@ fn build_http_client(timeout_secs: u64) -> Result<Client, String> {
         .map_err(|e| format!("Failed to initialize HTTP client: {e}"))
 }
 
-fn gemini_http_error(status: u16, raw_body: &str) -> String {
+fn is_vertex_aq_key(key: &str) -> bool {
+    key.trim().starts_with("AQ.")
+}
+
+fn gemini_http_error(status: u16, raw_body: &str, model: Option<&str>) -> String {
     let detail = serde_json::from_str::<Value>(raw_body)
         .ok()
         .and_then(|v| v.get("error")?.get("message")?.as_str().map(|s| s.trim().to_string()))
@@ -59,19 +63,78 @@ fn gemini_http_error(status: u16, raw_body: &str) -> String {
         && (detail.to_ascii_lowercase().contains("api key")
             || detail.to_ascii_lowercase().contains("api_key"))
     {
-        "Gemini rejected the API key. Paste a valid Google AI Studio key."
+        "Gemini rejected the API key. Paste a valid Google AI Studio key.".to_string()
+    } else if status == 404 {
+        if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+            format!(
+                "The selected Gemini model '{m}' is unavailable for this key. Open Settings → click Test to load available models."
+            )
+        } else {
+            "The selected Gemini model is unavailable for this key.".to_string()
+        }
     } else {
         match status {
             400 => "Gemini rejected the request. Check the API key and model in Settings.",
             401 => "Gemini rejected the API key.",
             403 => "Gemini denied access. Check the API key and its project permissions.",
-            404 => "The selected Gemini model is unavailable for this key.",
             429 => "The Gemini quota or rate limit was reached. Try again later.",
             503 => "Gemini is temporarily unavailable. Try Translate again in a moment, or choose another model in Settings.",
             _ => "The Gemini service could not complete the request.",
         }
+        .to_string()
     };
     format!("{message} (HTTP {status})")
+}
+
+async fn probe_vertex_express_models(client: &Client, clean_key: &str) -> Result<Vec<String>, String> {
+    const PROBE_CANDIDATES: &[&str] = &[
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    ];
+    let probe_body = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }]
+    });
+    let mut found = Vec::new();
+    let mut last_err: Option<(u16, String)> = None;
+
+    for &cand in PROBE_CANDIDATES {
+        let url = format!(
+            "https://{VERTEX_EXPRESS_HOST}/v1/publishers/google/models/{cand}:countTokens"
+        );
+        let Ok(resp) = client
+            .post(&url)
+            .header("x-goog-api-key", clean_key)
+            .json(&probe_body)
+            .send()
+            .await
+        else {
+            continue;
+        };
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        if status == 200 {
+            found.push(cand.to_string());
+        } else {
+            last_err = Some((status, body));
+            // 401/403 means key itself is rejected by Vertex Express; stop probing immediately
+            if status == 401 || status == 403 {
+                break;
+            }
+        }
+    }
+
+    if !found.is_empty() {
+        Ok(sort_gemini_models(&found))
+    } else if let Some((st, body)) = last_err {
+        Err(gemini_http_error(st, &body, None))
+    } else {
+        Err("Could not reach Vertex AI Express Mode before the connection timeout.".to_string())
+    }
 }
 
 pub async fn discover_gemini_models(key: &str) -> Result<Vec<String>, String> {
@@ -101,7 +164,15 @@ pub async fn discover_gemini_models(key: &str) -> Result<Vec<String>, String> {
             .await
             .map_err(|_| "Failed reading Gemini model list response.".to_string())?;
         if status != 200 {
-            return Err(gemini_http_error(status, &body));
+            // AQ.* keys can be Vertex AI Express Mode keys, which live on aiplatform.googleapis.com
+            if is_vertex_aq_key(clean_key) && matches!(status, 400 | 401 | 403 | 404) {
+                if let Ok(express_models) = probe_vertex_express_models(&client, clean_key).await {
+                    if !express_models.is_empty() {
+                        return Ok(express_models);
+                    }
+                }
+            }
+            return Err(gemini_http_error(status, &body, None));
         }
         let payload: Value = serde_json::from_str(&body)
             .map_err(|_| "Gemini returned invalid JSON for model list.".to_string())?;
@@ -254,6 +325,196 @@ pub fn parse_indexed_translations(raw_text: &str, expected_count: usize) -> Resu
     Ok(out)
 }
 
+fn extract_gemini_candidate_text(payload: &Value) -> Option<String> {
+    let parts = payload
+        .get("candidates")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())?;
+    let mut joined = String::new();
+    for part in parts {
+        if part.get("thought").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        if let Some(t) = part.get("text").and_then(Value::as_str) {
+            joined.push_str(t);
+        }
+    }
+    if joined.trim().is_empty() {
+        // Fallback: if all parts were flagged or unusual, read first text part
+        parts
+            .iter()
+            .find_map(|p| p.get("text").and_then(Value::as_str).map(String::from))
+    } else {
+        Some(joined)
+    }
+}
+
+fn parse_indexed_vision_pairs(raw: &str, expected_count: usize) -> Result<Vec<(String, String)>, String> {
+    let trimmed = raw.trim();
+    let unfenced = if trimmed.starts_with("```") {
+        let without_head = trimmed.trim_start_matches("```");
+        let after_lang = without_head
+            .find('\n')
+            .map(|i| &without_head[i + 1..])
+            .unwrap_or(without_head);
+        after_lang.trim_end_matches("```").trim()
+    } else {
+        trimmed
+    };
+
+    let parsed: Value = serde_json::from_str(unfenced).or_else(|_| {
+        let start = unfenced.find('[').or_else(|| unfenced.find('{')).ok_or_else(|| {
+            "Vision translation response did not contain JSON.".to_string()
+        })?;
+        let end = unfenced.rfind(']').or_else(|| unfenced.rfind('}')).ok_or_else(|| {
+            "Vision translation response JSON was truncated.".to_string()
+        })?;
+        serde_json::from_str(&unfenced[start..=end])
+            .map_err(|e| format!("Invalid vision translation JSON: {e}"))
+    })?;
+
+    let items = if let Some(arr) = parsed.as_array() {
+        arr
+    } else if let Some(arr) = parsed.get("items").and_then(Value::as_array) {
+        arr
+    } else if let Some(arr) = parsed.get("translations").and_then(Value::as_array) {
+        arr
+    } else {
+        return Err("Vision translation JSON missing items array.".into());
+    };
+
+    let mut by_id = std::collections::HashMap::<usize, (String, String)>::new();
+    for (fallback_idx, item) in items.iter().enumerate() {
+        let id = item
+            .get("id")
+            .and_then(|v| v.as_u64().map(|n| n as usize).or_else(|| v.as_str()?.parse().ok()))
+            .unwrap_or(fallback_idx);
+        let source = item
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let text = item
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        by_id.insert(id, (source, text));
+    }
+
+    let mut out = Vec::with_capacity(expected_count);
+    for idx in 0..expected_count {
+        out.push(by_id.remove(&idx).unwrap_or_default());
+    }
+    Ok(out)
+}
+
+async fn post_gemini_with_retry(
+    client: &reqwest::Client,
+    key: &str,
+    model: &str,
+    mut body: Value,
+) -> Result<Value, String> {
+    let clean_key = key.trim();
+    let mut active_model = model.to_string();
+    let mut use_vertex_express = false;
+    let mut tried_vertex_express = false;
+    let mut tried_discovery = false;
+    let mut tried_fallback_models: Vec<String> = vec![active_model.clone()];
+    let mut stripped_thinking = false;
+
+    for attempt in 0..6u32 {
+        let url = if use_vertex_express {
+            format!(
+                "https://{VERTEX_EXPRESS_HOST}/v1/publishers/google/models/{active_model}:generateContent"
+            )
+        } else {
+            format!("https://{GOOGLE_HOST}/v1beta/models/{active_model}:generateContent")
+        };
+        let resp = match client
+            .post(&url)
+            .header("x-goog-api-key", clean_key)
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) if attempt < 2 => {
+                tokio::time::sleep(Duration::from_millis(600 * (attempt as u64 + 1))).await;
+                continue;
+            }
+            Err(_) => {
+                return Err("Could not reach Gemini before the connection timeout.".to_string());
+            }
+        };
+
+        let status = resp.status().as_u16();
+        let raw = resp
+            .text()
+            .await
+            .map_err(|_| "Failed reading Gemini translation response.".to_string())?;
+        if status == 200 {
+            return serde_json::from_str(&raw)
+                .map_err(|_| "Gemini returned invalid JSON response.".to_string());
+        }
+        // Retry once without thinkingConfig if model rejects it with HTTP 400
+        if status == 400 && !stripped_thinking {
+            if let Some(gc) = body.get_mut("generationConfig").and_then(Value::as_object_mut) {
+                if gc.remove("thinkingConfig").is_some() {
+                    stripped_thinking = true;
+                    continue;
+                }
+            }
+        }
+        // AQ.* keys may belong to Vertex AI Express Mode (aiplatform.googleapis.com)
+        if !use_vertex_express
+            && !tried_vertex_express
+            && is_vertex_aq_key(clean_key)
+            && matches!(status, 400 | 401 | 403 | 404)
+        {
+            use_vertex_express = true;
+            tried_vertex_express = true;
+            continue;
+        }
+        // Auto-recover from 404 model not found: discover real models available for this key first
+        if status == 404 {
+            if !tried_discovery {
+                tried_discovery = true;
+                if let Ok(discovered) = discover_gemini_models(clean_key).await {
+                    let remaining: Vec<String> = discovered
+                        .into_iter()
+                        .filter(|m| !tried_fallback_models.iter().any(|t| t.eq_ignore_ascii_case(m)))
+                        .collect();
+                    if let Some(best) = resolve_provider_cheapest(&remaining, "gemini") {
+                        active_model = best.clone();
+                        tried_fallback_models.push(best);
+                        continue;
+                    }
+                }
+            }
+            let static_fallbacks = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"];
+            if let Some(&next_fb) = static_fallbacks
+                .iter()
+                .find(|&&m| !tried_fallback_models.iter().any(|t| t.eq_ignore_ascii_case(m)))
+            {
+                active_model = next_fb.to_string();
+                tried_fallback_models.push(active_model.clone());
+                continue;
+            }
+        }
+        if matches!(status, 429 | 500 | 502 | 503 | 504) && attempt < 4 {
+            tokio::time::sleep(Duration::from_millis(900 * (attempt as u64 + 1))).await;
+            continue;
+        }
+        return Err(gemini_http_error(status, &raw, Some(&active_model)));
+    }
+    Err("Gemini request failed after retries.".into())
+}
+
 async fn call_gemini_translate(
     key: &str,
     model: &str,
@@ -262,7 +523,7 @@ async fn call_gemini_translate(
     rows: &[Value],
     context: &[(String, String)],
 ) -> Result<Vec<String>, String> {
-    let client = build_http_client(30)?;
+    let client = build_http_client(45)?;
     let instruction = consistency_rules(target_lang, false);
     let mut parts = Vec::new();
     let ctx = format_context_block(context);
@@ -286,45 +547,25 @@ async fn call_gemini_translate(
         }
     });
 
+    let mut gen_cfg = json!({
+        "responseMimeType": "application/json",
+        "responseSchema": schema,
+        "temperature": 0.2
+    });
+    if model.starts_with("gemini-2.5-flash") {
+        gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+    }
+
     let body = json!({
         "systemInstruction": { "parts": [{ "text": instruction }] },
         "contents": [{ "role": "user", "parts": parts }],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "responseSchema": schema,
-            "temperature": 0.2
-        }
+        "generationConfig": gen_cfg
     });
 
-    let url = format!("https://{GOOGLE_HOST}/v1beta/models/{model}:generateContent");
-    let resp = client
-        .post(&url)
-        .header("x-goog-api-key", key.trim())
-        .json(&body)
-        .send()
-        .await
-        .map_err(|_| "Could not reach Gemini before the connection timeout.".to_string())?;
-    let status = resp.status().as_u16();
-    let raw = resp
-        .text()
-        .await
-        .map_err(|_| "Failed reading Gemini translation response.".to_string())?;
-    if status != 200 {
-        return Err(gemini_http_error(status, &raw));
-    }
-    let payload: Value = serde_json::from_str(&raw)
-        .map_err(|_| "Gemini returned invalid JSON response.".to_string())?;
-    let text = payload
-        .get("candidates")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("content"))
-        .and_then(|c| c.get("parts"))
-        .and_then(|p| p.get(0))
-        .and_then(|p| p.get("text"))
-        .and_then(|t| t.as_str())
+    let payload = post_gemini_with_retry(&client, key, model, body).await?;
+    let text = extract_gemini_candidate_text(&payload)
         .ok_or_else(|| "Gemini returned an empty translation candidate.".to_string())?;
-
-    parse_indexed_translations(text, rows.len())
+    parse_indexed_translations(&text, rows.len())
 }
 
 async fn call_openai_compatible_translate(
@@ -341,7 +582,7 @@ async fn call_openai_compatible_translate(
     } else {
         (OPENAI_HOST, "OpenAI")
     };
-    let client = build_http_client(30)?;
+    let client = build_http_client(45)?;
     let mut system_msg = consistency_rules(target_lang, false);
     system_msg.push_str(" Return a JSON object {\"items\":[{\"id\":0,\"text\":\"...\"}]}.");
     if !style.trim().is_empty() {
@@ -360,39 +601,193 @@ async fn call_openai_compatible_translate(
         "messages": [
             { "role": "system", "content": system_msg },
             { "role": "user", "content": user_msg }
-        ],
-        "response_format": { "type": "json_object" }
+        ]
     });
     if !is_reasoning_model(model) {
         body["temperature"] = json!(0.2);
+        body["response_format"] = json!({ "type": "json_object" });
     }
 
-    let resp = client
-        .post(format!("https://{host}/v1/chat/completions"))
-        .bearer_auth(key.trim())
-        .json(&body)
-        .send()
-        .await
-        .map_err(|_| format!("Could not reach {label} before the connection timeout."))?;
-    let status = resp.status().as_u16();
-    let raw = resp
-        .text()
-        .await
-        .map_err(|_| format!("Failed reading {label} translation response."))?;
-    if status != 200 {
+    for attempt in 0..3u32 {
+        let resp = match client
+            .post(format!("https://{host}/v1/chat/completions"))
+            .bearer_auth(key.trim())
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) if attempt < 2 => {
+                tokio::time::sleep(Duration::from_millis(700 * (attempt as u64 + 1))).await;
+                continue;
+            }
+            Err(_) => {
+                return Err(format!("Could not reach {label} before the connection timeout."));
+            }
+        };
+        let status = resp.status().as_u16();
+        let raw = resp
+            .text()
+            .await
+            .map_err(|_| format!("Failed reading {label} translation response."))?;
+        if status == 200 {
+            let payload: Value = serde_json::from_str(&raw)
+                .map_err(|_| format!("{label} returned invalid JSON response."))?;
+            let text = payload
+                .get("choices")
+                .and_then(|c| c.get(0))
+                .and_then(|c| c.get("message"))
+                .and_then(|m| m.get("content"))
+                .and_then(|t| t.as_str())
+                .ok_or_else(|| format!("{label} returned an empty translation choice."))?;
+            return parse_indexed_translations(text, rows.len());
+        }
+        if matches!(status, 429 | 500 | 502 | 503 | 504) && attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(900 * (attempt as u64 + 1))).await;
+            continue;
+        }
         return Err(format!("{label} translation failed (HTTP {status})."));
     }
-    let payload: Value = serde_json::from_str(&raw)
-        .map_err(|_| format!("{label} returned invalid JSON response."))?;
-    let text = payload
-        .get("choices")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(|t| t.as_str())
-        .ok_or_else(|| format!("{label} returned an empty translation choice."))?;
+    Err(format!("{label} translation failed after retries."))
+}
 
-    parse_indexed_translations(text, rows.len())
+/// Multimodal Vision OCR + Translation in a single pass for Gemini & OpenAI (1:1 with Python `translation.py`).
+/// Each crop is passed as `(id_index, jpeg_base64)` and returns `(verbatim_source, translated_text)`.
+pub(crate) async fn read_and_translate_vision_batch(
+    provider_kind: &str,
+    key: &str,
+    model: &str,
+    lang_pair: Option<&str>,
+    style: &str,
+    crops_b64: &[(usize, String)],
+    page_b64: Option<&str>,
+    context: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    if crops_b64.is_empty() {
+        return Ok(Vec::new());
+    }
+    if key.trim().is_empty() {
+        return Err("API key is required for vision OCR + translation.".into());
+    }
+    let kind = provider_kind.trim().to_ascii_lowercase();
+    let target_lang = target_language_name(lang_pair);
+    let instruction = consistency_rules(target_lang, true);
+    let client = build_http_client(60)?;
+
+    if kind == "gemini" {
+        let mut parts = Vec::new();
+        let ctx = format_context_block(context);
+        if !ctx.is_empty() {
+            parts.push(json!({ "text": ctx }));
+        }
+        if !style.trim().is_empty() {
+            parts.push(json!({ "text": format!("STYLE: {}", style.trim()) }));
+        }
+        if let Some(pg) = page_b64 {
+            parts.push(json!({ "text": "FULL PAGE VISUAL CONTEXT (use for character gender/speaker context only):" }));
+            parts.push(json!({ "inline_data": { "mime_type": "image/jpeg", "data": pg } }));
+        }
+        for (id, b64) in crops_b64 {
+            parts.push(json!({ "text": format!("Crop #{id}:") }));
+            parts.push(json!({ "inline_data": { "mime_type": "image/jpeg", "data": b64 } }));
+        }
+
+        let schema = json!({
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer" },
+                    "source": { "type": "string" },
+                    "text": { "type": "string" }
+                },
+                "required": ["id", "source", "text"]
+            }
+        });
+        let mut gen_cfg = json!({
+            "responseMimeType": "application/json",
+            "responseSchema": schema,
+            "temperature": 0.2
+        });
+        if model.starts_with("gemini-2.5-flash") {
+            gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+        }
+        let body = json!({
+            "systemInstruction": { "parts": [{ "text": instruction }] },
+            "contents": [{ "role": "user", "parts": parts }],
+            "generationConfig": gen_cfg
+        });
+
+        let payload = post_gemini_with_retry(&client, key, model, body).await?;
+        let text = extract_gemini_candidate_text(&payload)
+            .ok_or_else(|| "Gemini returned an empty vision translation candidate.".to_string())?;
+        return parse_indexed_vision_pairs(&text, crops_b64.len());
+    }
+
+    if kind == "openai" {
+        let mut sys = instruction;
+        sys.push_str(" Return a JSON object {\"items\":[{\"id\":0,\"source\":\"...\",\"text\":\"...\"}]}.");
+        if !style.trim().is_empty() {
+            sys.push_str(&format!(" Style: {}", style.trim()));
+        }
+        let mut content = Vec::new();
+        let ctx = format_context_block(context);
+        if !ctx.is_empty() {
+            content.push(json!({ "type": "text", "text": ctx }));
+        }
+        if let Some(pg) = page_b64 {
+            content.push(json!({ "type": "text", "text": "Full page visual context:" }));
+            content.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:image/jpeg;base64,{pg}"), "detail": "low" }
+            }));
+        }
+        for (id, b64) in crops_b64 {
+            content.push(json!({ "type": "text", "text": format!("Crop #{id}:") }));
+            content.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:image/jpeg;base64,{b64}"), "detail": "high" }
+            }));
+        }
+        let mut body = json!({
+            "model": model,
+            "messages": [
+                { "role": "system", "content": sys },
+                { "role": "user", "content": content }
+            ]
+        });
+        if !is_reasoning_model(model) {
+            body["temperature"] = json!(0.2);
+            body["response_format"] = json!({ "type": "json_object" });
+        }
+        let resp = client
+            .post(format!("https://{OPENAI_HOST}/v1/chat/completions"))
+            .bearer_auth(key.trim())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| "Could not reach OpenAI before the connection timeout.".to_string())?;
+        let status = resp.status().as_u16();
+        let raw = resp
+            .text()
+            .await
+            .map_err(|_| "Failed reading OpenAI vision response.".to_string())?;
+        if status != 200 {
+            return Err(format!("OpenAI vision translation failed (HTTP {status})."));
+        }
+        let payload: Value = serde_json::from_str(&raw)
+            .map_err(|_| "OpenAI returned invalid JSON response.".to_string())?;
+        let text = payload
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("message"))
+            .and_then(|m| m.get("content"))
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| "OpenAI returned an empty vision choice.".to_string())?;
+        return parse_indexed_vision_pairs(text, crops_b64.len());
+    }
+
+    Err(format!("Provider '{kind}' does not support vision OCR+translation."))
 }
 
 #[tauri::command]
@@ -426,6 +821,7 @@ pub(crate) async fn translate_text_batch(input: TranslateBatchInput) -> Result<T
         other => return Err(format!("Unsupported translation provider: {other}")),
     };
     let model = validate_model_id(&normalize_model_id(input.model.as_deref(), default_model))?;
+    let cache_ns = format!("{kind}:{model}");
 
     let mut results = vec![String::new(); input.texts.len()];
     let mut pending_indices = Vec::new();
@@ -438,7 +834,7 @@ pub(crate) async fn translate_text_batch(input: TranslateBatchInput) -> Result<T
             results[idx] = compacted;
             continue;
         }
-        if let Some(hit) = cache_get(&kind, target_lang, style, &compacted) {
+        if let Some(hit) = cache_get(&cache_ns, target_lang, style, &compacted) {
             results[idx] = hit;
             cached_count += 1;
             continue;
@@ -472,7 +868,7 @@ pub(crate) async fn translate_text_batch(input: TranslateBatchInput) -> Result<T
         };
 
         for ((orig_idx, src), tx) in pending_indices.into_iter().zip(translated.into_iter()) {
-            cache_put(&kind, target_lang, style, &src, &tx);
+            cache_put(&cache_ns, target_lang, style, &src, &tx);
             results[orig_idx] = tx;
         }
     }
@@ -500,8 +896,12 @@ mod tests {
 
     #[test]
     fn maps_gemini_api_key_400_error_cleanly() {
-        let err = gemini_http_error(400, r#"{"error":{"message":"API key not valid."}}"#);
+        let err = gemini_http_error(400, r#"{"error":{"message":"API key not valid."}}"#, None);
         assert!(err.contains("Google AI Studio"));
         assert!(err.contains("HTTP 400"));
+
+        let err_404 = gemini_http_error(404, r#"{"error":{"message":"Not found"}}"#, Some("gemini-3.5-flash-lite"));
+        assert!(err_404.contains("gemini-3.5-flash-lite"));
+        assert!(err_404.contains("HTTP 404"));
     }
 }

@@ -314,6 +314,7 @@ function normalizeProvider(raw: string | undefined): SupportedProvider {
 function detectKeySignature(raw: string): 'gemini' | 'openai' | null {
   const trimmed = raw.trim();
   if (/^AIza[0-9A-Za-z_-]{20,}$/.test(trimmed)) return 'gemini';
+  if (/^AQ\.[0-9A-Za-z._-]{20,}$/.test(trimmed)) return 'gemini';
   if (/^sk-[A-Za-z0-9_-]{16,}$/.test(trimmed)) return 'openai';
   return null;
 }
@@ -1328,7 +1329,7 @@ export function PreferencesDialog(props: {
         model: cleanSelectedModel,
         style: effectiveStyle,
         ...(trimmedKey ? { key: trimmedKey } : {}),
-        preferCheapest: Boolean(trimmedKey),
+        preferCheapest: Boolean(trimmedKey) && draft.translate.modelStrategy !== 'manual',
       });
       if (seq !== verifySeqRef.current) return;
       const models = Array.isArray(result.availableModels) ? result.availableModels : [];
@@ -1483,7 +1484,10 @@ export function PreferencesDialog(props: {
             ...(trimmedKeyInput ? { key: trimmedKeyInput } : {}),
             skipVerify: (alreadyVerified || !trimmedKeyInput) && sameProvider,
             discoverModels: Boolean(trimmedKeyInput) && !alreadyVerified,
-            preferCheapest: Boolean(trimmedKeyInput) && !alreadyVerified,
+            preferCheapest:
+              Boolean(trimmedKeyInput) &&
+              !alreadyVerified &&
+              nextSettings.translate.modelStrategy !== 'manual',
           });
           setConfigInfo(res);
           if (res.model) {
@@ -1936,9 +1940,15 @@ export function PreferencesDialog(props: {
                             userEditedTranslateRef.current = true;
                             setDraft(prev => ({
                               ...prev,
-                              translate: { ...prev.translate, model: id },
+                              translate: {
+                                ...prev.translate,
+                                model: id,
+                                autoPickCheapest: false,
+                                modelStrategy: 'manual',
+                              },
                             }));
                             setOpenPopover(null);
+                            setPopoverAnchorEl(null);
                           }}
                         >
                           <span className="hf-set-model-left">

@@ -47,23 +47,75 @@ fn resolve_default_font_path(requested: Option<&str>) -> Result<PathBuf, String>
     Err("No usable TrueType font found. Provide a valid font_path.".into())
 }
 
-fn measure_line_width<F: Font>(font: &F, scale: PxScale, line: &str) -> f32 {
+#[derive(Debug, Clone)]
+pub struct TypesetOptions {
+    pub font_index: u32,
+    pub auto_fit: bool,
+    pub minimum_size: f32,
+    pub alignment: String,
+    pub padding: f32,
+    pub letter_spacing: f32,
+    pub vertical_offset: f32,
+    pub rotation: f32,
+}
+
+impl Default for TypesetOptions {
+    fn default() -> Self {
+        Self {
+            font_index: 0,
+            auto_fit: true,
+            minimum_size: 8.0,
+            alignment: "center".to_string(),
+            padding: 6.0,
+            letter_spacing: 0.0,
+            vertical_offset: 0.0,
+            rotation: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TypesetRenderMetrics {
+    pub effective_size: f32,
+    pub lines: Vec<String>,
+    pub overflow: bool,
+    pub content_rect: [i32; 4],
+}
+
+fn measure_line_width_spaced<F: Font>(font: &F, scale: PxScale, line: &str, letter_spacing: f32) -> f32 {
     let scaled = font.as_scaled(scale);
     let mut width = 0.0f32;
     let mut prev = None;
+    let mut count = 0usize;
     for ch in line.chars() {
         let gid = scaled.glyph_id(ch);
         if let Some(p) = prev {
-            width += scaled.kern(p, gid);
+            width += scaled.kern(p, gid) + letter_spacing;
         }
         width += scaled.h_advance(gid);
         prev = Some(gid);
+        count += 1;
     }
-    width
+    if count == 0 {
+        0.0
+    } else {
+        width.max(0.0)
+    }
 }
 
 /// Greedy word-wrap fitting lines inside `max_width` pixels.
+#[allow(dead_code)]
 pub fn wrap_text<F: Font>(font: &F, scale: PxScale, text: &str, max_width: f32) -> Vec<String> {
+    wrap_text_spaced(font, scale, text, max_width, 0.0)
+}
+
+fn wrap_text_spaced<F: Font>(
+    font: &F,
+    scale: PxScale,
+    text: &str,
+    max_width: f32,
+    letter_spacing: f32,
+) -> Vec<String> {
     let mut lines = Vec::new();
     for raw_para in text.replace('\r', "").split('\n') {
         let trimmed = raw_para.trim();
@@ -78,7 +130,9 @@ pub fn wrap_text<F: Font>(font: &F, scale: PxScale, text: &str, max_width: f32) 
             } else {
                 format!("{current} {word}")
             };
-            if measure_line_width(font, scale, &candidate) <= max_width || current.is_empty() {
+            if measure_line_width_spaced(font, scale, &candidate, letter_spacing) <= max_width
+                || current.is_empty()
+            {
                 current = candidate;
             } else {
                 lines.push(current);
@@ -96,6 +150,7 @@ pub fn wrap_text<F: Font>(font: &F, scale: PxScale, text: &str, max_width: f32) 
 }
 
 /// Auto-fit font size descending from `start_size` until wrapped text fits inside `rect`.
+#[allow(dead_code)]
 pub fn autofit_layout<F: Font>(
     font: &F,
     text: &str,
@@ -103,28 +158,61 @@ pub fn autofit_layout<F: Font>(
     start_size: f32,
     line_spacing: f32,
 ) -> (f32, Vec<String>) {
-    let pad_w = (rect.w as f32 * 0.90).max(8.0);
-    let pad_h = (rect.h as f32 * 0.90).max(8.0);
-    let mut size = start_size.clamp(10.0, 140.0);
+    let (sz, lines, _) = autofit_layout_ex(font, text, rect, start_size, 10.0, line_spacing, 0.0, 0.0);
+    (sz, lines)
+}
 
-    while size >= 10.0 {
+fn autofit_layout_ex<F: Font>(
+    font: &F,
+    text: &str,
+    rect: Rect,
+    start_size: f32,
+    min_size: f32,
+    line_spacing: f32,
+    padding: f32,
+    letter_spacing: f32,
+) -> (f32, Vec<String>, bool) {
+    let pad = padding.max(0.0);
+    let pad_w = if pad > 0.0 {
+        (rect.w as f32 - pad * 2.0).max(8.0)
+    } else {
+        (rect.w as f32 * 0.90).max(8.0)
+    };
+    let pad_h = if pad > 0.0 {
+        (rect.h as f32 - pad * 2.0).max(8.0)
+    } else {
+        (rect.h as f32 * 0.90).max(8.0)
+    };
+    let floor_size = min_size.clamp(6.0, 140.0);
+    let mut size = start_size.clamp(floor_size, 144.0);
+
+    while size >= floor_size {
         let scale = PxScale::from(size);
-        let lines = wrap_text(font, scale, text, pad_w);
+        let lines = wrap_text_spaced(font, scale, text, pad_w, letter_spacing);
         let scaled = font.as_scaled(scale);
         let line_h = (scaled.height() * line_spacing).max(size * 1.05);
         let total_h = line_h * lines.len() as f32;
         let max_line_w = lines
             .iter()
-            .map(|l| measure_line_width(font, scale, l))
+            .map(|l| measure_line_width_spaced(font, scale, l, letter_spacing))
             .fold(0.0f32, f32::max);
-        if total_h <= pad_h && max_line_w <= pad_w + 1.0 {
-            return (size, lines);
+        if total_h <= pad_h + 1.0 && max_line_w <= pad_w + 1.0 {
+            return (size, lines, false);
         }
-        size -= 1.5;
+        size -= 1.0;
     }
 
-    let min_scale = PxScale::from(10.0);
-    (10.0, wrap_text(font, min_scale, text, pad_w))
+    let min_scale = PxScale::from(floor_size);
+    let lines = wrap_text_spaced(font, min_scale, text, pad_w, letter_spacing);
+    let scaled = font.as_scaled(min_scale);
+    let line_h = (scaled.height() * line_spacing).max(floor_size * 1.05);
+    let total_h = line_h * lines.len() as f32;
+    let max_line_w = lines
+        .iter()
+        .map(|l| measure_line_width_spaced(font, min_scale, l, letter_spacing))
+        .fold(0.0f32, f32::max);
+    let overflow = total_h > pad_h + 1.5 || max_line_w > pad_w + 1.5;
+    (floor_size, lines, overflow)
 }
 
 fn blend_pixel(canvas: &mut RgbaImage, x: i32, y: i32, color: [u8; 4], coverage: f32) {
@@ -136,11 +224,22 @@ fn blend_pixel(canvas: &mut RgbaImage, x: i32, y: i32, color: [u8; 4], coverage:
         return;
     }
     let dst = canvas.get_pixel(x as u32, y as u32).0;
+    let dst_a = dst[3] as f32 / 255.0;
+    let out_a = alpha + dst_a * (1.0 - alpha);
+    if out_a <= 0.0001 {
+        return;
+    }
     let inv = 1.0 - alpha;
-    let r = (color[0] as f32 * alpha + dst[0] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-    let g = (color[1] as f32 * alpha + dst[1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-    let b = (color[2] as f32 * alpha + dst[2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-    let a = ((alpha + (dst[3] as f32 / 255.0) * inv) * 255.0).round().clamp(0.0, 255.0) as u8;
+    let r = ((color[0] as f32 * alpha + dst[0] as f32 * dst_a * inv) / out_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let g = ((color[1] as f32 * alpha + dst[1] as f32 * dst_a * inv) / out_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let b = ((color[2] as f32 * alpha + dst[2] as f32 * dst_a * inv) / out_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let a = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
     canvas.put_pixel(x as u32, y as u32, Rgba([r, g, b, a]));
 }
 
@@ -153,6 +252,7 @@ fn draw_line_glyphs<F: Font>(
     baseline_y: f32,
     color: [u8; 4],
     stroke: Option<([u8; 4], i32)>,
+    letter_spacing: f32,
 ) {
     let scaled = font.as_scaled(scale);
     let mut cursor_x = origin_x;
@@ -162,7 +262,7 @@ fn draw_line_glyphs<F: Font>(
     for ch in line.chars() {
         let gid = scaled.glyph_id(ch);
         if let Some(p) = prev {
-            cursor_x += scaled.kern(p, gid);
+            cursor_x += scaled.kern(p, gid) + letter_spacing;
         }
         let glyph = gid.with_scale_and_position(scale, ab_glyph::point(cursor_x, baseline_y));
         if let Some(og) = font.outline_glyph(glyph) {
@@ -172,9 +272,12 @@ fn draw_line_glyphs<F: Font>(
         prev = Some(gid);
     }
 
+    // Composite stroke via a max-coverage map so overlapping circle passes never create dark halos
     if let Some((s_color, s_rad)) = stroke {
-        if s_rad > 0 {
+        if s_rad > 0 && !outlined.is_empty() {
             let r2 = s_rad * s_rad;
+            let mut stroke_cov: std::collections::HashMap<(i32, i32), f32> =
+                std::collections::HashMap::new();
             for og in &outlined {
                 let bounds = og.px_bounds();
                 og.draw(|gx, gy, cov| {
@@ -184,12 +287,18 @@ fn draw_line_glyphs<F: Font>(
                         for dy in -s_rad..=s_rad {
                             for dx in -s_rad..=s_rad {
                                 if dx * dx + dy * dy <= r2 {
-                                    blend_pixel(canvas, cx + dx, cy + dy, s_color, cov);
+                                    let entry = stroke_cov.entry((cx + dx, cy + dy)).or_insert(0.0);
+                                    if cov > *entry {
+                                        *entry = cov;
+                                    }
                                 }
                             }
                         }
                     }
                 });
+            }
+            for ((px, py), cov) in stroke_cov {
+                blend_pixel(canvas, px, py, s_color, cov);
             }
         }
     }
@@ -204,6 +313,306 @@ fn draw_line_glyphs<F: Font>(
     }
 }
 
+fn rotate_rgba_bilinear(src: &RgbaImage, angle_deg: f32) -> RgbaImage {
+    let mut norm = angle_deg % 360.0;
+    if norm > 180.0 {
+        norm -= 360.0;
+    } else if norm < -180.0 {
+        norm += 360.0;
+    }
+    if (norm - 90.0).abs() < 0.25 {
+        return image::imageops::rotate90(src);
+    }
+    if (norm + 90.0).abs() < 0.25 {
+        return image::imageops::rotate270(src);
+    }
+    if (norm.abs() - 180.0).abs() < 0.25 {
+        return image::imageops::rotate180(src);
+    }
+
+    let (sw, sh) = src.dimensions();
+    let rad = norm.to_radians();
+    let cos_a = rad.cos();
+    let sin_a = rad.sin();
+    let out_w = ((sw as f32 * cos_a.abs() + sh as f32 * sin_a.abs()).ceil() as u32).max(1);
+    let out_h = ((sw as f32 * sin_a.abs() + sh as f32 * cos_a.abs()).ceil() as u32).max(1);
+    let scx = (sw as f32 - 1.0) * 0.5;
+    let scy = (sh as f32 - 1.0) * 0.5;
+    let dcx = (out_w as f32 - 1.0) * 0.5;
+    let dcy = (out_h as f32 - 1.0) * 0.5;
+
+    let mut dst = RgbaImage::from_pixel(out_w, out_h, Rgba([0, 0, 0, 0]));
+    for dy in 0..out_h {
+        let ry = dy as f32 - dcy;
+        for dx in 0..out_w {
+            let rx = dx as f32 - dcx;
+            // Inverse clockwise rotation mapping dst -> src
+            let sx = rx * cos_a + ry * sin_a + scx;
+            let sy = -rx * sin_a + ry * cos_a + scy;
+            let x0 = sx.floor() as i32;
+            let y0 = sy.floor() as i32;
+            if x0 < -1 || y0 < -1 || x0 >= sw as i32 || y0 >= sh as i32 {
+                continue;
+            }
+            let fx = sx - x0 as f32;
+            let fy = sy - y0 as f32;
+            let sample = |px: i32, py: i32| -> [f32; 4] {
+                if px < 0 || py < 0 || px >= sw as i32 || py >= sh as i32 {
+                    [0.0; 4]
+                } else {
+                    let p = src.get_pixel(px as u32, py as u32).0;
+                    [p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32]
+                }
+            };
+            let p00 = sample(x0, y0);
+            let p10 = sample(x0 + 1, y0);
+            let p01 = sample(x0, y0 + 1);
+            let p11 = sample(x0 + 1, y0 + 1);
+            let w00 = (1.0 - fx) * (1.0 - fy);
+            let w10 = fx * (1.0 - fy);
+            let w01 = (1.0 - fx) * fy;
+            let w11 = fx * fy;
+            let a = p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11;
+            if a < 1.0 {
+                continue;
+            }
+            // Premultiplied interpolation to avoid dark fringes around anti-aliased glyphs
+            let interp_ch = |c: usize| -> u8 {
+                let premul = p00[c] * p00[3] * w00
+                    + p10[c] * p10[3] * w10
+                    + p01[c] * p01[3] * w01
+                    + p11[c] * p11[3] * w11;
+                (premul / a).round().clamp(0.0, 255.0) as u8
+            };
+            dst.put_pixel(
+                dx,
+                dy,
+                Rgba([
+                    interp_ch(0),
+                    interp_ch(1),
+                    interp_ch(2),
+                    a.round().clamp(0.0, 255.0) as u8,
+                ]),
+            );
+        }
+    }
+    dst
+}
+
+fn alpha_bounds(img: &RgbaImage) -> Option<(u32, u32, u32, u32)> {
+    let (w, h) = img.dimensions();
+    let (mut min_x, mut min_y) = (w, h);
+    let (mut max_x, mut max_y) = (0u32, 0u32);
+    let mut found = false;
+    for y in 0..h {
+        for x in 0..w {
+            if img.get_pixel(x, y).0[3] > 0 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                found = true;
+            }
+        }
+    }
+    if found {
+        Some((min_x, min_y, max_x, max_y))
+    } else {
+        None
+    }
+}
+
+pub fn render_typeset_ex(
+    canvas: &mut RgbaImage,
+    font_bytes: &[u8],
+    text: &str,
+    rect: Rect,
+    requested_size: Option<f32>,
+    color: [u8; 4],
+    stroke: Option<([u8; 4], u32)>,
+    line_spacing: f32,
+    opts: &TypesetOptions,
+) -> Result<TypesetRenderMetrics, String> {
+    // Rotated path (e.g. -90° / +90° vertical manga lettering or free-angle SFX)
+    let mut rot_norm = opts.rotation % 360.0;
+    if rot_norm > 180.0 {
+        rot_norm -= 360.0;
+    } else if rot_norm < -180.0 {
+        rot_norm += 360.0;
+    }
+    if rot_norm.abs() > 0.25 {
+        let near_vertical = (rot_norm.abs() - 90.0).abs() <= 45.0;
+        let (lay_w, lay_h) = if near_vertical {
+            (rect.h.max(16), rect.w.max(16))
+        } else {
+            (rect.w.max(16), rect.h.max(16))
+        };
+        let mut flat_opts = opts.clone();
+        flat_opts.rotation = 0.0;
+        flat_opts.vertical_offset = 0.0;
+
+        // Allocate generous symmetric offscreen margin so manual font sizes (auto_fit = false)
+        // never get clipped along the narrow axis BEFORE rotation.
+        let req_sz = requested_size.unwrap_or_else(|| (lay_h as f32 * 0.28).clamp(14.0, 56.0));
+        let margin = ((req_sz * 1.8).ceil() as u32).clamp(24, 200);
+        let off_w = lay_w.saturating_add(margin * 2);
+        let off_h = lay_h.saturating_add(margin * 2);
+        let mut offscreen = RgbaImage::from_pixel(off_w, off_h, Rgba([0, 0, 0, 0]));
+        let mut metrics = render_typeset_ex(
+            &mut offscreen,
+            font_bytes,
+            text,
+            Rect {
+                x: margin,
+                y: margin,
+                w: lay_w,
+                h: lay_h,
+            },
+            requested_size,
+            color,
+            stroke,
+            line_spacing,
+            &flat_opts,
+        )?;
+        let rotated_full = rotate_rgba_bilinear(&offscreen, rot_norm);
+        if let Some((min_x, min_y, max_x, max_y)) = alpha_bounds(&rotated_full) {
+            let (rw, rh) = rotated_full.dimensions();
+            let iw = max_x - min_x + 1;
+            let ih = max_y - min_y + 1;
+            // Map rotated offscreen center directly onto target rect center (preserving alignment)
+            let origin_x = rect.x as i32 + ((rect.w as i32 - rw as i32) / 2);
+            let origin_y = rect.y as i32
+                + ((rect.h as i32 - rh as i32) / 2)
+                + opts.vertical_offset.round() as i32;
+            for py in min_y..=max_y {
+                let cy = origin_y + py as i32;
+                if cy < 0 || cy >= canvas.height() as i32 {
+                    continue;
+                }
+                for px in min_x..=max_x {
+                    let cx = origin_x + px as i32;
+                    if cx < 0 || cx >= canvas.width() as i32 {
+                        continue;
+                    }
+                    let src_px = rotated_full.get_pixel(px, py).0;
+                    if src_px[3] > 0 {
+                        blend_pixel(
+                            canvas,
+                            cx,
+                            cy,
+                            [src_px[0], src_px[1], src_px[2], 255],
+                            src_px[3] as f32 / 255.0,
+                        );
+                    }
+                }
+            }
+            let content_x = (origin_x + min_x as i32).max(0);
+            let content_y = (origin_y + min_y as i32).max(0);
+            metrics.content_rect = [content_x, content_y, iw as i32, ih as i32];
+            if iw > rect.w + 2 || ih > rect.h + 2 {
+                metrics.overflow = true;
+            }
+        }
+        return Ok(metrics);
+    }
+
+    let font = FontRef::try_from_slice_and_index(font_bytes, opts.font_index)
+        .or_else(|_| FontRef::try_from_slice(font_bytes))
+        .map_err(|e| format!("Failed parsing font data: {e}"))?;
+    let start_size = requested_size.unwrap_or_else(|| (rect.h as f32 * 0.28).clamp(14.0, 56.0));
+    let pad = opts.padding.max(0.0);
+    let pad_w = if pad > 0.0 {
+        (rect.w as f32 - pad * 2.0).max(8.0)
+    } else {
+        (rect.w as f32 * 0.90).max(8.0)
+    };
+    let pad_h = if pad > 0.0 {
+        (rect.h as f32 - pad * 2.0).max(8.0)
+    } else {
+        (rect.h as f32 * 0.90).max(8.0)
+    };
+
+    let (size, lines, overflow) = if opts.auto_fit {
+        autofit_layout_ex(
+            &font,
+            text,
+            rect,
+            start_size,
+            opts.minimum_size,
+            line_spacing,
+            pad,
+            opts.letter_spacing,
+        )
+    } else {
+        let sz = start_size.clamp(6.0, 144.0);
+        let scale = PxScale::from(sz);
+        let ls = wrap_text_spaced(&font, scale, text, pad_w, opts.letter_spacing);
+        let scaled = font.as_scaled(scale);
+        let lh = (scaled.height() * line_spacing).max(sz * 1.05);
+        let th = lh * ls.len() as f32;
+        let mw = ls
+            .iter()
+            .map(|l| measure_line_width_spaced(&font, scale, l, opts.letter_spacing))
+            .fold(0.0f32, f32::max);
+        (sz, ls, th > pad_h + 1.5 || mw > pad_w + 1.5)
+    };
+
+    let scale = PxScale::from(size);
+    let scaled = font.as_scaled(scale);
+    let line_h = (scaled.height() * line_spacing).max(size * 1.05);
+    let total_h = line_h * lines.len() as f32;
+    let top_y = rect.y as f32 + ((rect.h as f32 - total_h) * 0.5) + opts.vertical_offset;
+    let start_y = top_y + scaled.ascent();
+
+    let stroke_cfg = stroke.map(|(c, r)| (c, r.min(6) as i32));
+    let mut min_ox = f32::MAX;
+    let mut max_ex = 0.0f32;
+    for (idx, line) in lines.iter().enumerate() {
+        let lw = measure_line_width_spaced(&font, scale, line, opts.letter_spacing);
+        let ox = match opts.alignment.as_str() {
+            "left" => rect.x as f32 + pad,
+            "right" => (rect.x as f32 + rect.w as f32 - pad - lw).max(rect.x as f32),
+            _ => rect.x as f32 + ((rect.w as f32 - lw) * 0.5),
+        };
+        if lw > 0.0 {
+            min_ox = min_ox.min(ox);
+            max_ex = max_ex.max(ox + lw);
+        }
+        let by = start_y + idx as f32 * line_h;
+        draw_line_glyphs(
+            canvas,
+            &font,
+            scale,
+            line,
+            ox,
+            by,
+            color,
+            stroke_cfg,
+            opts.letter_spacing,
+        );
+    }
+
+    let c_x = if min_ox < f32::MAX {
+        (min_ox.floor() as i32).max(0)
+    } else {
+        rect.x as i32
+    };
+    let c_y = (top_y.floor() as i32).max(0);
+    let c_w = if max_ex > min_ox {
+        (max_ex - min_ox).ceil() as i32
+    } else {
+        rect.w as i32
+    };
+    let c_h = total_h.ceil() as i32;
+
+    Ok(TypesetRenderMetrics {
+        effective_size: size,
+        lines,
+        overflow,
+        content_rect: [c_x, c_y, c_w.max(1), c_h.max(1)],
+    })
+}
+
 pub fn render_typeset_on_image(
     canvas: &mut RgbaImage,
     font_bytes: &[u8],
@@ -214,26 +623,23 @@ pub fn render_typeset_on_image(
     stroke: Option<([u8; 4], u32)>,
     line_spacing: f32,
 ) -> Result<(f32, Vec<String>), String> {
-    let font = FontRef::try_from_slice(font_bytes)
-        .map_err(|e| format!("Failed parsing font data: {e}"))?;
-    let start_size = requested_size.unwrap_or_else(|| (rect.h as f32 * 0.28).clamp(14.0, 56.0));
-    let (size, lines) = autofit_layout(&font, text, rect, start_size, line_spacing);
-
-    let scale = PxScale::from(size);
-    let scaled = font.as_scaled(scale);
-    let line_h = (scaled.height() * line_spacing).max(size * 1.05);
-    let total_h = line_h * lines.len() as f32;
-    let start_y = rect.y as f32 + ((rect.h as f32 - total_h) * 0.5).max(0.0) + scaled.ascent();
-
-    let stroke_cfg = stroke.map(|(c, r)| (c, r.min(6) as i32));
-    for (idx, line) in lines.iter().enumerate() {
-        let lw = measure_line_width(&font, scale, line);
-        let ox = rect.x as f32 + ((rect.w as f32 - lw) * 0.5).max(0.0);
-        let by = start_y + idx as f32 * line_h;
-        draw_line_glyphs(canvas, &font, scale, line, ox, by, color, stroke_cfg);
-    }
-
-    Ok((size, lines))
+    let opts = TypesetOptions {
+        padding: 0.0,
+        minimum_size: 10.0,
+        ..Default::default()
+    };
+    let m = render_typeset_ex(
+        canvas,
+        font_bytes,
+        text,
+        rect,
+        requested_size,
+        color,
+        stroke,
+        line_spacing,
+        &opts,
+    )?;
+    Ok((m.effective_size, m.lines))
 }
 
 #[tauri::command]
@@ -309,5 +715,65 @@ mod tests {
         // Verify dark ink pixels were actually drawn inside the canvas
         let dark_pixels = canvas.pixels().filter(|p| p.0[0] < 100).count();
         assert!(dark_pixels > 20, "Expected rendered glyphs on canvas");
+
+        // Verify -90° vertical rotation lays out along the tall axis cleanly without overflow
+        let mut v_canvas = RgbaImage::from_pixel(64, 260, Rgba([0, 0, 0, 0]));
+        let v_opts = TypesetOptions {
+            rotation: -90.0,
+            padding: 2.0,
+            auto_fit: true,
+            minimum_size: 8.0,
+            ..Default::default()
+        };
+        let m = render_typeset_ex(
+            &mut v_canvas,
+            &font_bytes,
+            "AN ABNORMAL OUTBREAK ON SHIMEJI'S HEAD!?",
+            Rect { x: 4, y: 4, w: 56, h: 252 },
+            Some(22.0),
+            [17, 18, 22, 255],
+            None,
+            0.96,
+            &v_opts,
+        )
+        .unwrap();
+        assert!(!m.overflow, "Vertical -90° text should fit tall narrow strip cleanly");
+        assert!(m.content_rect[3] > m.content_rect[2], "Rotated -90° ink bbox should be taller than wide");
+
+        // Verify +90° manual scaling (auto_fit = false) stays rotated 90° cleanly across 14px, 28px, and 43px
+        let mut prev_ink_w = 0;
+        for sz in [14.0f32, 28.0, 43.0] {
+            let mut s_canvas = RgbaImage::from_pixel(200, 320, Rgba([0, 0, 0, 0]));
+            let s_opts = TypesetOptions {
+                rotation: 90.0,
+                padding: 2.0,
+                auto_fit: false,
+                minimum_size: 8.0,
+                ..Default::default()
+            };
+            let sm = render_typeset_ex(
+                &mut s_canvas,
+                &font_bytes,
+                "HALO DUNIA!",
+                Rect { x: 80, y: 20, w: 36, h: 280 },
+                Some(sz),
+                [17, 18, 22, 255],
+                None,
+                0.94,
+                &s_opts,
+            )
+            .unwrap();
+            assert!(
+                sm.content_rect[3] > sm.content_rect[2] * 2,
+                "At size={sz}px, +90° rotated text must stay tall & vertical, got {:?}",
+                sm.content_rect
+            );
+            assert!(
+                sm.content_rect[2] > prev_ink_w,
+                "Rotated text thickness should grow with font size (prev={prev_ink_w}, cur={})",
+                sm.content_rect[2]
+            );
+            prev_ink_w = sm.content_rect[2];
+        }
     }
 }

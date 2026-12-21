@@ -265,24 +265,43 @@ fn build_frontend_font_catalog() -> Vec<Value> {
 
     let mut entries = Vec::new();
     let standard = [
-        ("Segoe UI", &[("segoeui.ttf", 400u16), ("segoeuib.ttf", 700u16)][..]),
-        ("Arial", &[("arial.ttf", 400), ("arialbd.ttf", 700)][..]),
-        ("Times New Roman", &[("times.ttf", 400), ("timesbd.ttf", 700)][..]),
+        (
+            "Segoe UI",
+            &[("segoeui.ttf", 400u16), ("segoeuib.ttf", 700u16)][..],
+            &[("segoeuii.ttf", 400u16), ("segoeuiz.ttf", 700u16)][..],
+        ),
+        (
+            "Arial",
+            &[("arial.ttf", 400), ("arialbd.ttf", 700)][..],
+            &[("ariali.ttf", 400), ("arialbi.ttf", 700)][..],
+        ),
+        (
+            "Times New Roman",
+            &[("times.ttf", 400), ("timesbd.ttf", 700)][..],
+            &[("timesi.ttf", 400), ("timesbi.ttf", 700)][..],
+        ),
     ];
-    for (family, files) in standard {
+    for (family, files, italic_files) in standard {
         let weights: Vec<u16> = files
             .iter()
             .filter(|(f, _)| sys_fonts.join(f).is_file())
             .map(|(_, w)| *w)
             .collect();
+        let italic_weights: Vec<u16> = italic_files
+            .iter()
+            .filter(|(f, _)| sys_fonts.join(f).is_file())
+            .map(|(_, w)| *w)
+            .collect();
         if !weights.is_empty() {
+            let sample = "YuchiVers Aa 123";
+            let preview = crate::server::typeset_export_routes::render_font_preview_b64(family, sample);
             entries.push(json!({
                 "family": family,
                 "weights": weights,
-                "italicWeights": [],
+                "italicWeights": italic_weights,
                 "status": "Available",
-                "sample": "YuchiVers Aa 123",
-                "preview": null,
+                "sample": sample,
+                "preview": preview,
                 "license": "System font; no redistribution"
             }));
         }
@@ -300,13 +319,18 @@ fn build_frontend_font_catalog() -> Vec<Value> {
             .map(|m| m.keys().copied().collect())
             .unwrap_or_default();
         let status = if weights.is_empty() { "Missing" } else { "Available" };
+        let preview = if !weights.is_empty() {
+            crate::server::typeset_export_routes::render_font_preview_b64(spec.family, spec.sample)
+        } else {
+            None
+        };
         entries.push(json!({
             "family": spec.family,
             "weights": weights,
             "italicWeights": italic_weights,
             "status": status,
             "sample": spec.sample,
-            "preview": null,
+            "preview": preview,
             "license": spec.notice
         }));
     }
@@ -330,6 +354,93 @@ fn decode_image_file(path: &Path) -> Result<PageRecord, String> {
         .unwrap_or("page.png")
         .to_string();
     Ok(PageRecord::from_rgb(name, img))
+}
+
+fn load_yui_project_from_disk(path: &Path) -> Result<(Vec<PageRecord>, Option<String>), String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("Gagal membuka proyek .yui: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Arsip .yui tidak valid: {e}"))?;
+
+    let manifest_str = {
+        let mut mf = archive
+            .by_name("manifest.json")
+            .map_err(|_| "manifest.json tidak ditemukan di dalam paket .yui.".to_string())?;
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut mf, &mut s)
+            .map_err(|e| format!("Gagal membaca manifest.json: {e}"))?;
+        s
+    };
+    let manifest: Value =
+        serde_json::from_str(&manifest_str).map_err(|e| format!("manifest.json rusak: {e}"))?;
+
+    let read_zip_bytes = |arch: &mut zip::ZipArchive<std::fs::File>, name: &str| -> Option<Vec<u8>> {
+        let mut entry = arch.by_name(name).ok()?;
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut buf).ok()?;
+        Some(buf)
+    };
+
+    let src_bytes = read_zip_bytes(&mut archive, "source.png")
+        .or_else(|| read_zip_bytes(&mut archive, "original.png"))
+        .ok_or_else(|| "source.png tidak ditemukan dalam paket .yui.".to_string())?;
+    let source = image::load_from_memory(&src_bytes)
+        .map_err(|e| format!("Gagal decode source.png: {e}"))?
+        .to_rgb8();
+    let working = read_zip_bytes(&mut archive, "clean.png")
+        .or_else(|| read_zip_bytes(&mut archive, "working.png"))
+        .and_then(|b| image::load_from_memory(&b).ok())
+        .map(|i| i.to_rgb8())
+        .filter(|w| w.dimensions() == source.dimensions())
+        .unwrap_or_else(|| source.clone());
+    let mask = read_zip_bytes(&mut archive, "mask.png")
+        .and_then(|b| image::load_from_memory(&b).ok())
+        .map(|i| i.to_luma8())
+        .filter(|m| m.dimensions() == source.dimensions())
+        .unwrap_or_else(|| image::GrayImage::new(source.width(), source.height()));
+
+    let name = manifest
+        .get("source")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .or_else(|| path.file_name().and_then(|s| s.to_str()).map(String::from))
+        .unwrap_or_else(|| "page.png".to_string());
+
+    let mut page = PageRecord::from_rgb(name, source);
+    page.working = working;
+    page.mask = mask;
+    page.thumbnail = crate::server::state::encode_thumbnail_data_url(&page.working);
+    page.saved_path = Some(path.to_string_lossy().to_string());
+
+    if let Some(bubbles_val) = manifest.get("bubbles") {
+        if let Ok(bubbles) = serde_json::from_value(bubbles_val.clone()) {
+            page.bubbles = bubbles;
+        }
+    }
+    if let Some(dlgs_val) = manifest.get("dialogues") {
+        if let Ok(dlgs) = serde_json::from_value(dlgs_val.clone()) {
+            page.dialogues = dlgs;
+        }
+    }
+    if let Some(rg) = manifest.get("region_graph") {
+        if let Some(trs) = rg.get("text_regions").or_else(|| rg.get("textRegions")) {
+            if let Ok(regions) = serde_json::from_value(trs.clone()) {
+                page.text_regions = regions;
+            }
+        }
+        if let Some(ro) = rg.get("reading_order").or_else(|| rg.get("readingOrder")) {
+            if let Ok(order) = serde_json::from_value(ro.clone()) {
+                page.reading_order = order;
+            }
+        }
+    }
+    if let Some(comp_val) = manifest.get("composition") {
+        if let Ok(comp) = serde_json::from_value(comp_val.clone()) {
+            page.composition = comp;
+        }
+    }
+
+    let project_name = path.file_stem().and_then(|s| s.to_str()).map(String::from);
+    Ok((vec![page], project_name))
 }
 
 fn load_pages_from_disk_path(path: &Path) -> Result<(Vec<PageRecord>, Option<String>), String> {
@@ -364,6 +475,12 @@ fn load_pages_from_disk_path(path: &Path) -> Result<(Vec<PageRecord>, Option<Str
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if ext == "yui" || ext == "yuchiclean" || ext == "mangaclean" {
+        return load_yui_project_from_disk(path);
+    }
+    if ext == "pdf" {
+        return Err("Impor PDF langsung belum tersedia di mode offline Rust; ekstrak halaman ke PNG/JPG/CBZ terlebih dahulu.".into());
+    }
     if ext == "cbz" || ext == "zip" {
         let raw_pages = read_zip_cbz_pages(path, MAX_ARCHIVE_PAGES)?;
         let mut pages = Vec::with_capacity(raw_pages.len());
@@ -417,7 +534,13 @@ pub(crate) async fn open_path(
     {
         let mut guard = st.store.write().unwrap();
         guard.chapter = session;
-        guard.last_open_dir = Path::new(&payload.path).parent().map(Path::to_path_buf);
+        guard.preview = None;
+        let open_path = Path::new(payload.path.trim());
+        guard.last_open_dir = if open_path.is_dir() {
+            Some(open_path.to_path_buf())
+        } else {
+            open_path.parent().map(Path::to_path_buf)
+        };
     }
     Json(st.public_state(false, true, true)).into_response()
 }
@@ -465,12 +588,18 @@ pub(crate) async fn open_upload(
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if ext == "cbz" || ext == "zip" {
-            let tmp = std::env::temp_dir().join(format!("yuchi_up_{}.cbz", uuid::Uuid::new_v4()));
+        if ext == "cbz" || ext == "zip" || ext == "yui" || ext == "yuchiclean" || ext == "mangaclean" {
+            let tmp = std::env::temp_dir().join(format!("yuchi_up_{}.{ext}", uuid::Uuid::new_v4()));
             std::fs::write(&tmp, &bytes).map_err(|e| format!("Gagal menulis temp arsip: {e}"))?;
-            let res = load_pages_from_disk_path(&tmp);
+            let res = load_pages_from_disk_path(&tmp).map(|(pages, _)| {
+                let proj = Path::new(&filename).file_stem().and_then(|s| s.to_str()).map(String::from);
+                (pages, proj)
+            });
             let _ = std::fs::remove_file(&tmp);
             return res;
+        }
+        if ext == "pdf" {
+            return Err("Impor PDF langsung belum tersedia di mode offline Rust; ekstrak halaman ke PNG/JPG/CBZ terlebih dahulu.".into());
         }
         let img = image::load_from_memory(&bytes)
             .map_err(|e| format!("Gagal decode gambar '{filename}': {e}"))?
@@ -489,6 +618,7 @@ pub(crate) async fn open_upload(
     {
         let mut guard = st.store.write().unwrap();
         guard.chapter = session;
+        guard.preview = None;
     }
     Json(st.public_state(false, true, true)).into_response()
 }
@@ -535,6 +665,23 @@ pub(crate) async fn import_pages(
     let decoded = tokio::task::spawn_blocking(move || -> Result<Vec<PageRecord>, String> {
         let mut pages = Vec::with_capacity(raw_files.len());
         for (name, bytes) in raw_files {
+            let ext = Path::new(&name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ext == "cbz" || ext == "zip" || ext == "yui" || ext == "yuchiclean" || ext == "mangaclean" {
+                let tmp = std::env::temp_dir().join(format!("yuchi_imp_{}.{ext}", uuid::Uuid::new_v4()));
+                std::fs::write(&tmp, &bytes).map_err(|e| format!("Gagal menulis temp '{name}': {e}"))?;
+                let loaded = load_pages_from_disk_path(&tmp);
+                let _ = std::fs::remove_file(&tmp);
+                let (mut sub_pages, _) = loaded?;
+                pages.append(&mut sub_pages);
+                continue;
+            }
+            if ext == "pdf" {
+                return Err("Impor PDF langsung belum tersedia di mode offline Rust; ekstrak halaman ke PNG/JPG/CBZ terlebih dahulu.".into());
+            }
             let img = image::load_from_memory(&bytes)
                 .map_err(|e| format!("Gagal decode '{name}': {e}"))?
                 .to_rgb8();
@@ -552,6 +699,7 @@ pub(crate) async fn import_pages(
 
     {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         if q.append {
             if let Some(ref mut ch) = guard.chapter {
                 for p in pages {
@@ -573,23 +721,79 @@ pub(crate) struct ImageQuery {
     fmt: Option<String>,
 }
 
+pub(crate) fn apply_page_composition_rgb(page: &PageRecord) -> image::RgbImage {
+    let comp = &page.composition;
+    let (w, h) = page.source.dimensions();
+    if comp.artwork == "hidden" {
+        return image::RgbImage::from_pixel(w, h, image::Rgb([255, 255, 255]));
+    }
+    let base = if comp.artwork == "original" {
+        &page.source
+    } else {
+        &page.working
+    };
+    let b = comp.brightness.clamp(-100.0, 100.0);
+    let c = comp.contrast.clamp(-100.0, 100.0);
+    if b.abs() < 0.01 && c.abs() < 0.01 {
+        return base.clone();
+    }
+    let factor = (259.0 * (c * 2.55 + 255.0)) / (255.0 * (259.0 - c * 2.55)).max(1.0);
+    let shift = b * 2.55;
+    let mut lut = [0u8; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let v = factor * (i as f32 - 128.0) + 128.0 + shift;
+        *slot = v.round().clamp(0.0, 255.0) as u8;
+    }
+    let mut out = base.clone();
+    for px in out.as_mut().iter_mut() {
+        *px = lut[*px as usize];
+    }
+    out
+}
+
 fn encode_page_image(page: &PageRecord, kind: &str, fmt: Option<&str>) -> Result<(Vec<u8>, &'static str), Response> {
     if kind == "mask" {
-        let (w, h) = page.mask.dimensions();
+        let (w, h) = page.source.dimensions();
+        let mut combined = page.mask.clone();
+        if combined.dimensions() != (w, h) {
+            combined = image::GrayImage::new(w, h);
+        }
+        if crate::server::clean_routes::count_nonzero(&combined) == 0 {
+            let rects: Vec<[i32; 4]> = if !page.bubbles.is_empty() {
+                page.bubbles
+                    .iter()
+                    .filter(|b| !b.excluded.unwrap_or(false))
+                    .map(|b| b.rect)
+                    .collect()
+            } else {
+                page.text_regions.iter().map(|r| r.rect).collect()
+            };
+            for rect in rects {
+                let (m, _safe) = crate::server::clean_routes::build_rect_text_mask(&page.source, rect);
+                for (dst, &src) in combined.as_mut().iter_mut().zip(m.as_raw().iter()) {
+                    if src > 0 {
+                        *dst = 255;
+                    }
+                }
+            }
+        }
         let mut out = Vec::new();
         let enc = PngEncoder::new(&mut out);
-        enc.write_image(page.mask.as_raw(), w, h, ColorType::L8.into())
+        enc.write_image(combined.as_raw(), w, h, ColorType::L8.into())
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("PNG encode failed: {e}")))?;
         return Ok((out, "image/png"));
     }
 
-    let final_owned;
+    let owned_rgb;
     let rgb = match kind {
         "original" => &page.source,
-        "working" => &page.working,
-        "final" => {
-            final_owned = crate::server::typeset_export_routes::render_page_final_rgb(page);
-            &final_owned
+        "working" => {
+            owned_rgb = apply_page_composition_rgb(page);
+            &owned_rgb
+        }
+        "final" | "composite" => {
+            owned_rgb = crate::server::typeset_export_routes::render_page_final_rgb(page);
+            &owned_rgb
         }
         _ => return Err(api_error(StatusCode::BAD_REQUEST, format!("Unknown image kind: {kind}"))),
     };
@@ -621,13 +825,36 @@ pub(crate) async fn get_active_image(
     }
     let encoded = {
         let guard = st.store.read().unwrap();
-        if kind == "preview" {
+        if kind == "preview" || kind == "preview-overlay" {
             if let Some(ref prev) = guard.preview {
                 let (w, h) = prev.mask.dimensions();
                 let mut out = Vec::new();
                 let enc = PngEncoder::new(&mut out);
-                if enc.write_image(prev.mask.as_raw(), w, h, ColorType::L8.into()).is_ok() {
-                    return ([(header::CONTENT_TYPE, "image/png")], out).into_response();
+                let ok = if kind == "preview-overlay" {
+                    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+                    for (i, &v) in prev.mask.as_raw().iter().enumerate() {
+                        if v > 0 {
+                            let off = i * 4;
+                            rgba[off] = 102;
+                            rgba[off + 1] = 208;
+                            rgba[off + 2] = 151;
+                            rgba[off + 3] = 175;
+                        }
+                    }
+                    enc.write_image(&rgba, w, h, ColorType::Rgba8.into()).is_ok()
+                } else {
+                    enc.write_image(prev.mask.as_raw(), w, h, ColorType::L8.into()).is_ok()
+                };
+                if ok {
+                    return (
+                        [
+                            (header::CONTENT_TYPE, "image/png"),
+                            (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+                            (header::PRAGMA, "no-cache"),
+                        ],
+                        out,
+                    )
+                        .into_response();
                 }
             }
             return api_error(StatusCode::NOT_FOUND, "Tidak ada preview mask aktif.");
@@ -638,7 +865,15 @@ pub(crate) async fn get_active_image(
         encode_page_image(page, &kind, q.fmt.as_deref())
     };
     match encoded {
-        Ok((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Ok((bytes, mime)) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+                (header::PRAGMA, "no-cache"),
+            ],
+            bytes,
+        )
+            .into_response(),
         Err(resp) => resp,
     }
 }
@@ -660,7 +895,15 @@ pub(crate) async fn get_page_image(
         encode_page_image(page, &kind, q.fmt.as_deref())
     };
     match encoded {
-        Ok((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Ok((bytes, mime)) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+                (header::PRAGMA, "no-cache"),
+            ],
+            bytes,
+        )
+            .into_response(),
         Err(resp) => resp,
     }
 }
@@ -683,7 +926,7 @@ pub(crate) async fn get_page_preview_meta(
 #[derive(Deserialize)]
 pub(crate) struct ActivateQuery {
     #[serde(default)]
-    omit_thumbnails: u8,
+    omit_thumbnails: Option<String>,
 }
 
 pub(crate) async fn activate_page(
@@ -704,8 +947,10 @@ pub(crate) async fn activate_page(
             return api_error(StatusCode::NOT_FOUND, "Halaman tidak ditemukan.");
         }
         ch.active_page_id = page_id;
+        guard.preview = None;
     }
-    Json(st.public_state(q.omit_thumbnails == 1, true, true)).into_response()
+    let omit = matches!(q.omit_thumbnails.as_deref(), Some("1") | Some("true") | Some("yes"));
+    Json(st.public_state(omit, true, true)).into_response()
 }
 
 pub(crate) async fn delete_page(
@@ -718,15 +963,21 @@ pub(crate) async fn delete_page(
     }
     {
         let mut guard = st.store.write().unwrap();
-        if let Some(ref mut ch) = guard.chapter {
-            ch.pages.remove(&page_id);
-            ch.page_order.retain(|id| id != &page_id);
-            if ch.page_order.is_empty() {
-                guard.chapter = None;
-            } else if ch.active_page_id == page_id {
-                ch.active_page_id = ch.page_order[0].clone();
-            }
+        let Some(ref mut ch) = guard.chapter else {
+            return api_error(StatusCode::NOT_FOUND, "Tidak ada chapter aktif.");
+        };
+        if !ch.pages.contains_key(&page_id) {
+            return api_error(StatusCode::NOT_FOUND, "Halaman tidak ditemukan.");
         }
+        if ch.page_order.len() <= 1 {
+            return api_error(StatusCode::CONFLICT, "Minimal harus ada 1 halaman tersisa.");
+        }
+        ch.pages.remove(&page_id);
+        ch.page_order.retain(|id| id != &page_id);
+        if ch.active_page_id == page_id {
+            ch.active_page_id = ch.page_order[0].clone();
+        }
+        guard.preview = None;
     }
     Json(st.public_state(false, true, true)).into_response()
 }
@@ -773,17 +1024,25 @@ pub(crate) async fn delete_pages_batch(
     }
     {
         let mut guard = st.store.write().unwrap();
-        if let Some(ref mut ch) = guard.chapter {
-            for id in &payload.ids {
-                ch.pages.remove(id);
-            }
-            ch.page_order.retain(|id| !payload.ids.contains(id));
-            if ch.page_order.is_empty() {
-                guard.chapter = None;
-            } else if !ch.pages.contains_key(&ch.active_page_id) {
-                ch.active_page_id = ch.page_order[0].clone();
-            }
+        let Some(ref mut ch) = guard.chapter else {
+            return api_error(StatusCode::NOT_FOUND, "Tidak ada chapter aktif.");
+        };
+        let remaining = ch
+            .page_order
+            .iter()
+            .filter(|id| !payload.ids.contains(id))
+            .count();
+        if remaining < 1 {
+            return api_error(StatusCode::CONFLICT, "Minimal harus ada 1 halaman tersisa.");
         }
+        for id in &payload.ids {
+            ch.pages.remove(id);
+        }
+        ch.page_order.retain(|id| !payload.ids.contains(id));
+        if !ch.pages.contains_key(&ch.active_page_id) {
+            ch.active_page_id = ch.page_order[0].clone();
+        }
+        guard.preview = None;
     }
     Json(st.public_state(false, true, true)).into_response()
 }
@@ -792,32 +1051,34 @@ pub(crate) async fn undo_action(State(st): State<ServerState>, headers: HeaderMa
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let changed = {
+    let (changed, source_changed) = {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         guard
             .chapter
             .as_mut()
             .and_then(|c| c.active_page_mut())
             .map(|p| p.undo())
-            .unwrap_or(false)
+            .unwrap_or((false, false))
     };
-    Json(st.public_state(true, changed, false)).into_response()
+    Json(st.public_state(false, changed, source_changed)).into_response()
 }
 
 pub(crate) async fn redo_action(State(st): State<ServerState>, headers: HeaderMap) -> Response {
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let changed = {
+    let (changed, source_changed) = {
         let mut guard = st.store.write().unwrap();
+        guard.preview = None;
         guard
             .chapter
             .as_mut()
             .and_then(|c| c.active_page_mut())
             .map(|p| p.redo())
-            .unwrap_or(false)
+            .unwrap_or((false, false))
     };
-    Json(st.public_state(true, changed, false)).into_response()
+    Json(st.public_state(false, changed, source_changed)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -835,11 +1096,15 @@ pub(crate) async fn save_chapter_manifest(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let folder = PathBuf::from(payload.folder_path.trim());
-    if !folder.is_dir() {
-        return api_error(StatusCode::BAD_REQUEST, "Folder tujuan manifest tidak ditemukan.");
-    }
-    let target = folder.join(".yuchivers-manifest.json");
+    let raw_folder = PathBuf::from(payload.folder_path.trim());
+    let folder = if raw_folder.is_dir() {
+        raw_folder
+    } else {
+        let fb = crate::backend::writable_data_dir().join("outputs/projects");
+        let _ = std::fs::create_dir_all(&fb);
+        fb
+    };
+    let target = folder.join("project.yui.json");
     match serde_json::to_string_pretty(&payload.manifest)
         .map_err(|e| e.to_string())
         .and_then(|s| std::fs::write(&target, s).map_err(|e| e.to_string()))
@@ -858,8 +1123,8 @@ pub(crate) async fn export_default_dir(State(st): State<ServerState>, headers: H
         guard
             .last_open_dir
             .clone()
-            .or_else(|| crate::backend::workspace().ok().map(|w| w.join("outputs")))
-            .unwrap_or_else(|| PathBuf::from("."))
+            .unwrap_or_else(|| crate::backend::writable_data_dir().join("outputs/exports"))
     };
-    Json(json!({ "path": dir.to_string_lossy() })).into_response()
+    let dir_str = dir.to_string_lossy().to_string();
+    Json(json!({ "directory": dir_str, "path": dir_str })).into_response()
 }

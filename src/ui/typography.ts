@@ -166,8 +166,13 @@ export function computeAutoFitFontSize(input: AutoFitInput): AutoFitResult {
 }
 
 export function evaluateDialogueOverflow(dialogue: Pick<Dialogue, 'text' | 'width' | 'height' | 'family' | 'weight' | 'size' | 'auto_fit' | 'style'>, boxWidth?: number, boxHeight?: number, measureTextWidth?: AutoFitInput['measureTextWidth']): AutoFitResult {
-  const w = Math.max(8, boxWidth ?? dialogue.width);
-  const h = Math.max(8, boxHeight ?? dialogue.height);
+  const rawW = Math.max(8, boxWidth ?? dialogue.width);
+  const rawH = Math.max(8, boxHeight ?? dialogue.height);
+  const rotDeg = dialogue.style?.rotation ?? 0;
+  const normRot = ((rotDeg % 360) + 360) % 360;
+  const nearVertical = Math.abs(Math.min(normRot, 360 - normRot) - 90) <= 45;
+  const w = nearVertical ? rawH : rawW;
+  const h = nearVertical ? rawW : rawH;
   if (!dialogue.text || !dialogue.text.trim()) {
     return { fontSize: dialogue.size, lines: [], isOverflowing: false, totalTextHeight: 0, maxWordWidth: 0 };
   }

@@ -1,3 +1,4 @@
+pub(crate) mod bubble_fit;
 pub(crate) mod clean_routes;
 pub(crate) mod detect_routes;
 pub(crate) mod ocr_translate_routes;
@@ -21,7 +22,8 @@ pub fn build_router(state: ServerState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_headers(Any)
+        .expose_headers([axum::http::header::CONTENT_DISPOSITION]);
 
     Router::new()
         .route("/v1/health", get(routes::health))
@@ -48,10 +50,13 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/export/default-dir", get(routes::export_default_dir))
         // Langkah 2: Detection, Bubbles & Text Regions
         .route("/v1/detect", post(detect_routes::start_detect))
+        .route("/v1/process", post(detect_routes::process_pages))
+        .route("/v1/detect-text", post(detect_routes::detect_text_pages))
+        .route("/v1/scan-detect", post(detect_routes::scan_detect_pages))
         .route("/v1/jobs/{job_id}/cancel", post(detect_routes::cancel_job))
         .route("/v1/bubbles/{identifier}/review", post(detect_routes::review_bubble))
         .route("/v1/bubbles/manual", post(detect_routes::add_manual_bubble))
-        .route("/v1/bubbles/{identifier}/delete-manual", post(detect_routes::delete_bubble))
+        .route("/v1/bubbles/{identifier}/delete-manual", post(detect_routes::delete_manual_bubble))
         .route("/v1/bubbles/{identifier}/delete", post(detect_routes::delete_bubble))
         .route("/v1/bubbles/{identifier}/exclude", post(detect_routes::exclude_bubble))
         .route("/v1/bubbles/{identifier}/geometry", post(detect_routes::edit_bubble_geometry))
@@ -93,7 +98,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/translation/manual/ocr/start", post(ocr_translate_routes::manual_bridge_ocr_start))
         .route("/v1/translation/manual/validate", post(ocr_translate_routes::manual_bridge_validate))
         .route("/v1/translation/manual/import", post(ocr_translate_routes::manual_bridge_import))
-        .route("/v1/translation/manual/undo", post(routes::undo_action))
+        .route("/v1/translation/manual/undo", post(ocr_translate_routes::manual_bridge_undo))
         // Langkah 5: Typesetting, Composition, Layers, Save .yui & Export Studio
         .route("/v1/typography/preview", post(typeset_export_routes::typography_preview))
         .route("/v1/dialogues", post(typeset_export_routes::create_dialogue))
@@ -110,7 +115,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/export/krita", get(typeset_export_routes::export_krita))
         .route("/v1/export/psd", get(typeset_export_routes::export_psd))
         .route("/v1/export/studio", post(typeset_export_routes::export_studio))
-        .route("/v1/pages/export", post(typeset_export_routes::export_studio))
+        .route("/v1/pages/export", post(typeset_export_routes::export_pages_folder))
         .route("/v1/export/{kind}", get(typeset_export_routes::export_single_kind))
         .layer(DefaultBodyLimit::max(300 * 1024 * 1024))
         .layer(cors)
@@ -186,11 +191,15 @@ mod tests {
         assert_eq!(health["identity"], "YuchiVers");
         assert_eq!(health["engine"], "rust");
 
-        // 3. Open a real temporary PNG via /v1/open-path
+        // 3. Open a real temporary PNG (with dark glyph strokes inside [10,20,80,60]) via /v1/open-path
         let tmp_png = std::env::temp_dir().join(format!("yuchi_srv_test_{}.png", uuid::Uuid::new_v4()));
-        RgbImage::from_pixel(120, 180, Rgb([250, 250, 250]))
-            .save(&tmp_png)
-            .unwrap();
+        let mut test_img = RgbImage::from_pixel(120, 180, Rgb([250, 250, 250]));
+        for y in 36..52 {
+            for x in 22..34 {
+                test_img.put_pixel(x, y, Rgb([15, 15, 15]));
+            }
+        }
+        test_img.save(&tmp_png).unwrap();
 
         let opened: Value = client
             .post(format!("{base}/v1/open-path"))
@@ -348,11 +357,16 @@ mod tests {
             .await
             .unwrap();
         assert!(exported["count"].as_u64().unwrap() >= 1);
+        assert!(exported["items"][0].get("text").is_some(), "Manual Bridge items must include `text` field for modal preview");
+        assert!(
+            !exported["fullText"].as_str().unwrap_or("").contains("(kosong —"),
+            "Manual Bridge fullText must never inject fake Indonesian placeholder text"
+        );
 
         let imported: Value = client
             .post(format!("{base}/v1/translation/manual/import"))
             .bearer_auth(&token)
-            .json(&serde_json::json!({ "text": "[P01-B01]\nHalo dari Rust!" }))
+            .json(&serde_json::json!({ "text": "[P01-B01] Halo dari Rust!" }))
             .send()
             .await
             .unwrap()
@@ -360,7 +374,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(imported["applied"], 1);
+        assert_eq!(imported["affectedPages"], 1);
         assert_eq!(imported["state"]["document"]["dialogues"][0]["text"], "Halo dari Rust!");
+        assert!(
+            imported["state"]["chapter"]["pages"][0]["thumbnail"].as_str().map(|s| !s.is_empty()).unwrap_or(false),
+            "Manual import state must keep sidebar thumbnails intact"
+        );
+
+        // 8b. Dragging/moving a bubble via /v1/bubbles/{id}/geometry MUST sync linked dialogue (x,y,width,height)!
+        let moved_bid = imported["state"]["document"]["dialogues"][0]["bubble_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let moved_state: Value = client
+            .post(format!("{base}/v1/bubbles/{moved_bid}/geometry"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "rect": [12, 18, 52, 64] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let synced_dlg = &moved_state["document"]["dialogues"][0];
+        assert_eq!(synced_dlg["x"].as_f64().unwrap().round() as i32, 12);
+        assert_eq!(synced_dlg["y"].as_f64().unwrap().round() as i32, 18);
+        assert_eq!(synced_dlg["width"].as_f64().unwrap().round() as i32, 52);
+        assert_eq!(synced_dlg["height"].as_f64().unwrap().round() as i32, 64);
 
         // 9. Typography preview + Export PDF, ORA, PSD, CBZ
         let preview: Value = client
@@ -405,5 +445,433 @@ mod tests {
             .unwrap();
         assert_eq!(ora_resp.status(), 200);
         assert!(ora_resp.bytes().await.unwrap().starts_with(b"PK"));
+
+        // Verify thumbnail is raw base64 PNG (no data: prefix) so React's `data:image/png;base64,${thumb}` renders cleanly
+        let state_after: Value = client
+            .get(format!("{base}/v1/state"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let thumb = state_after["chapter"]["pages"][0]["thumbnail"]
+            .as_str()
+            .expect("thumbnail should be present");
+        assert!(!thumb.starts_with("data:"), "thumbnail must be raw base64 without data: prefix");
+        assert!(thumb.starts_with("iVBORw0KGgo"), "thumbnail should be base64-encoded PNG");
+
+        // Verify /v1/process & /v1/detect-text are registered (no HTTP 404)
+        let proc_resp = client
+            .post(format!("{base}/v1/process"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "output_mode": "clean", "inpaint_method": "lama" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(proc_resp.status(), 200);
+        let proc_job: Value = proc_resp.json().await.unwrap();
+        assert_eq!(proc_job["type"], "process");
+
+        // Verify /v1/image/working returns Cache-Control: no-store so WebView2 never serves stale uncleaned pages
+        let img_resp = client
+            .get(format!("{base}/v1/image/working?fmt=jpeg"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(img_resp.status(), 200);
+        let cc = img_resp
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(cc.contains("no-store"), "expected Cache-Control: no-store, got: {cc}");
+
+        // Verify /v1/image/mask returns a valid PNG
+        let mask_resp = client
+            .get(format!("{base}/v1/image/mask"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mask_resp.status(), 200);
+        assert!(mask_resp.bytes().await.unwrap().starts_with(b"\x89PNG"));
+
+        // Verify ALL React P0/P1 contracts (no 400/422 mismatches!)
+        let active_pid = state_after["document"]["pageId"].as_str().unwrap().to_string();
+
+        // Healing preview with `{ pageId, rect }` + preview-overlay RGBA PNG
+        let hprev = client
+            .post(format!("{base}/v1/healing/preview"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "pageId": active_pid, "rect": [10, 10, 40, 40] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hprev.status(), 200);
+        let ov = client
+            .get(format!("{base}/v1/image/preview-overlay"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ov.status(), 200);
+        assert!(ov.bytes().await.unwrap().starts_with(b"\x89PNG"));
+
+        // Healing ROI with `{ pageId, strokes: [...] }` (Spot Brush payload)
+        let hroi = client
+            .post(format!("{base}/v1/healing/roi"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "pageId": active_pid,
+                "strokes": [{ "points": [[20, 20], [30, 30]], "radius": 6, "mode": "add" }],
+                "method": "solid"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hroi.status(), 200);
+        let hroi_json: Value = hroi.json().await.unwrap();
+        assert!(hroi_json["result"]["reason"].is_string());
+
+        // Translation capabilities has frontend keys (`configured`, `providerName`)
+        let caps: Value = client
+            .get(format!("{base}/v1/translation/capabilities"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(caps.get("configured").is_some());
+        assert!(caps.get("providerName").is_some());
+
+        // Manual Bridge export/validate/import/undo with frontend `rawText` schema
+        let mb_exp: Value = client
+            .post(format!("{base}/v1/translation/manual/export"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "scope": "page", "includeCoords": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(mb_exp["items"].is_array());
+        assert!(mb_exp["fullText"].is_string());
+
+        let mb_val = client
+            .post(format!("{base}/v1/translation/manual/validate"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "scope": "page",
+                "rawText": "[P01-B01]\nHalo dunia!",
+                "overwriteExisting": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mb_val.status(), 200);
+        let mb_val_json: Value = mb_val.json().await.unwrap();
+        assert!(mb_val_json["willApplyCount"].as_u64().unwrap() >= 1);
+
+        let mb_imp: Value = client
+            .post(format!("{base}/v1/translation/manual/import"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "scope": "page",
+                "rawText": "[P01-B01]\nHalo dunia!",
+                "overwriteExisting": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(mb_imp["appliedCount"].as_u64().unwrap() >= 1);
+        let batch_id = mb_imp["batchId"].as_str().unwrap().to_string();
+
+        let mb_undo = client
+            .post(format!("{base}/v1/translation/manual/undo"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "batchId": batch_id }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mb_undo.status(), 200);
+
+        // Typography preview with nested `{ pageId, dialogue, preset }`
+        let tprev = client
+            .post(format!("{base}/v1/typography/preview"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "pageId": active_pid,
+                "dialogue": { "text": "Halo!", "x": 10, "y": 10, "width": 100, "height": 60 },
+                "preset": "manga"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(tprev.status(), 200);
+        let tprev_json: Value = tprev.json().await.unwrap();
+        assert!(!tprev_json["png"].as_str().unwrap().is_empty());
+        assert!(tprev_json["presetPatch"].is_object());
+
+        // Create dialogue omitting `id` and `visible` (exact React payload)
+        let cdlg = client
+            .post(format!("{base}/v1/dialogues"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "text": "Tes dialog",
+                "x": 12.0,
+                "y": 12.0,
+                "width": 90.0,
+                "height": 40.0
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cdlg.status(), 200);
+
+        // Composition with nested `{ pageId, settings: { ... } }`
+        let comp = client
+            .post(format!("{base}/v1/composition"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "pageId": active_pid,
+                "settings": { "brightness": 12.0, "text_mode": "overlay" }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(comp.status(), 200);
+        let comp_json: Value = comp.json().await.unwrap();
+        assert_eq!(comp_json["imagesChanged"], true);
+        assert_eq!(comp_json["document"]["composition"]["text_mode"], "overlay");
+
+        // Export default-dir (`directory`) & `/v1/pages/export` & `/v1/export/studio` (EPUB)
+        let def_dir: Value = client
+            .get(format!("{base}/v1/export/default-dir"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(def_dir["directory"].is_string());
+
+        let tmp_exp = std::env::temp_dir().join(format!("yuchi_studio_exp_{}", uuid::Uuid::new_v4()));
+        let studio = client
+            .post(format!("{base}/v1/export/studio"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "format": "epub",
+                "scope": "current",
+                "destinationDir": tmp_exp.to_string_lossy()
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(studio.status(), 200);
+        let studio_json: Value = studio.json().await.unwrap();
+        assert_eq!(studio_json["format"], "epub");
+        assert!(studio_json["primaryPath"].as_str().unwrap().ends_with(".epub"));
+        let _ = std::fs::remove_dir_all(&tmp_exp);
+
+        // Resize page + Undo restores original dimensions safely
+        let resized: Value = client
+            .post(format!("{base}/v1/page/resize"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "width": 240, "height": 360, "scope": "page" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resized["document"]["width"], 240);
+        let undo_resize: Value = client
+            .post(format!("{base}/v1/undo"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(undo_resize["document"]["width"], 120);
+        assert_eq!(undo_resize["sourceChanged"], true);
+
+        // Opening a directory via /v1/open-path and saving .yui must keep .yui INSIDE that folder & preserve thumbnails
+        let tmp_chapter_dir = std::env::temp_dir().join(format!("yuchi_test_ch_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&tmp_chapter_dir).unwrap();
+        let page1_file = tmp_chapter_dir.join("page_001.png");
+        image::RgbImage::from_pixel(120, 120, image::Rgb([255, 255, 255]))
+            .save(&page1_file)
+            .unwrap();
+        let opened_dir: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": tmp_chapter_dir.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(opened_dir["chapter"]["pages"].as_array().unwrap().len(), 1);
+        let saved_yui: Value = client
+            .post(format!("{base}/v1/save/project"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let saved_path = std::path::PathBuf::from(saved_yui["path"].as_str().unwrap());
+        assert_eq!(
+            saved_path.parent().unwrap(),
+            tmp_chapter_dir.as_path(),
+            "Saved .yui must stay INSIDE the opened chapter folder, not one level up!"
+        );
+        assert!(
+            saved_yui["state"]["chapter"]["pages"][0]["thumbnail"].as_str().map(|s| !s.is_empty()).unwrap_or(false),
+            "Save response state must preserve sidebar thumbnails!"
+        );
+        let _ = std::fs::remove_dir_all(&tmp_chapter_dir);
+    }
+
+    #[test]
+    fn bubble_border_is_never_clipped_when_text_box_overlaps_bubble_wall() {
+        // Synthetic white page with a dark enclosed bubble (wall at x=40..120, y=30..130, 3px thick)
+        // and an isolated dark glyph block at x=72..88, y=70..90 inside the bubble.
+        let mut img = RgbImage::from_pixel(180, 180, Rgb([255, 255, 255]));
+        // Draw 3px dark bubble border wall
+        for y in 30..=130 {
+            for x in 40..=120 {
+                let on_wall = x < 43 || x > 117 || y < 33 || y > 127;
+                if on_wall {
+                    img.put_pixel(x, y, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        // Draw isolated dark glyph inside the bubble
+        for y in 70..88 {
+            for x in 72..86 {
+                img.put_pixel(x, y, Rgb([10, 10, 10]));
+            }
+        }
+
+        // Detector box intentionally overlaps the left & right dark bubble walls (x=38..122)!
+        let overlapping_rect = [38, 60, 84, 42];
+        let (mask, safe) = clean_routes::build_rect_text_mask(&img, overlapping_rect);
+
+        // 1. Center of the glyph MUST be masked
+        assert_eq!(mask.get_pixel(78, 78).0[0], 255, "glyph pixels must be masked");
+
+        // 2. Dark bubble border wall pixels MUST NOT be masked (zero border clipping!)
+        for y in 60..102 {
+            assert_eq!(
+                mask.get_pixel(41, y).0[0],
+                0,
+                "left bubble wall at (41,{y}) must stay protected"
+            );
+            assert_eq!(
+                mask.get_pixel(119, y).0[0],
+                0,
+                "right bubble wall at (119,{y}) must stay protected"
+            );
+        }
+
+        // 3. Background analysis must detect uniform white paper and clean cleanly
+        let (med, is_solid) = clean_routes::analyze_background_ring(&img, &mask, Some(&safe));
+        assert!(is_solid, "white bubble cavity should be classified as uniform solid paper");
+        assert_eq!(med, [255, 255, 255]);
+
+        // 4. After cleaning, re-running build_rect_text_mask on the cleaned bubble MUST return 0 pixels (never a white box!)
+        let mut cleaned = img.clone();
+        clean_routes::apply_solid_fill(&mut cleaned, &mask, med);
+        let (mask_again, _) = clean_routes::build_rect_text_mask(&cleaned, overlapping_rect);
+        assert_eq!(
+            clean_routes::count_nonzero(&mask_again),
+            0,
+            "already-clean bubble must produce 0 mask pixels, never an inset white box"
+        );
+    }
+
+    #[tokio::test]
+    async fn gemini_model_selection_persists_without_reverting_to_25_flash_lite() {
+        let tmp = std::env::temp_dir().join(format!(
+            "yuchi_settings_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let prev_env = std::env::var("YUCHI_LABS_SETTINGS_DIR").ok();
+        std::env::set_var("YUCHI_LABS_SETTINGS_DIR", &tmp);
+
+        let token = "test_model_token".to_string();
+        let state = ServerState::new(token.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(state);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        for target_model in ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro"] {
+            let saved: Value = client
+                .post(format!("{base}/v1/translation/settings"))
+                .bearer_auth(&token)
+                .json(&serde_json::json!({
+                    "providerName": "gemini",
+                    "model": target_model,
+                    "skipVerify": true,
+                    "discoverModels": false,
+                    "preferCheapest": false,
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                saved["model"].as_str(),
+                Some(target_model),
+                "POST /v1/translation/settings must return chosen model {target_model}"
+            );
+
+            let reloaded: Value = client
+                .get(format!("{base}/v1/translation/capabilities"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                reloaded["model"].as_str(),
+                Some(target_model),
+                "GET /v1/translation/capabilities must persist {target_model} without reverting"
+            );
+            assert_eq!(reloaded["autoPickCheapest"].as_bool(), Some(false));
+            assert_eq!(reloaded["modelStrategy"].as_str(), Some("manual"));
+        }
+
+        match prev_env {
+            Some(v) => std::env::set_var("YUCHI_LABS_SETTINGS_DIR", v),
+            None => std::env::remove_var("YUCHI_LABS_SETTINGS_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

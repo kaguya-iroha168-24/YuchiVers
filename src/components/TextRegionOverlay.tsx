@@ -16,6 +16,7 @@ type LiveTextPreview = {
   strokeWidth: number;
   strokeColor: string;
   padding: number;
+  rotation?: number;
   autoFit?: boolean;
   useLiveFallback: boolean;
 };
@@ -119,41 +120,59 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
             </>}
         {props.numberedText && !props.reorderMode && <span className="source-detection-number">{String(region.number ?? index+1).padStart(2,'0')}</span>}
         {cover && raster?.coverPng && <img className="typography-cover" src={`data:image/png;base64,${raster.coverPng}`} style={{ left: (cover[0] - x) * props.scale, top: (cover[1] - y) * props.scale, width: cover[2] * props.scale, height: cover[3] * props.scale }} draggable={false} alt="" />}
-        {useFallbackText && lp ? (
-          <div
-            aria-hidden="true"
-            style={{
-              position: 'absolute',
-              inset: `${Math.max(0, lp.padding) * props.scale}px`,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: lp.alignment === 'left' ? 'flex-start' : lp.alignment === 'right' ? 'flex-end' : 'center',
-              pointerEvents: 'none',
-              userSelect: 'none',
-              overflow: 'hidden',
-            }}
-          >
+        {useFallbackText && lp ? (() => {
+          const rotDeg = lp.rotation ?? 0;
+          const isRotated = Math.abs(rotDeg) > 0.25;
+          const normRot = ((rotDeg % 360) + 360) % 360;
+          const nearVertical = Math.abs(Math.min(normRot, 360 - normRot) - 90) <= 45;
+          const padPx = Math.max(0, lp.padding) * props.scale;
+          const innerW = Math.max(8, width * props.scale - padPx * 2);
+          const innerH = Math.max(8, height * props.scale - padPx * 2);
+          return (
             <div
+              aria-hidden="true"
               style={{
-                width: '100%',
-                fontFamily: `"${lp.family}", "Comic Sans MS", "Plus Jakarta Sans", sans-serif`,
-                fontSize: `${Math.max(4, fallbackFontSize * props.scale)}px`,
-                fontWeight: lp.weight,
-                fontStyle: lp.italic ? 'italic' : 'normal',
-                color: lp.color,
-                textAlign: lp.alignment,
-                lineHeight: lp.lineHeight,
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'normal',
-                overflowWrap: 'break-word',
-                paintOrder: 'stroke fill',
-                WebkitTextStroke: lp.strokeWidth > 0 ? `${Math.max(0.5, lp.strokeWidth * props.scale)}px ${lp.strokeColor}` : undefined,
+                position: 'absolute',
+                inset: `${padPx}px`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: isRotated
+                  ? 'center'
+                  : lp.alignment === 'left'
+                    ? 'flex-start'
+                    : lp.alignment === 'right'
+                      ? 'flex-end'
+                      : 'center',
+                pointerEvents: 'none',
+                userSelect: 'none',
+                overflow: isRotated ? 'visible' : 'hidden',
               }}
             >
-              {region.text}
+              <div
+                style={{
+                  width: isRotated ? `${nearVertical ? innerH : innerW}px` : '100%',
+                  flexShrink: isRotated ? 0 : undefined,
+                  fontFamily: `"${lp.family}", "Comic Sans MS", "Plus Jakarta Sans", sans-serif`,
+                  fontSize: `${Math.max(4, fallbackFontSize * props.scale)}px`,
+                  fontWeight: lp.weight,
+                  fontStyle: lp.italic ? 'italic' : 'normal',
+                  color: lp.color,
+                  textAlign: lp.alignment,
+                  lineHeight: lp.lineHeight,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'normal',
+                  overflowWrap: 'break-word',
+                  paintOrder: 'stroke fill',
+                  transform: isRotated ? `rotate(${rotDeg}deg)` : undefined,
+                  transformOrigin: isRotated ? 'center center' : undefined,
+                  WebkitTextStroke: lp.strokeWidth > 0 ? `${Math.max(0.5, lp.strokeWidth * props.scale)}px ${lp.strokeColor}` : undefined,
+                }}
+              >
+                {region.text}
+              </div>
             </div>
-          </div>
-        ) : (
+          );
+        })() : (
           showInk && <img className="typography-raster" src={`data:image/png;base64,${raster.png}`} style={anchor ? {left:(anchor[0]-x)*props.scale, top:(anchor[1]-y)*props.scale, width:raster.width*props.scale, height:raster.height*props.scale} : undefined} draggable={false} alt="" />
         )}
         {active && props.showSelection && !region.locked && handles.map(handle => <span key={handle} role="button" tabIndex={props.enabled ? 0 : -1} aria-label={`Resize ${props.candidate ? 'bubble' : props.typography ? 'dialogue' : 'text region'} ${handle}`} className={`text-region-handle handle-${handle}`} onPointerDown={event => begin(event, region, handle)} />)}

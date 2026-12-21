@@ -15,9 +15,15 @@ pub(crate) fn workspace() -> Result<PathBuf, String> {
             if exe_dir.join("resources/models").is_dir() {
                 return Ok(exe_dir.to_path_buf());
             }
+            if exe_dir.join("_up_/resources/models").is_dir() {
+                return Ok(exe_dir.join("_up_"));
+            }
             for ancestor in exe_dir.ancestors() {
                 if ancestor.join("resources/models").is_dir() {
                     return Ok(ancestor.to_path_buf());
+                }
+                if ancestor.join("_up_/resources/models").is_dir() {
+                    return Ok(ancestor.join("_up_"));
                 }
             }
             return Ok(exe_dir.to_path_buf());
@@ -33,6 +39,24 @@ pub(crate) fn workspace() -> Result<PathBuf, String> {
     }
     #[cfg(not(debug_assertions))]
     Err("Application workspace directory unavailable.".into())
+}
+
+/// Return a guaranteed-writable per-user directory for caches and default outputs
+/// (avoids Access Denied under MSI installs in `C:\Program Files\YuchiVers`).
+pub(crate) fn writable_data_dir() -> PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let trimmed = local.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("YuchiVersLabs").join("YuchiClean");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".yuchivers");
+        }
+    }
+    workspace().unwrap_or_else(|_| std::env::temp_dir().join("YuchiVers"))
 }
 
 pub(crate) fn frontend_origin(url: &tauri::Url) -> Result<String, String> {

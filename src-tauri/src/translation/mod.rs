@@ -3,11 +3,12 @@ pub(crate) mod providers;
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
-pub const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
+pub const DEFAULT_MODEL: &str = "gemini-2.5-flash-lite";
 pub const TRANSLATION_CACHE_MAX: usize = 2048;
 pub const CONTEXT_HISTORY_LIMIT: usize = 16;
 
 pub const GOOGLE_HOST: &str = "generativelanguage.googleapis.com";
+pub const VERTEX_EXPRESS_HOST: &str = "aiplatform.googleapis.com";
 pub const OPENAI_HOST: &str = "api.openai.com";
 pub const DEEPSEEK_HOST: &str = "api.deepseek.com";
 
@@ -20,17 +21,19 @@ pub const OPENAI_PRIORITY_MODELS: &[&str] = &[
 ];
 pub const DEEPSEEK_PRIORITY_MODELS: &[&str] = &["deepseek-chat", "deepseek-reasoner"];
 pub const FLASH_LITE_PRIORITY: &[&str] = &[
-    "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-2.0-flash-lite",
 ];
 pub const GEMINI_PRIORITY_MODELS: &[&str] = &[
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
     "gemini-2.5-pro",
-    "gemini-2.0-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-2.0-flash-lite",
+    "gemini-2.0-flash",
 ];
 const EXCLUDED_VARIANT_TOKENS: &[&str] = &[
     "-tts",
@@ -372,6 +375,12 @@ pub fn cache_put(provider_kind: &str, target_lang: &str, style: &str, source_tex
     }
 }
 
+pub fn cache_clear() {
+    if let Ok(mut guard) = cache_lock().lock() {
+        guard.entries.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,13 +403,13 @@ mod tests {
         let models = vec![
             "gemini-2.0-pro".into(),
             "models/gemini-2.5-flash-tts".into(),
-            "models/gemini-3.5-flash-lite".into(),
+            "models/gemini-2.5-flash-lite".into(),
             "gemini-2.5-flash".into(),
         ];
         let sorted = sort_gemini_models(&models);
-        assert_eq!(sorted[0], "gemini-3.5-flash-lite");
+        assert_eq!(sorted[0], "gemini-2.5-flash-lite");
         assert_eq!(sorted[1], "gemini-2.5-flash");
-        assert_eq!(resolve_provider_cheapest(&sorted, "gemini").as_deref(), Some("gemini-3.5-flash-lite"));
+        assert_eq!(resolve_provider_cheapest(&sorted, "gemini").as_deref(), Some("gemini-2.5-flash-lite"));
     }
 
     #[test]
