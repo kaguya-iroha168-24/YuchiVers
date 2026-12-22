@@ -16,6 +16,7 @@ import type { Point } from '../ui/viewport';
 import {
   cardDialogue,
   manualFontSizePatch,
+  shouldAutoRotateVerticalStrip,
   type TypographySession,
 } from '../ui/typography';
 import { TextRegionOverlay } from './TextRegionOverlay';
@@ -600,7 +601,18 @@ export function TypographyControls({
                   return;
                 }
                 const targetSize = Math.max(text.size, 26);
-                change({ auto_fit: true, size: targetSize, minimum_size: Math.min(text.minimum_size, 8) }, true);
+                const autoRotate =
+                  Math.round(style.rotation ?? 0) === 0 &&
+                  shouldAutoRotateVerticalStrip(text.width, text.height, text.text);
+                change(
+                  {
+                    auto_fit: true,
+                    size: targetSize,
+                    minimum_size: Math.min(text.minimum_size, 8),
+                    ...(autoRotate ? { style: { ...style, rotation: 90 } } : {}),
+                  },
+                  true,
+                );
               }}
             />
           </div>

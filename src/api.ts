@@ -261,35 +261,45 @@ export class Api {
     );
   }
 
-  async exportZip(kind: 'png' | 'jpeg' = 'png'): Promise<void> {
-    await this.downloadFromPath(`/v1/export/zip?kind=${encodeURIComponent(kind)}`, 'yuchi-pages.zip');
+  async exportZip(kind: 'png' | 'jpeg' = 'png', range?: string): Promise<void> {
+    const q = new URLSearchParams({ kind });
+    if (range?.trim()) { q.set('scope', 'range'); q.set('range', range.trim()); }
+    await this.downloadFromPath(`/v1/export/zip?${q.toString()}`, 'yuchi-pages.zip');
   }
 
-  async exportCbz(kind: 'png' | 'jpeg' = 'png', scope: 'page' | 'chapter' = 'chapter'): Promise<void> {
+  async exportCbz(kind: 'png' | 'jpeg' = 'png', scope: 'page' | 'chapter' = 'chapter', range?: string): Promise<void> {
+    const q = new URLSearchParams({ kind, scope: range?.trim() ? 'range' : scope });
+    if (range?.trim()) q.set('range', range.trim());
     await this.downloadFromPath(
-      `/v1/export/cbz?kind=${encodeURIComponent(kind)}&scope=${encodeURIComponent(scope)}`,
-      scope === 'chapter' ? 'yuchi-chapter-export.cbz' : 'yuchi-page-export.cbz',
+      `/v1/export/cbz?${q.toString()}`,
+      scope === 'chapter' || range?.trim() ? 'yuchi-chapter-export.cbz' : 'yuchi-page-export.cbz',
     );
   }
 
-  async exportPdf(scope: 'page' | 'chapter' = 'chapter'): Promise<void> {
+  async exportPdf(scope: 'page' | 'chapter' = 'chapter', range?: string): Promise<void> {
+    const q = new URLSearchParams({ scope: range?.trim() ? 'range' : scope });
+    if (range?.trim()) q.set('range', range.trim());
     await this.downloadFromPath(
-      `/v1/export/pdf?scope=${encodeURIComponent(scope)}`,
-      scope === 'chapter' ? 'yuchi-chapter-export.pdf' : 'yuchi-page-export.pdf',
+      `/v1/export/pdf?${q.toString()}`,
+      scope === 'chapter' || range?.trim() ? 'yuchi-chapter-export.pdf' : 'yuchi-page-export.pdf',
     );
   }
 
-  async exportKrita(scope: 'page' | 'chapter' = 'page'): Promise<void> {
+  async exportKrita(scope: 'page' | 'chapter' = 'page', range?: string): Promise<void> {
+    const q = new URLSearchParams({ scope: range?.trim() ? 'range' : scope });
+    if (range?.trim()) q.set('range', range.trim());
     await this.downloadFromPath(
-      `/v1/export/krita?scope=${encodeURIComponent(scope)}`,
-      scope === 'chapter' ? 'yuchi-krita-ora.zip' : 'yuchi-krita.ora',
+      `/v1/export/krita?${q.toString()}`,
+      scope === 'chapter' || range?.trim() ? 'yuchi-krita-ora.zip' : 'yuchi-krita.ora',
     );
   }
 
-  async exportPsd(scope: 'page' | 'chapter' = 'page'): Promise<void> {
+  async exportPsd(scope: 'page' | 'chapter' = 'page', range?: string): Promise<void> {
+    const q = new URLSearchParams({ scope: range?.trim() ? 'range' : scope });
+    if (range?.trim()) q.set('range', range.trim());
     await this.downloadFromPath(
-      `/v1/export/psd?scope=${encodeURIComponent(scope)}`,
-      scope === 'chapter' ? 'yuchi-layered-psd.zip' : 'yuchi-layered.psd',
+      `/v1/export/psd?${q.toString()}`,
+      scope === 'chapter' || range?.trim() ? 'yuchi-layered-psd.zip' : 'yuchi-layered.psd',
     );
   }
 

@@ -164,6 +164,10 @@ pub(crate) async fn start_detect(
             ..Default::default()
         }));
 
+        let is_text_only_provider = {
+            let p = requested_provider.to_ascii_lowercase();
+            p.contains("ogkalu") || p.contains("text")
+        };
         let res = tokio::task::spawn_blocking(move || {
             let dyn_img = DynamicImage::ImageRgb8(source_img.clone());
             let out = detect_text_bubbles_in_image(&dyn_img, include_free)?;
@@ -177,12 +181,17 @@ pub(crate) async fn start_detect(
             let mut fitted_meta: Vec<([i32; 4], String, Option<f32>, bool)> = Vec::with_capacity(raw_rects.len());
             let mut placed_rects: Vec<[i32; 4]> = Vec::with_capacity(raw_rects.len());
             for (i, &raw_rect) in raw_rects.iter().enumerate() {
-                let mut siblings = Vec::with_capacity(raw_rects.len());
-                siblings.extend_from_slice(&placed_rects);
-                if i + 1 < raw_rects.len() {
-                    siblings.extend_from_slice(&raw_rects[i + 1..]);
-                }
-                let (fitted, shape, rad) = fit_region_to_bubble_shape(&source_img, raw_rect, &siblings);
+                let (fitted, shape, rad) = if is_text_only_provider {
+                    // Ogkalu / Text mode: keep tight text-following boxes (do NOT inflate to full bubble!)
+                    (raw_rect, "rect".to_string(), None)
+                } else {
+                    let mut siblings = Vec::with_capacity(raw_rects.len());
+                    siblings.extend_from_slice(&placed_rects);
+                    if i + 1 < raw_rects.len() {
+                        siblings.extend_from_slice(&raw_rects[i + 1..]);
+                    }
+                    fit_region_to_bubble_shape(&source_img, raw_rect, &siblings)
+                };
                 let is_symbol = is_non_lexical_symbol_crop(&source_img, raw_rect);
                 placed_rects.push(fitted);
                 if !is_symbol {
@@ -1509,13 +1518,18 @@ async fn run_pipeline_job(
                     .collect();
                 let mut placed_rects: Vec<[i32; 4]> = Vec::with_capacity(raw_rects.len());
                 for (i, &raw_rect) in raw_rects.iter().enumerate() {
-                    let mut siblings = Vec::with_capacity(raw_rects.len());
-                    siblings.extend_from_slice(&placed_rects);
-                    if i + 1 < raw_rects.len() {
-                        siblings.extend_from_slice(&raw_rects[i + 1..]);
-                    }
-                    let (fitted, shape, rad) =
-                        fit_region_to_bubble_shape(&source_img, raw_rect, &siblings);
+                    let (fitted, shape, rad) = if text_only {
+                        // Ogkalu (text mode): tightly follow text bounds rather than expanding into full bubble
+                        (raw_rect, "rect".to_string(), None)
+                    } else {
+                        // YOLO Shima V1 (bubble mode): expand smoothly to enclosed speech bubble contour
+                        let mut siblings = Vec::with_capacity(raw_rects.len());
+                        siblings.extend_from_slice(&placed_rects);
+                        if i + 1 < raw_rects.len() {
+                            siblings.extend_from_slice(&raw_rects[i + 1..]);
+                        }
+                        fit_region_to_bubble_shape(&source_img, raw_rect, &siblings)
+                    };
                     placed_rects.push(fitted);
                     fitted_meta.push((fitted, shape, rad));
                 }

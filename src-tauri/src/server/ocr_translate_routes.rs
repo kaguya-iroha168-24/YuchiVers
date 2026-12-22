@@ -24,6 +24,12 @@ use crate::server::state::{
     TextRegionDto,
 };
 
+/// Auto-detect tall narrow vertical banner/strip boxes (e.g. side-margin captions) so Auto-Fit
+/// immediately rotates lettering +90° along the strip instead of cramping it horizontally.
+fn should_auto_rotate_vertical_strip(w: f32, h: f32, text: &str) -> bool {
+    h >= 240.0 && w > 0.0 && (h / w) >= 3.8 && text.trim().chars().count() >= 10
+}
+
 /// 1:1 port of Python `YuchiClean/core/dialogue.py::speech_lettering`.
 fn make_speech_dialogue(
     text: String,
@@ -39,6 +45,11 @@ fn make_speech_dialogue(
         .round()
         .clamp(18.0, 64.0);
     let padding = (w.min(h) * 0.02).round().clamp(1.0, 3.0);
+    let auto_rot = if should_auto_rotate_vertical_strip(w, h, &text) {
+        90.0
+    } else {
+        0.0
+    };
     DialogueDto {
         id: format!("dlg_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
         text,
@@ -62,7 +73,7 @@ fn make_speech_dialogue(
             line_height: Some(0.94),
             letter_spacing: Some(-0.2),
             vertical_offset: Some(0.0),
-            rotation: Some(0.0),
+            rotation: Some(auto_rot),
             auto_width: Some(false),
             stroke_width: Some(0.0),
             stroke_color: Some("#FFFFFF".to_string()),

@@ -169,31 +169,12 @@ interface ManageableModelSpec {
 
 const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
   {
-    id: 'yolo_shima',
-    name: 'YOLO Shima V1',
-    category: 'Deteksi',
-    specMono: '84 MB · 1.2 GB VRAM',
-    sizeLabel: '84 MB',
-    telemetryKey: 'yolo',
-    defaultInstalled: true,
-    requiresGpu: false,
-  },
-  {
     id: 'ogkalu',
-    name: 'Ogkalu ONNX v4',
+    name: 'Ogkalu ONNX v4 (Bubble & Text)',
     category: 'Deteksi',
-    specMono: '62 MB · 0.6 GB VRAM',
-    sizeLabel: '62 MB',
+    specMono: '11 MB · RT-DETR INT8 (Rust ONNX)',
+    sizeLabel: '11 MB',
     telemetryKey: 'ogkalu',
-    defaultInstalled: true,
-    requiresGpu: false,
-  },
-  {
-    id: 'manga_ocr',
-    name: 'Manga OCR (JP)',
-    category: 'OCR',
-    specMono: '412 MB · 0.9 GB VRAM',
-    sizeLabel: '412 MB',
     defaultInstalled: true,
     requiresGpu: false,
   },
@@ -201,44 +182,35 @@ const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
     id: 'ppocr_v4_en',
     name: 'PP-OCRv4 English',
     category: 'OCR',
-    specMono: '14 MB · 0.2 GB VRAM',
-    sizeLabel: '14 MB',
+    specMono: '12 MB · DBNet + SVTR (Rust ONNX)',
+    sizeLabel: '12 MB',
     defaultInstalled: true,
     requiresGpu: false,
   },
   {
-    id: 'ocr_48px',
-    name: 'Comic OCR 48px',
+    id: 'windows_ocr',
+    name: 'Windows OCR (JA / EN / Multi)',
     category: 'OCR',
-    specMono: '118 MB · 0.8 GB VRAM',
-    sizeLabel: '118 MB',
-    defaultInstalled: false,
+    specMono: 'Built-in · Windows WinRT API',
+    sizeLabel: '0 MB',
+    defaultInstalled: true,
     requiresGpu: false,
   },
   {
     id: 'lama',
     name: 'Auto LaMa (ONNX)',
     category: 'Inpainting',
-    specMono: '198 MB · 1.4 GB VRAM',
-    sizeLabel: '198 MB',
+    specMono: '111 MB · Manga Inpaint (Rust ONNX)',
+    sizeLabel: '111 MB',
     telemetryKey: 'inpainter',
     defaultInstalled: true,
     requiresGpu: false,
   },
   {
-    id: 'lama_big',
-    name: 'LaMa Big HD',
-    category: 'Inpainting',
-    specMono: '512 MB · 4.0 GB VRAM',
-    sizeLabel: '512 MB',
-    defaultInstalled: false,
-    requiresGpu: true,
-  },
-  {
     id: 'opencv',
-    name: 'OpenCV Telea',
+    name: 'Solid / Telea Inpaint',
     category: 'Inpainting',
-    specMono: '0 MB · CPU',
+    specMono: '0 MB · Native Rust CPU',
     sizeLabel: '0 MB',
     defaultInstalled: true,
     requiresGpu: false,
@@ -251,17 +223,17 @@ const FONT_PREVIEW_ID = 'Saking kagetnya semua, turun hujan deras.';
 const DETECTION_ENGINES = [
   {
     id: 'yolo_shima' as const,
-    label: 'YOLO Shima',
+    label: 'Bubble Mode (Ogkalu + Fit)',
     status: 'Terpasang' as const,
-    meta: 'Cepat · 1.2 GB VRAM · 84 MB',
-    sizeLabel: '84 MB',
+    meta: 'Balon penuh · 11 MB · Rust ONNX',
+    sizeLabel: '11 MB',
   },
   {
     id: 'ogkalu' as const,
-    label: 'Ogkalu ONNX',
+    label: 'Text Mode (Ogkalu Tight)',
     status: 'Terpasang' as const,
-    meta: 'Presisi · 0.6 GB VRAM · 62 MB',
-    sizeLabel: '62 MB',
+    meta: 'Ketat ikuti teks & SFX · 11 MB · Rust ONNX',
+    sizeLabel: '11 MB',
   },
 ];
 
@@ -270,12 +242,12 @@ const INPAINTING_ENGINES = [
     id: 'lama' as const,
     label: 'Auto LaMa (ONNX)',
     status: 'Terpasang' as const,
-    meta: 'Cepat · 1.4 GB VRAM · 198 MB',
-    sizeLabel: '198 MB',
+    meta: 'Cepat · 111 MB · Rust ONNX',
+    sizeLabel: '111 MB',
   },
   {
     id: 'opencv' as const,
-    label: 'OpenCV Telea',
+    label: 'Solid / Telea Inpaint',
     status: 'Terpasang' as const,
     meta: 'Instan · CPU · 0 MB',
     sizeLabel: '0 MB',
@@ -2827,6 +2799,48 @@ export function PreferencesDialog(props: {
   );
 }
 
+function parseExportPageRange(expr: string, total: number): number[] {
+  const picked = new Set<number>();
+  for (const part of expr.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (trimmed.includes('-')) {
+      const [aRaw, bRaw] = trimmed.split('-', 2);
+      const a = Number.parseInt(aRaw.trim(), 10);
+      const b = Number.parseInt(bRaw.trim(), 10);
+      if (Number.isFinite(a) && Number.isFinite(b)) {
+        const lo = Math.max(1, Math.min(a, b));
+        const hi = Math.min(total, Math.max(a, b));
+        for (let p = lo; p <= hi; p++) picked.add(p);
+      }
+    } else {
+      const n = Number.parseInt(trimmed, 10);
+      if (Number.isFinite(n) && n >= 1 && n <= total) picked.add(n);
+    }
+  }
+  return Array.from(picked).sort((a, b) => a - b);
+}
+
+function formatExportPageRange(pages: number[]): string {
+  if (!pages.length) return '';
+  const sorted = Array.from(new Set(pages)).sort((a, b) => a - b);
+  const parts: string[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (cur === prev + 1) {
+      prev = cur;
+    } else {
+      parts.push(start === prev ? `${start}` : `${start}-${prev}`);
+      start = cur;
+      prev = cur;
+    }
+  }
+  parts.push(start === prev ? `${start}` : `${start}-${prev}`);
+  return parts.join(', ');
+}
+
 export function QuickExportDialog({
   onClose,
   onExport,
@@ -2835,6 +2849,7 @@ export function QuickExportDialog({
   busy,
   typographyNotice,
   chapterCount,
+  currentPageNumber,
   onExportPages,
   onExportZip,
   onExportCbz,
@@ -2843,12 +2858,13 @@ export function QuickExportDialog({
   onExportPsd,
 }: {
   chapterCount?: number;
-  onExportPages?: (kind: 'png' | 'jpeg') => void;
-  onExportZip?: (kind: 'png' | 'jpeg') => void;
-  onExportCbz?: (kind: 'png' | 'jpeg') => void;
-  onExportPdf?: (scope: 'page' | 'chapter') => void;
-  onExportKrita?: (scope: 'page' | 'chapter') => void;
-  onExportPsd?: (scope: 'page' | 'chapter') => void;
+  currentPageNumber?: number;
+  onExportPages?: (kind: 'png' | 'jpeg', range?: string) => void;
+  onExportZip?: (kind: 'png' | 'jpeg', range?: string) => void;
+  onExportCbz?: (kind: 'png' | 'jpeg', range?: string) => void;
+  onExportPdf?: (scope: 'page' | 'chapter', range?: string) => void;
+  onExportKrita?: (scope: 'page' | 'chapter', range?: string) => void;
+  onExportPsd?: (scope: 'page' | 'chapter', range?: string) => void;
   typographyNotice?: ReactNode;
   onClose: () => void;
   onExport: (kind: 'png' | 'jpeg') => void;
@@ -2856,16 +2872,44 @@ export function QuickExportDialog({
   height: number;
   busy: boolean;
 }) {
-  const hasMultiplePages = Boolean(chapterCount && chapterCount > 1);
+  const totalPages = Math.max(1, chapterCount ?? 1);
+  const hasMultiplePages = totalPages > 1;
+  const [pageMode, setPageMode] = useState<'all' | 'custom'>('all');
+  const [rangeInput, setRangeInput] = useState(() =>
+    currentPageNumber && currentPageNumber >= 1 && currentPageNumber <= totalPages
+      ? String(currentPageNumber)
+      : '1',
+  );
+  const selectedPages = useMemo(
+    () => (pageMode === 'custom' ? parseExportPageRange(rangeInput, totalPages) : []),
+    [pageMode, rangeInput, totalPages],
+  );
+  const effectiveRange =
+    hasMultiplePages && pageMode === 'custom' ? formatExportPageRange(selectedPages) : undefined;
+  const batchDisabled = busy || (hasMultiplePages && pageMode === 'custom' && selectedPages.length === 0);
   const pkgScope: 'page' | 'chapter' = hasMultiplePages ? 'chapter' : 'page';
   const showLayeredSection = Boolean(onExportKrita || onExportPsd);
   const showPackageSection = Boolean(
     onExportCbz || onExportPdf || onExportZip || (hasMultiplePages && onExportPages),
   );
 
+  const togglePagePill = (pageNum: number) => {
+    const next = new Set(selectedPages);
+    if (next.has(pageNum)) next.delete(pageNum);
+    else next.add(pageNum);
+    setRangeInput(formatExportPageRange(Array.from(next)));
+  };
+
+  const batchLabelSuffix =
+    hasMultiplePages && pageMode === 'custom'
+      ? selectedPages.length > 0
+        ? `${selectedPages.length} halaman: ${effectiveRange}`
+        : 'pilih min. 1 halaman'
+      : `${totalPages} pages`;
+
   return (
     <ModalFrame title="Export Output" onClose={onClose} className="atelier-settings-modal">
-      <div className="w-[440px] max-w-[94vw] max-h-[calc(100dvh-44px)] bg-[#13161E] border border-[#232730] rounded-xl shadow-2xl overflow-hidden flex flex-col text-[#F3F4F6]">
+      <div className="w-[460px] max-w-[94vw] max-h-[calc(100dvh-44px)] bg-[#13161E] border border-[#232730] rounded-xl shadow-2xl overflow-hidden flex flex-col text-[#F3F4F6]">
         <div className="h-[46px] px-4 border-b border-[#20242F] flex items-center justify-between bg-[#111319] shrink-0">
           <h2 className="text-[13px] font-semibold m-0">Export Result</h2>
           <button
@@ -2905,6 +2949,103 @@ export function QuickExportDialog({
             </div>
           </div>
 
+          {hasMultiplePages && (
+            <div className="flex flex-col gap-2 pt-2.5 border-t border-[#20242F]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
+                  Cakupan Halaman Batch
+                </span>
+                <div className="inline-flex rounded-md bg-[#0E1017] border border-[#232734] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPageMode('all')}
+                    className={`px-2.5 h-6 rounded text-[11px] font-medium border-0 cursor-pointer transition-colors ${
+                      pageMode === 'all'
+                        ? 'bg-[var(--accent)] text-[var(--on-accent)]'
+                        : 'bg-transparent text-[#9CA3AF] hover:text-white'
+                    }`}
+                  >
+                    Semua ({totalPages})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPageMode('custom')}
+                    className={`px-2.5 h-6 rounded text-[11px] font-medium border-0 cursor-pointer transition-colors ${
+                      pageMode === 'custom'
+                        ? 'bg-[var(--accent)] text-[var(--on-accent)]'
+                        : 'bg-transparent text-[#9CA3AF] hover:text-white'
+                    }`}
+                  >
+                    Pilih Halaman
+                  </button>
+                </div>
+              </div>
+
+              {pageMode === 'custom' && (
+                <div className="flex flex-col gap-2 p-2.5 rounded-lg bg-[#0F1219] border border-[#232734]">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={rangeInput}
+                      onChange={e => setRangeInput(e.target.value)}
+                      placeholder="Contoh: 3, 6 atau 1-4, 8"
+                      aria-label="Pilih nomor halaman ekspor"
+                      className="flex-1 h-8 px-2.5 rounded-md bg-[#161A24] border border-[#2B3040] text-[12px] text-[#F3F4F6] font-mono outline-none focus:border-[var(--accent)]"
+                    />
+                    {currentPageNumber && (
+                      <button
+                        type="button"
+                        onClick={() => setRangeInput(String(currentPageNumber))}
+                        className="h-8 px-2 rounded-md bg-[#1A1E28] hover:bg-[#232836] border border-[#2C3242] text-[10.5px] text-[#CBD5E1] cursor-pointer shrink-0"
+                        title="Hanya halaman aktif saat ini"
+                      >
+                        Hal. {currentPageNumber}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setRangeInput('')}
+                      className="h-8 px-2 rounded-md bg-[#1A1E28] hover:bg-[#232836] border border-[#2C3242] text-[10.5px] text-[#9CA3AF] hover:text-white cursor-pointer shrink-0"
+                      title="Kosongkan pilihan"
+                    >
+                      Reset
+                    </button>
+                  </div>
+
+                  {totalPages <= 60 && (
+                    <div className="flex flex-wrap gap-1 max-h-[84px] overflow-y-auto pr-0.5">
+                      {Array.from({ length: totalPages }, (_, idx) => {
+                        const pageNum = idx + 1;
+                        const active = selectedPages.includes(pageNum);
+                        return (
+                          <button
+                            key={pageNum}
+                            type="button"
+                            onClick={() => togglePagePill(pageNum)}
+                            aria-pressed={active}
+                            className={`min-w-[28px] h-6 px-1.5 rounded text-[11px] font-mono border cursor-pointer transition-colors ${
+                              active
+                                ? 'bg-[var(--accent)]/20 border-[var(--accent)] text-white font-semibold'
+                                : 'bg-[#151923] border-[#262B3A] text-[#8A909E] hover:text-white hover:border-[#3A4154]'
+                            }`}
+                          >
+                            {pageNum}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <span className={`text-[11px] ${selectedPages.length > 0 ? 'text-[#9CA3AF]' : 'text-[#F59E0B]'}`}>
+                    {selectedPages.length > 0
+                      ? `${selectedPages.length} halaman dipilih (${effectiveRange}). Berlaku untuk semua tombol ekspor batch di bawah.`
+                      : 'Masukkan atau klik minimal 1 nomor halaman (mis. 3, 6 atau 1-4).'}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           {showLayeredSection && (
             <div className="flex flex-col gap-1.5 pt-2.5 border-t border-[#20242F]">
               <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
@@ -2939,21 +3080,21 @@ export function QuickExportDialog({
                   {onExportKrita && (
                     <button
                       type="button"
-                      disabled={busy}
-                      onClick={() => onExportKrita('chapter')}
+                      disabled={batchDisabled}
+                      onClick={() => onExportKrita('chapter', effectiveRange)}
                       className="h-7 rounded-md bg-[#12151D] hover:bg-[#1C212E] disabled:opacity-50 border border-[#232734] text-[#9CA3AF] hover:text-white text-[10.5px] font-medium flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      <Layers size={12} /> All Pages Krita (.zip)
+                      <Layers size={12} /> {pageMode === 'custom' ? 'Selected Krita (.zip)' : 'All Pages Krita (.zip)'}
                     </button>
                   )}
                   {onExportPsd && (
                     <button
                       type="button"
-                      disabled={busy}
-                      onClick={() => onExportPsd('chapter')}
+                      disabled={batchDisabled}
+                      onClick={() => onExportPsd('chapter', effectiveRange)}
                       className="h-7 rounded-md bg-[#12151D] hover:bg-[#1C212E] disabled:opacity-50 border border-[#232734] text-[#9CA3AF] hover:text-white text-[10.5px] font-medium flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      <Layers size={12} /> All Pages .PSD (.zip)
+                      <Layers size={12} /> {pageMode === 'custom' ? 'Selected .PSD (.zip)' : 'All Pages .PSD (.zip)'}
                     </button>
                   )}
                 </div>
@@ -2964,14 +3105,14 @@ export function QuickExportDialog({
           {showPackageSection && (
             <div className="flex flex-col gap-1.5 pt-2.5 border-t border-[#20242F]">
               <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
-                {hasMultiplePages ? `Comic / Document Package (${chapterCount} pages)` : 'Comic / Document Package'}
+                {hasMultiplePages ? `Comic / Document Package (${batchLabelSuffix})` : 'Comic / Document Package'}
               </span>
               <div className="grid grid-cols-2 gap-2">
                 {onExportCbz && (
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => onExportCbz('png')}
+                    disabled={batchDisabled}
+                    onClick={() => onExportCbz('png', effectiveRange)}
                     className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <FileArchive size={13} className="text-[#F59E0B]" /> Export .CBZ
@@ -2980,8 +3121,8 @@ export function QuickExportDialog({
                 {onExportPdf && (
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => onExportPdf(pkgScope)}
+                    disabled={batchDisabled}
+                    onClick={() => onExportPdf(pkgScope, effectiveRange)}
                     className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <FileText size={13} className="text-[#FB7185]" /> Export .PDF
@@ -2990,8 +3131,8 @@ export function QuickExportDialog({
                 {onExportZip && (
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => onExportZip('png')}
+                    disabled={batchDisabled}
+                    onClick={() => onExportZip('png', effectiveRange)}
                     className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Download size={13} /> Download .ZIP (PNG)
@@ -3000,8 +3141,8 @@ export function QuickExportDialog({
                 {hasMultiplePages && onExportPages && (
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => onExportPages('png')}
+                    disabled={batchDisabled}
+                    onClick={() => onExportPages('png', effectiveRange)}
                     className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Download size={13} /> Export to Folder

@@ -124,9 +124,14 @@ function measureLayoutAtSize(input: AutoFitInput, fontSize: number, wrapWidth: n
   };
 }
 
+export function shouldAutoRotateVerticalStrip(width: number, height: number, text: string): boolean {
+  return height >= 240 && width > 0 && height / width >= 3.8 && text.trim().length >= 10;
+}
+
 export function computeAutoFitFontSize(input: AutoFitInput): AutoFitResult {
   const minSize = Math.max(8, Math.round(input.minFontSize ?? 11));
-  const maxSize = Math.max(minSize, Math.round(input.maxFontSize ?? 32));
+  const dynamicCeil = Math.min(112, Math.max(32, Math.round(input.boxHeight)));
+  const maxSize = Math.max(minSize, Math.round(input.maxFontSize ?? dynamicCeil));
   const boxW = Math.max(8, input.boxWidth);
   const boxH = Math.max(8, input.boxHeight);
   const safeWidth = boxW * 0.86;
@@ -300,7 +305,20 @@ export class TypographySession {
     this.timers.set(id, setTimeout(() => { this.timers.delete(id); this.request(text); }, 25));
     this.publish(true);
   }
-  async pose(id: string, rect: RegionRect) { this.edit(id, { x: rect[0], y: rect[1], width: rect[2], height: rect[3] }); await this.flush(); }
+  async pose(id: string, rect: RegionRect) {
+    const base = this.snapshot.drafts[id] ?? this.saved.get(id);
+    const patch: Partial<Dialogue> = { x: rect[0], y: rect[1], width: rect[2], height: rect[3] };
+    if (base && base.auto_fit) {
+      const currentRot = Math.round(base.style?.rotation ?? 0);
+      const wasStrip = shouldAutoRotateVerticalStrip(base.width, base.height, base.text);
+      const isStrip = shouldAutoRotateVerticalStrip(rect[2], rect[3], base.text);
+      if (!wasStrip && isStrip && currentRot === 0) {
+        patch.style = { ...base.style, rotation: 90 };
+      }
+    }
+    this.edit(id, patch);
+    await this.flush();
+  }
   async resizeFont(id: string, bubbleId: string, delta: number) {
     const text = this.snapshot.drafts[id] ?? this.saved.get(id);
     if (!text || text.bubble_id !== bubbleId || !text.visible) return;

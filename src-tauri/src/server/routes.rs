@@ -118,6 +118,18 @@ pub(crate) fn collect_native_telemetry() -> Value {
         let (ram_total, ram_used, ram_pct) = win32::query_system_ram_gb();
         let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Studio PC".into());
 
+        let ogkalu_ready = crate::ai::ogkalu::model_path()
+            .map(|p| p.is_file())
+            .unwrap_or(false);
+        let lama_ready = crate::ai::inpaint::find_lama_model_path().is_ok();
+        let ppocr_ready = crate::ai::ppocr::model_dir()
+            .map(|d| {
+                d.join("ch_PP-OCRv4_det_infer.onnx").is_file()
+                    && d.join("en_PP-OCRv4_rec_infer.onnx").is_file()
+            })
+            .unwrap_or(false);
+        let status_of = |ok: bool| if ok { "ready" } else { "standby" };
+
         json!({
             "device": {
                 "manufacturer": "PC Workstation",
@@ -141,20 +153,33 @@ pub(crate) fn collect_native_telemetry() -> Value {
             },
             "engines": {
                 "backend": "ready",
-                "yolo": "standby",
-                "ogkalu": "ready",
-                "inpainter": "ready"
+                "yolo": status_of(ogkalu_ready),
+                "ogkalu": status_of(ogkalu_ready),
+                "ppocr": status_of(ppocr_ready),
+                "inpainter": status_of(lama_ready)
             }
         })
     }
     #[cfg(not(windows))]
     {
+        let ogkalu_ready = crate::ai::ogkalu::model_path()
+            .map(|p| p.is_file())
+            .unwrap_or(false);
+        let lama_ready = crate::ai::inpaint::find_lama_model_path().is_ok();
+        let ppocr_ready = crate::ai::ppocr::model_dir()
+            .map(|d| {
+                d.join("ch_PP-OCRv4_det_infer.onnx").is_file()
+                    && d.join("en_PP-OCRv4_rec_infer.onnx").is_file()
+            })
+            .unwrap_or(false);
+        let status_of = |ok: bool| if ok { "ready" } else { "standby" };
         json!({
             "engines": {
                 "backend": "ready",
-                "yolo": "standby",
-                "ogkalu": "ready",
-                "inpainter": "ready"
+                "yolo": status_of(ogkalu_ready),
+                "ogkalu": status_of(ogkalu_ready),
+                "ppocr": status_of(ppocr_ready),
+                "inpainter": status_of(lama_ready)
             }
         })
     }

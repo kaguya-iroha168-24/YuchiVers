@@ -339,15 +339,41 @@ fn otsu_threshold(gray: &[u8]) -> u8 {
     best_t
 }
 
-/// Port of `ogkalu_text._is_plausible_text_box`: rejects artwork outlines,
-/// connected fragments, parallel hatching/blush, hollow emotes, and outer-margin page numbers.
-pub fn is_plausible_text_box(rgb: &RgbImage, rect: Rect, label: i64, score: f32) -> bool {
-    if label == 1 && score >= 0.72 {
-        return true;
-    }
+fn has_confirmed_ocr_text(rgb: &RgbImage, rect: Rect) -> bool {
     let (img_w, img_h) = rgb.dimensions();
-    if rect.w < 8 || rect.h < 8 {
+    let x = rect.x.min(img_w.saturating_sub(1));
+    let y = rect.y.min(img_h.saturating_sub(1));
+    let w = rect.w.min(img_w.saturating_sub(x));
+    let h = rect.h.min(img_h.saturating_sub(y));
+    if w < 12 || h < 12 {
         return false;
+    }
+    let crop = rgb.view(x, y, w, h).to_image();
+    match crate::ai::ppocr::recognize_image(&DynamicImage::ImageRgb8(crop)) {
+        Ok(out) => {
+            let alnum_count = out.text.chars().filter(|c| c.is_alphanumeric()).count();
+            alnum_count >= 3 && out.confidence >= 0.55
+        }
+        Err(_) => false,
+    }
+}
+
+/// Port of `ogkalu_text._is_plausible_text_box`: rejects artwork outlines,
+/// connected fragments, parallel hatching/blush, hollow emotes, wide artwork strips
+/// (such as train/building windows), and outer-margin page numbers.
+pub fn is_plausible_text_box(rgb: &RgbImage, rect: Rect, label: i64, score: f32) -> bool {
+    let (img_w, img_h) = rgb.dimensions();
+    if rect.w < 8 || rect.h < 8 || img_w == 0 || img_h == 0 {
+        return false;
+    }
+    let width_frac = rect.w as f32 / img_w as f32;
+    let aspect_wh = rect.w as f32 / rect.h.max(1) as f32;
+    let page_area_frac = (rect.w as f64 * rect.h as f64) / (img_w as f64 * img_h as f64);
+    let is_wide_strip = width_frac >= 0.36 && aspect_wh >= 2.6;
+    let is_giant_box = page_area_frac >= 0.12;
+
+    if label == 1 && score >= 0.72 && !is_wide_strip && !is_giant_box {
+        return true;
     }
     let pad = 12u32;
     let x0 = rect.x.saturating_sub(pad);
@@ -393,6 +419,7 @@ pub fn is_plausible_text_box(rgb: &RgbImage, rect: Rect, label: i64, score: f32)
     let mut next_label = 1u32;
     let mut stack = Vec::new();
     let mut keep_label = vec![false]; // index 0 = background
+    let mut artwork_label = vec![false]; // index 0 = background
 
     for y in 0..rh {
         for x in 0..rw {
@@ -433,11 +460,22 @@ pub fn is_plausible_text_box(rgb: &RgbImage, rect: Rect, label: i64, score: f32)
                 .max(ry0.saturating_sub(min_y))
                 .max((max_y + 1).saturating_sub(ry1));
             let too_big = area as f64 > 0.45 * (rw * rh) as f64;
-            keep_label.push(!touches_outer && outside < 8 && !too_big);
+            let kept = !touches_outer && outside < 8 && !too_big;
+            keep_label.push(kept);
+
+            let comp_w = max_x - min_x + 1;
+            let comp_h = max_y - min_y + 1;
+            let fill = area as f64 / (comp_w * comp_h).max(1) as f64;
+            // Hollow rectangular frames (e.g. train/building windows) or long structural rails
+            let is_hollow_frame =
+                comp_w >= 12 && comp_h >= 18 && (comp_h as f64) >= 0.35 * (ch as f64) && fill <= 0.38;
+            let is_long_bar = (comp_w as f64) >= 0.25 * (cw as f64) && area >= 24;
+            artwork_label.push(kept && (is_hollow_frame || is_long_bar));
         }
     }
 
     let mut isolated_pixels = 0usize;
+    let mut artwork_comp_pixels = 0usize;
     let mut total_ink_crop = 0usize;
     for y in ry0..ry1 {
         for x in rx0..rx1 {
@@ -448,6 +486,9 @@ pub fn is_plausible_text_box(rgb: &RgbImage, rect: Rect, label: i64, score: f32)
             let lbl = labels[idx] as usize;
             if lbl > 0 && keep_label[lbl] {
                 isolated_pixels += 1;
+                if artwork_label[lbl] {
+                    artwork_comp_pixels += 1;
+                }
             }
         }
     }
@@ -461,12 +502,25 @@ pub fn is_plausible_text_box(rgb: &RgbImage, rect: Rect, label: i64, score: f32)
         return false;
     }
 
-    if label == 2 && score >= 0.78 {
+    let iso_frac = isolated_pixels as f64 / total_ink_crop.max(1) as f64;
+    let artwork_comp_ratio = artwork_comp_pixels as f64 / isolated_pixels.max(1) as f64;
+
+    // Reject wide/giant non-text artwork strips (trains, building windows, fences, rails)
+    // unless PP-OCRv4 confirms genuine readable text inside the strip.
+    if is_wide_strip || (is_giant_box && score < 0.85) {
+        let suspicious_artwork = iso_frac < 0.48
+            || artwork_comp_ratio >= 0.42
+            || (is_wide_strip && score < 0.58 && bright_ratio < 0.78 && iso_frac < 0.65);
+        if suspicious_artwork && !has_confirmed_ocr_text(rgb, rect) {
+            return false;
+        }
+    }
+
+    if label == 2 && score >= 0.78 && !is_wide_strip && !is_giant_box {
         return true;
     }
 
     // Reject connected artwork fragments leaking outside the box
-    let iso_frac = isolated_pixels as f64 / total_ink_crop.max(1) as f64;
     if label == 2 && score < 0.50 && iso_frac < 0.22 {
         return false;
     }
@@ -591,6 +645,62 @@ mod tests {
         assert_eq!(kept.len(), 2);
         assert_eq!(kept[0].rect.x, 10);
         assert_eq!(kept[1].rect.x, 200);
+    }
+
+    #[test]
+    fn wide_train_window_strip_is_rejected_while_small_sfx_passes() {
+        let mut page = RgbImage::from_pixel(1000, 1400, image::Rgb([255, 255, 255]));
+        let black = image::Rgb([15, 15, 15]);
+
+        // Draw a wide horizontal train across x=50..850, y=200..330 with hollow rectangular windows
+        for x in 40..880 {
+            page.put_pixel(x, 205, black);
+            page.put_pixel(x, 206, black);
+            page.put_pixel(x, 322, black);
+            page.put_pixel(x, 323, black);
+        }
+        for i in 0..10u32 {
+            let wx0 = 80 + i * 70;
+            let wx1 = wx0 + 48;
+            let wy0 = 228;
+            let wy1 = 304;
+            for x in wx0..=wx1 {
+                page.put_pixel(x, wy0, black);
+                page.put_pixel(x, wy0 + 1, black);
+                page.put_pixel(x, wy1, black);
+                page.put_pixel(x, wy1 - 1, black);
+            }
+            for y in wy0..=wy1 {
+                page.put_pixel(wx0, y, black);
+                page.put_pixel(wx0 + 1, y, black);
+                page.put_pixel(wx1, y, black);
+                page.put_pixel(wx1 - 1, y, black);
+            }
+        }
+
+        let train_rect = Rect { x: 60, y: 200, w: 720, h: 130 };
+        assert!(
+            !is_plausible_text_box(&page, train_rect, 1, 0.80),
+            "Wide train window strip should be filtered out as non-text artwork"
+        );
+
+        // Draw small genuine SFX ("pshh"-like compact strokes) inside a small box at (600, 380, 64, 44)
+        for glyph in 0..4u32 {
+            let gx = 608 + glyph * 13;
+            for dy in 0..22u32 {
+                page.put_pixel(gx, 390 + dy, black);
+                page.put_pixel(gx + 1, 390 + dy, black);
+            }
+            for dx in 0..8u32 {
+                page.put_pixel(gx + dx, 390, black);
+                page.put_pixel(gx + dx, 400, black);
+            }
+        }
+        let sfx_rect = Rect { x: 600, y: 380, w: 64, h: 44 };
+        assert!(
+            is_plausible_text_box(&page, sfx_rect, 2, 0.60),
+            "Small compact SFX text box should be preserved"
+        );
     }
 
     #[test]

@@ -123,10 +123,37 @@ fn wrap_text_spaced<F: Font>(
             lines.push(String::new());
             continue;
         }
-        let mut current = String::new();
+        // Split oversized hyphenated words (e.g. "MAJIME-CHAN.") cleanly at hyphens
+        let mut tokens: Vec<String> = Vec::new();
         for word in trimmed.split_whitespace() {
+            if word.contains('-')
+                && word.len() > 2
+                && measure_line_width_spaced(font, scale, word, letter_spacing) > max_width
+            {
+                let mut start = 0usize;
+                let mut pushed = false;
+                for (idx, ch) in word.char_indices() {
+                    if ch == '-' && idx + 1 < word.len() {
+                        tokens.push(word[start..=idx].to_string());
+                        start = idx + 1;
+                        pushed = true;
+                    }
+                }
+                if start < word.len() {
+                    tokens.push(word[start..].to_string());
+                }
+                if pushed {
+                    continue;
+                }
+            }
+            tokens.push(word.to_string());
+        }
+        let mut current = String::new();
+        for word in tokens {
             let candidate = if current.is_empty() {
-                word.to_string()
+                word.clone()
+            } else if current.ends_with('-') {
+                format!("{current}{word}")
             } else {
                 format!("{current} {word}")
             };
@@ -136,7 +163,7 @@ fn wrap_text_spaced<F: Font>(
                 current = candidate;
             } else {
                 lines.push(current);
-                current = word.to_string();
+                current = word;
             }
         }
         if !current.is_empty() {
@@ -149,7 +176,8 @@ fn wrap_text_spaced<F: Font>(
     lines
 }
 
-/// Auto-fit font size descending from `start_size` until wrapped text fits inside `rect`.
+/// Auto-fit font size dynamically (both growing to fill enlarged boxes and shrinking to fit narrow boxes)
+/// strictly inside `rect` without overflowing.
 #[allow(dead_code)]
 pub fn autofit_layout<F: Font>(
     font: &F,
@@ -184,22 +212,48 @@ fn autofit_layout_ex<F: Font>(
         (rect.h as f32 * 0.90).max(8.0)
     };
     let floor_size = min_size.clamp(6.0, 140.0);
-    let mut size = start_size.clamp(floor_size, 144.0);
+    let non_ws_chars = text.chars().filter(|c| !c.is_whitespace()).count();
+    // Allow Auto-Fit to grow dynamically to fill enlarged boxes (not capped at initial start_size!),
+    // while keeping tiny 1-4 char exclamations ("Hm.", "!") reasonably bounded.
+    let ceil_size = if non_ws_chars <= 4 {
+        start_size
+            .max((pad_w.min(pad_h) * 0.55).clamp(24.0, 72.0))
+            .clamp(floor_size, 112.0)
+    } else {
+        pad_h.max(start_size).clamp(floor_size, 112.0)
+    };
 
-    while size >= floor_size {
-        let scale = PxScale::from(size);
+    let fits_at = |sz: f32| -> (bool, Vec<String>) {
+        let scale = PxScale::from(sz);
         let lines = wrap_text_spaced(font, scale, text, pad_w, letter_spacing);
         let scaled = font.as_scaled(scale);
-        let line_h = (scaled.height() * line_spacing).max(size * 1.05);
+        let line_h = (scaled.height() * line_spacing).max(sz * 1.05);
         let total_h = line_h * lines.len() as f32;
         let max_line_w = lines
             .iter()
             .map(|l| measure_line_width_spaced(font, scale, l, letter_spacing))
             .fold(0.0f32, f32::max);
-        if total_h <= pad_h + 1.0 && max_line_w <= pad_w + 1.0 {
-            return (size, lines, false);
+        (total_h <= pad_h + 1.0 && max_line_w <= pad_w + 1.0, lines)
+    };
+
+    let mut lo = floor_size.floor() as i32;
+    let mut hi = ceil_size.ceil() as i32;
+    let mut best: Option<(f32, Vec<String>)> = None;
+
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let sz = (mid as f32).clamp(floor_size, ceil_size);
+        let (ok, lines) = fits_at(sz);
+        if ok {
+            best = Some((sz, lines));
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
         }
-        size -= 1.0;
+    }
+
+    if let Some((sz, lines)) = best {
+        return (sz, lines, false);
     }
 
     let min_scale = PxScale::from(floor_size);
@@ -775,5 +829,45 @@ mod tests {
             );
             prev_ink_w = sm.content_rect[2];
         }
+
+        // Verify Auto-Fit GROWS beyond initial start_size when the box is enlarged (never overflows)
+        let mut grow_canvas = RgbaImage::from_pixel(300, 420, Rgba([0, 0, 0, 0]));
+        let grow_opts = TypesetOptions {
+            auto_fit: true,
+            minimum_size: 8.0,
+            padding: 3.0,
+            ..Default::default()
+        };
+        let small_m = render_typeset_ex(
+            &mut grow_canvas,
+            &font_bytes,
+            "ENTAR KENAPA AKU INGIN MENGHIBUR MAJIME-CHAN.",
+            Rect { x: 10, y: 10, w: 120, h: 160 },
+            Some(20.0),
+            [17, 18, 22, 255],
+            None,
+            0.94,
+            &grow_opts,
+        )
+        .unwrap();
+        let big_m = render_typeset_ex(
+            &mut grow_canvas,
+            &font_bytes,
+            "ENTAR KENAPA AKU INGIN MENGHIBUR MAJIME-CHAN.",
+            Rect { x: 10, y: 10, w: 220, h: 360 },
+            Some(20.0),
+            [17, 18, 22, 255],
+            None,
+            0.94,
+            &grow_opts,
+        )
+        .unwrap();
+        assert!(!small_m.overflow && !big_m.overflow);
+        assert!(
+            big_m.effective_size > small_m.effective_size + 6.0 && big_m.effective_size > 26.0,
+            "Auto-Fit should grow font size to fill enlarged box: small={} big={}",
+            small_m.effective_size,
+            big_m.effective_size
+        );
     }
 }

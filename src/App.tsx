@@ -26,6 +26,7 @@ import {
   PanelLeft,
   PanelRight,
   Plus,
+  RotateCcw,
   Save,
   Scan,
   Settings2,
@@ -688,6 +689,77 @@ export default function App() {
     });
   };
 
+  const registerOpenedPathInShelf = (pickedPath: string, nextState: State) => {
+    try {
+      const segments = pickedPath.replace(/\\/g, '/').split('/').filter(Boolean);
+      const rawName = segments[segments.length - 1] || nextState.document?.projectName || 'Untitled Manga';
+      const seriesTitle = rawName.replace(/\.(yui|yuchiclean|mangaclean|cbz|zip|pdf)$/i, '') || rawName;
+      let chapterNumber = 1;
+      const numMatch = seriesTitle.match(/(?:ch(?:apter)?|bab|c|#)\s*[-_.]?\s*(\d+)/i) || seriesTitle.match(/(\d+)/);
+      if (numMatch) {
+        chapterNumber = parseInt(numMatch[1], 10) || 1;
+      }
+      const pages = nextState.chapter?.pages ?? [];
+      const pagesCount = pages.length || (nextState.document ? 1 : 0);
+      const rawThumb = pages[0]?.thumbnail;
+      const coverImage = rawThumb
+        ? (rawThumb.startsWith('data:') ? rawThumb : `data:image/png;base64,${rawThumb}`)
+        : undefined;
+      const completedPages = pages.filter(p => p.cleaned || p.translated).length;
+      const progressPercent = pagesCount > 0 ? Math.round((completedPages / pagesCount) * 100) : 0;
+      const status =
+        pagesCount > 0 && completedPages >= pagesCount
+          ? 'approved'
+          : completedPages > 0
+            ? 'in_progress'
+            : 'detected';
+      const statusLabel =
+        status === 'approved'
+          ? 'Selesai'
+          : status === 'in_progress'
+            ? `Diproses (${completedPages}/${pagesCount} hal)`
+            : `${pagesCount} halaman · Siap dikerjakan`;
+
+      if (bindingProjectIdRef.current) {
+        const boundId = bindingProjectIdRef.current;
+        bindingProjectIdRef.current = null;
+        addOrUpdateRecentProject({
+          id: boundId,
+          seriesTitle,
+          chapterTitle: `Chapter ${chapterNumber}`,
+          chapterNumber,
+          folderPath: pickedPath,
+          coverImage,
+          pagesCount,
+          completedPages,
+          progressPercent,
+          status,
+          statusLabel,
+        });
+        setActiveProjectId(boundId);
+      } else {
+        const list = addOrUpdateRecentProject({
+          seriesTitle,
+          chapterTitle: `Chapter ${chapterNumber}`,
+          chapterNumber,
+          folderPath: pickedPath,
+          coverImage,
+          pagesCount,
+          completedPages,
+          progressPercent,
+          status,
+          statusLabel,
+          sourceLang: 'JA',
+          targetLang: 'ID',
+          preset: 'Seinen High-Detail',
+        });
+        if (list.length > 0) setActiveProjectId(list[0].id);
+      }
+    } catch {
+      // Fallback silently if metadata extraction fails
+    }
+  };
+
   const resetSelection = () => { setActiveLayer(null); setSelected(new Set()); setSelectedTextIds(new Set()); setReorderMode(false); setReorderQueue([]); setActiveTextId(null); setSelectedDialogueId(null); typography.select(null); setPreview(null); setMaskUrl(null); setManualRect(null); setNewDialogue(''); };
   const choose = () => { appendImport.current = false; fileInput.current?.click(); };
   const chooseFolder = () => {
@@ -706,6 +778,8 @@ export default function App() {
           setOperation('Opening folder…');
           setOperationProgress(undefined);
           const next = await client.post<State>('/v1/open-path', { path: picked, discard });
+          frames.clearCache();
+          registerOpenedPathInShelf(picked, next);
           await refresh(client, true, next, () => {
             resetSelection();
             setQueuedPages(new Set());
@@ -767,6 +841,11 @@ export default function App() {
         if (!coverImage && /\.(png|jpe?g|webp)$/i.test(firstFile.name)) {
           coverImage = await createThumbnailDataUrl(firstFile);
         }
+        if (!coverImage && next.chapter?.pages?.[0]?.thumbnail) {
+          const t = next.chapter.pages[0].thumbnail;
+          coverImage = t.startsWith('data:') ? t : `data:image/png;base64,${t}`;
+        }
+        const resolvedPagesCount = next.chapter?.pages?.length || sortedFiles.length;
         if (bindingProjectIdRef.current) {
           const boundId = bindingProjectIdRef.current;
           bindingProjectIdRef.current = null;
@@ -777,7 +856,7 @@ export default function App() {
             chapterNumber,
             folderPath: rawFolderPath,
             coverImage,
-            pagesCount: sortedFiles.length,
+            pagesCount: resolvedPagesCount,
             status: 'detected',
             statusLabel: 'Detected / Ready',
             imagePaths: sortedFiles.map(f => (f as any)?.path || f.name)
@@ -790,7 +869,7 @@ export default function App() {
             chapterNumber,
             folderPath: rawFolderPath,
             coverImage,
-            pagesCount: sortedFiles.length,
+            pagesCount: resolvedPagesCount,
             status: 'detected',
             statusLabel: 'Detected / Pending Review',
             sourceLang: 'JA',
@@ -1122,11 +1201,11 @@ export default function App() {
   };
   const selectBubble = (id: string, multi: boolean) => { if (!multi) setActiveTextId(null); setSelected(previous => { const next = multi ? new Set(previous) : new Set<string>(); if (next.has(id)) next.delete(id); else next.add(id); return next; }); setPreview(null); setMaskUrl(null); };
   const download = (kind: string) => { if (api) void action(async () => { await flushEdits(); const receipt = await api.save(kind); setState(receipt.state); setSaveNotice((kind === 'project' ? 'Saved and verified: ' : 'Exported and verified: ') + receipt.path); }); };
-  const exportChapterFolder = (kind: 'png' | 'jpeg') => {
+  const exportChapterFolder = (kind: 'png' | 'jpeg', range?: string) => {
     if (!api || !document) return;
     void action(async () => {
       await flushEdits();
-      const result = await api.post<{ directory: string; files: unknown[]; errors: Array<{ pageId: string; message: string }>; state: State }>('/v1/pages/export', { kind });
+      const result = await api.post<{ directory: string; files: unknown[]; errors: Array<{ pageId: string; message: string }>; state: State }>('/v1/pages/export', { kind, ...(range ? { range } : {}) });
       setState(result.state);
       if (result.errors?.length) {
         setError(`${result.errors.length} page(s) failed export: ${result.errors[0].message}`);
@@ -1135,45 +1214,45 @@ export default function App() {
       }
     }, 'Exporting chapter folder…');
   };
-  const exportChapterZip = (kind: 'png' | 'jpeg') => {
+  const exportChapterZip = (kind: 'png' | 'jpeg', range?: string) => {
     if (!api || !document) return;
     void action(async () => {
       await flushEdits();
-      await api.exportZip(kind);
-      setSaveNotice(`Exported verified ${kind.toUpperCase()} archive (.zip).`);
+      await api.exportZip(kind, range);
+      setSaveNotice(`Exported verified ${kind.toUpperCase()} archive (.zip)${range ? ` (${range})` : ''}.`);
     }, 'Preparing ZIP archive…');
   };
-  const exportChapterCbz = (kind: 'png' | 'jpeg') => {
+  const exportChapterCbz = (kind: 'png' | 'jpeg', range?: string) => {
     if (!api || !document) return;
     const scope = state.chapter && state.chapter.pages.length > 1 ? 'chapter' : 'page';
     void action(async () => {
       await flushEdits();
-      await api.exportCbz(kind, scope);
-      setSaveNotice('Exported comic book archive (.cbz).');
+      await api.exportCbz(kind, scope, range);
+      setSaveNotice(`Exported comic book archive (.cbz)${range ? ` (${range})` : ''}.`);
     }, 'Preparing .CBZ archive…');
   };
-  const exportChapterPdf = (scope: 'page' | 'chapter') => {
+  const exportChapterPdf = (scope: 'page' | 'chapter', range?: string) => {
     if (!api || !document) return;
     void action(async () => {
       await flushEdits();
-      await api.exportPdf(scope);
-      setSaveNotice('Exported PDF document (.pdf).');
+      await api.exportPdf(scope, range);
+      setSaveNotice(`Exported PDF document (.pdf)${range ? ` (${range})` : ''}.`);
     }, 'Preparing .PDF document…');
   };
-  const exportKritaOra = (scope: 'page' | 'chapter') => {
+  const exportKritaOra = (scope: 'page' | 'chapter', range?: string) => {
     if (!api || !document) return;
     void action(async () => {
       await flushEdits();
-      await api.exportKrita(scope);
-      setSaveNotice(scope === 'chapter' ? 'Exported Krita layered archive (.zip).' : 'Exported Krita layered file (.ora).');
+      await api.exportKrita(scope, range);
+      setSaveNotice(scope === 'chapter' || range ? `Exported Krita layered archive (.zip)${range ? ` (${range})` : ''}.` : 'Exported Krita layered file (.ora).');
     }, 'Building Krita layers (.ora)…');
   };
-  const exportLayeredPsd = (scope: 'page' | 'chapter') => {
+  const exportLayeredPsd = (scope: 'page' | 'chapter', range?: string) => {
     if (!api || !document) return;
     void action(async () => {
       await flushEdits();
-      await api.exportPsd(scope);
-      setSaveNotice(scope === 'chapter' ? 'Exported layered PSD archive (.zip).' : 'Exported layered .PSD file.');
+      await api.exportPsd(scope, range);
+      setSaveNotice(scope === 'chapter' || range ? `Exported layered PSD archive (.zip)${range ? ` (${range})` : ''}.` : 'Exported layered .PSD file.');
     }, 'Building layered .PSD…');
   };
   const changeComposition = (settings: PageComposition) => {
@@ -2122,6 +2201,17 @@ export default function App() {
       >
         <Bandage size={18} strokeWidth={1.5} />
       </button>
+      <button
+        type="button"
+        className={`hf-dock-tool-btn ${tool === 'heal-restore' ? 'is-active' : ''}`}
+        aria-label="Restore Original Brush"
+        aria-pressed={tool === 'heal-restore'}
+        title="Restore Original Brush · Lukis untuk kembalikan gambar asli yang terhapus · Alt+Scroll size"
+        disabled={!api || busy || running || Boolean(composition.artwork_locked)}
+        onClick={() => activateTool(tool === 'heal-restore' ? 'select' : 'heal-restore')}
+      >
+        <RotateCcw size={18} strokeWidth={1.5} />
+      </button>
       {stage === 'clean' && (
         <>
           <button
@@ -2192,7 +2282,7 @@ export default function App() {
   const activeSelectionApproved = Boolean(activeSelectionId && approvedBubbles.has(activeSelectionId));
 
   const onCanvasHudNode =
-    document && (stage === 'typeset' || stage === 'translate') && tool !== 'heal-touchup' && (active || activeText || activeDialogue || manualRect) ? (
+    document && (stage === 'typeset' || stage === 'translate') && tool !== 'heal-touchup' && tool !== 'heal-restore' && (active || activeText || activeDialogue || manualRect) ? (
       <OnCanvasHud
         badgeLabel={activeBadgeLabel}
         sourceText={activeText ? manualDraft : text}
@@ -2412,6 +2502,9 @@ export default function App() {
     if (tool === 'heal-touchup') {
       return `Touch-Up · ${brushRadius} px${protectBubbleBorder ? ' · Border Safe' : ''} · Alt+Scroll size`;
     }
+    if (tool === 'heal-restore') {
+      return `Restore Original · ${brushRadius} px · Lukis untuk kembalikan piksel asli · Alt+Scroll size`;
+    }
     if (stage === 'qa') return 'QA Lightbox';
     if (stage === 'clean') {
       if (tool === 'heal-brush') return `${healBrushMode === 'erase' ? 'Eraser' : 'Brush'} · ${brushRadius} px`;
@@ -2517,6 +2610,14 @@ export default function App() {
                 const next = await client.openPath(project.folderPath!, discard);
                 frames.clearCache();
                 setActiveProjectId(project.id);
+                const firstThumb = next.chapter?.pages?.[0]?.thumbnail;
+                updateProjectInfo(project.id, {
+                  pagesCount: next.chapter?.pages?.length || project.pagesCount,
+                  ...(firstThumb && !project.coverImage
+                    ? { coverImage: firstThumb.startsWith('data:') ? firstThumb : `data:image/png;base64,${firstThumb}` }
+                    : {}),
+                  isMissing: false,
+                });
                 await refresh(client, true, next, () => {
                   resetSelection();
                   setQueuedPages(new Set());
@@ -2740,8 +2841,15 @@ export default function App() {
                       onClearStrokes={() => setHealingStrokes([])}
                       canReCleanRegion={canCleanSelected}
                       onReCleanRegion={clean}
-                      healBrushMode={healBrushMode}
-                      onHealBrushMode={mode => { setHealBrushMode(mode); activateTool('heal-brush'); }}
+                      healBrushMode={tool === 'heal-restore' ? 'restore' : healBrushMode}
+                      onHealBrushMode={mode => {
+                        if (mode === 'restore') {
+                          activateTool('heal-restore');
+                        } else {
+                          setHealBrushMode(mode);
+                          activateTool('heal-brush');
+                        }
+                      }}
                       brushRadius={brushRadius}
                       onBrushRadius={setBrushRadius}
                       brushHardness={brushHardness}
@@ -2997,12 +3105,13 @@ export default function App() {
         height={document.height}
         busy={busy || running}
         chapterCount={state.chapter?.pages.length ?? 1}
-        onExportZip={kind => { setExportOpen(false); exportChapterZip(kind); }}
-        onExportCbz={kind => { setExportOpen(false); exportChapterCbz(kind); }}
-        onExportPdf={scope => { setExportOpen(false); exportChapterPdf(scope); }}
-        onExportKrita={scope => { setExportOpen(false); exportKritaOra(scope); }}
-        onExportPsd={scope => { setExportOpen(false); exportLayeredPsd(scope); }}
-        onExportPages={state.chapter ? kind => { setExportOpen(false); exportChapterFolder(kind); } : undefined}
+        currentPageNumber={pageIndex >= 0 ? pageIndex + 1 : 1}
+        onExportZip={(kind, range) => { setExportOpen(false); exportChapterZip(kind, range); }}
+        onExportCbz={(kind, range) => { setExportOpen(false); exportChapterCbz(kind, range); }}
+        onExportPdf={(scope, range) => { setExportOpen(false); exportChapterPdf(scope, range); }}
+        onExportKrita={(scope, range) => { setExportOpen(false); exportKritaOra(scope, range); }}
+        onExportPsd={(scope, range) => { setExportOpen(false); exportLayeredPsd(scope, range); }}
+        onExportPages={state.chapter ? (kind, range) => { setExportOpen(false); exportChapterFolder(kind, range); } : undefined}
         typographyNotice={<TypographyExportNotice session={typography} count={document.dialogues.filter(d => d.visible).length} />}
       />
     )}

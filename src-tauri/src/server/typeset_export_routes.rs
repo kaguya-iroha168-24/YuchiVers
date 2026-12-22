@@ -1474,6 +1474,8 @@ fn collect_export_bundles(
 pub(crate) struct ExportQuery {
     kind: Option<String>,
     scope: Option<String>,
+    #[serde(default)]
+    range: Option<String>,
 }
 
 fn binary_download(mime: &'static str, filename: &str, bytes: Vec<u8>) -> Response {
@@ -1550,9 +1552,14 @@ pub(crate) async fn export_zip(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let scope = q.scope.as_deref().unwrap_or("chapter");
+    let range_opt = q.range.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let scope = if range_opt.is_some() {
+        "range"
+    } else {
+        q.scope.as_deref().unwrap_or("chapter")
+    };
     let img_fmt = q.kind.as_deref().unwrap_or("png");
-    let (bundles, title) = match collect_export_bundles(&st, scope, None, None) {
+    let (bundles, title) = match collect_export_bundles(&st, scope, range_opt, None) {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -1570,9 +1577,14 @@ pub(crate) async fn export_cbz(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let scope = q.scope.as_deref().unwrap_or("chapter");
+    let range_opt = q.range.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let scope = if range_opt.is_some() {
+        "range"
+    } else {
+        q.scope.as_deref().unwrap_or("chapter")
+    };
     let img_fmt = q.kind.as_deref().unwrap_or("png");
-    let (bundles, title) = match collect_export_bundles(&st, scope, None, None) {
+    let (bundles, title) = match collect_export_bundles(&st, scope, range_opt, None) {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -1590,8 +1602,13 @@ pub(crate) async fn export_pdf(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let scope = q.scope.as_deref().unwrap_or("chapter");
-    let (bundles, _) = match collect_export_bundles(&st, scope, None, None) {
+    let range_opt = q.range.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let scope = if range_opt.is_some() {
+        "range"
+    } else {
+        q.scope.as_deref().unwrap_or("chapter")
+    };
+    let (bundles, _) = match collect_export_bundles(&st, scope, range_opt, None) {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -1615,8 +1632,13 @@ pub(crate) async fn export_krita(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let scope = q.scope.as_deref().unwrap_or("page");
-    let (bundles, _) = match collect_export_bundles(&st, scope, None, None) {
+    let range_opt = q.range.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let scope = if range_opt.is_some() {
+        "range"
+    } else {
+        q.scope.as_deref().unwrap_or("page")
+    };
+    let (bundles, _) = match collect_export_bundles(&st, scope, range_opt, None) {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -1667,8 +1689,13 @@ pub(crate) async fn export_psd(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let scope = q.scope.as_deref().unwrap_or("page");
-    let (bundles, _) = match collect_export_bundles(&st, scope, None, None) {
+    let range_opt = q.range.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let scope = if range_opt.is_some() {
+        "range"
+    } else {
+        q.scope.as_deref().unwrap_or("page")
+    };
+    let (bundles, _) = match collect_export_bundles(&st, scope, range_opt, None) {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -1765,6 +1792,8 @@ pub(crate) struct PagesExportPayload {
     kind: String,
     #[serde(default)]
     ids: Option<Vec<String>>,
+    #[serde(default)]
+    range: Option<String>,
 }
 
 pub(crate) async fn export_pages_folder(
@@ -1790,7 +1819,9 @@ pub(crate) async fn export_pages_folder(
         );
     }
 
-    let (bundles, _) = match collect_export_bundles(&st, "chapter", None, None) {
+    let range_opt = payload.range.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let scope = if range_opt.is_some() { "range" } else { "chapter" };
+    let (bundles, _) = match collect_export_bundles(&st, scope, range_opt, None) {
         Ok(b) => b,
         Err(r) => return r,
     };

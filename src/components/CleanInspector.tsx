@@ -73,8 +73,8 @@ export function CleanInspector({
   onClearStrokes: () => void;
   canReCleanRegion: boolean;
   onReCleanRegion: () => void;
-  healBrushMode: 'add' | 'erase';
-  onHealBrushMode: (mode: 'add' | 'erase') => void;
+  healBrushMode: 'add' | 'erase' | 'restore';
+  onHealBrushMode: (mode: 'add' | 'erase' | 'restore') => void;
   brushRadius: number;
   onBrushRadius: (size: number) => void;
   brushHardness: number;
@@ -203,7 +203,7 @@ export function CleanInspector({
       {/* Spot Brush Section (Fixed position — neutral scrubbers & segmented) */}
       <div className="hf-inspector-section">
         <span className="hf-section-label">Spot brush</span>
-        <HfSegmented<'add' | 'erase'>
+        <HfSegmented<'add' | 'erase' | 'restore'>
           value={healBrushMode}
           ariaLabel="Spot brush mode"
           disabled={disabled}
@@ -212,7 +212,7 @@ export function CleanInspector({
               value: 'add',
               label: (
                 <>
-                  <Paintbrush size={14} strokeWidth={1.5} aria-hidden="true" />
+                  <Paintbrush size={13} strokeWidth={1.5} aria-hidden="true" />
                   <span>Brush</span>
                 </>
               ),
@@ -222,11 +222,21 @@ export function CleanInspector({
               value: 'erase',
               label: (
                 <>
-                  <Eraser size={14} strokeWidth={1.5} aria-hidden="true" />
+                  <Eraser size={13} strokeWidth={1.5} aria-hidden="true" />
                   <span>Eraser</span>
                 </>
               ),
               title: 'Erase healing mask (E)',
+            },
+            {
+              value: 'restore',
+              label: (
+                <>
+                  <RotateCcw size={13} strokeWidth={1.5} aria-hidden="true" />
+                  <span>Restore</span>
+                </>
+              ),
+              title: 'Restore Original · Kembalikan piksel dari gambar asli (Original)',
             },
           ]}
           onChange={onHealBrushMode}

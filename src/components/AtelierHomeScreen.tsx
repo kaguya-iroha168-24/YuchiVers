@@ -435,7 +435,7 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
 
   useEffect(() => {
     setProjects(loadRecentProjects());
-  }, [currentProject?.pageId, activeProjectId]);
+  }, [currentProject?.pageId, state?.chapter?.id, activeProjectId]);
 
   useEffect(() => {
     const saved = loadRecentProjects();
@@ -563,7 +563,9 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
   const activePreviewUrl = useMemo(() => {
     if (activePageThumbnail) return activePageThumbnail;
     const pageThumb = state?.chapter?.pages.find(p => p.id === state.chapter?.activePageId)?.thumbnail;
-    return pageThumb ? `data:image/png;base64,${pageThumb}` : null;
+    return pageThumb
+      ? (pageThumb.startsWith('data:') ? pageThumb : `data:image/png;base64,${pageThumb}`)
+      : null;
   }, [activePageThumbnail, state?.chapter]);
 
   const resumeTitle =
