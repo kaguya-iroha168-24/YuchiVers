@@ -1686,9 +1686,16 @@ pub(crate) async fn save_project_route(
     let sha = format!("{:x}", Sha256::digest(&file_bytes));
     {
         let mut guard = st.store.write().unwrap();
-        if let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) {
-            page.saved_path = Some(saved.to_string_lossy().to_string());
-            page.dirty = false;
+        let saved_str = saved.to_string_lossy().to_string();
+        if let Some(ch) = guard.chapter.as_mut() {
+            let single_page = ch.page_order.len() <= 1;
+            if let Some(page) = ch.active_page_mut() {
+                page.saved_path = Some(saved_str.clone());
+                page.dirty = false;
+            }
+            if single_page || ch.saved_path.is_none() {
+                ch.saved_path = Some(saved_str);
+            }
         }
     }
 

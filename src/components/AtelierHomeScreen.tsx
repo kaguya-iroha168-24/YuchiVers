@@ -16,6 +16,7 @@ import {
 import {
   fetchSystemTelemetry,
   pickExportDirectory,
+  pickOpenFiles,
   type Api,
   type DocumentState,
   type State,
@@ -441,13 +442,13 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
     const saved = loadRecentProjects();
     if (!api || !saved.length) return;
     let cancelled = false;
-    void validateRecentProjects(saved, api).then(validated => {
+    void validateRecentProjects(saved, api, activeProjectId).then(validated => {
       if (!cancelled) setProjects(validated);
     });
     return () => {
       cancelled = true;
     };
-  }, [api]);
+  }, [api, activeProjectId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -517,15 +518,39 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
   };
 
   const handleRelocateProject = async (project: MangaProject) => {
-    const picked = await pickExportDirectory(project.folderPath || undefined);
+    const picked = await pickExportDirectory(project.folderPath || undefined, 'Pilih Folder Manga');
     if (picked) {
-      const updatedList = updateProjectInfo(project.id, { folderPath: picked, isMissing: false });
+      const updatedList = updateProjectInfo(project.id, {
+        folderPath: picked,
+        imagePaths: undefined,
+        isMissing: false,
+      });
       setProjects(updatedList);
       const refreshed = updatedList.find(p => p.id === project.id);
       if (refreshed) onSelectProjectCard(refreshed);
-      return;
     }
-    onOpenFolder();
+  };
+
+  const handleRelocateFile = async (project: MangaProject) => {
+    const picked = await pickOpenFiles({
+      multiple: true,
+      initialDir: project.folderPath || undefined,
+      title: 'Pilih Berkas Manga atau Proyek (.yui)',
+    });
+    if (picked.length > 0) {
+      const primary =
+        picked.length === 1
+          ? picked[0]
+          : (picked[0].replace(/\\/g, '/').split('/').slice(0, -1).join('/') || picked[0]);
+      const updatedList = updateProjectInfo(project.id, {
+        folderPath: primary,
+        imagePaths: picked.length > 1 ? picked : undefined,
+        isMissing: false,
+      });
+      setProjects(updatedList);
+      const refreshed = updatedList.find(p => p.id === project.id);
+      if (refreshed) onSelectProjectCard(refreshed);
+    }
   };
 
   const hasActiveSession = Boolean(currentProject || state?.chapter);
@@ -620,6 +645,7 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
 
             <StudioShelf
               projects={projects}
+              activeProjectId={activeProjectId}
               mode={navSection}
               filter={shelfFilter}
               onFilterChange={setShelfFilter}
@@ -631,6 +657,7 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
               onOpenProject={onSelectProjectCard}
               onRevealInFolder={handleRevealInFolder}
               onRelocateProject={project => void handleRelocateProject(project)}
+              onRelocateFile={project => void handleRelocateFile(project)}
               onRemoveProject={handleRemoveProject}
             />
           </div>

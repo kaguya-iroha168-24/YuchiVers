@@ -353,6 +353,14 @@ export class Api {
     return this.post<State>('/v1/open-path', { path, discard });
   }
 
+  async openPaths(paths: string[], options?: { append?: boolean; discard?: boolean }): Promise<State> {
+    return this.post<State>('/v1/open-path', {
+      paths,
+      append: Boolean(options?.append),
+      discard: Boolean(options?.discard),
+    });
+  }
+
   async saveProjectManifest(folderPath: string, manifest: Record<string, any>): Promise<{ ok: boolean; path?: string }> {
     return this.post<{ ok: boolean; path?: string }>('/v1/chapter/save-manifest', { folderPath, manifest });
   }
@@ -408,6 +416,26 @@ export async function pickExportDirectory(initialDir?: string, title?: string): 
     }
   }
   return null;
+}
+
+export async function pickOpenFiles(options?: {
+  multiple?: boolean;
+  initialDir?: string;
+  title?: string;
+}): Promise<string[]> {
+  if ('__TAURI_INTERNALS__' in window) {
+    try {
+      const picked = await invoke<string[]>('pick_open_files', {
+        allowMultiple: options?.multiple ?? true,
+        initialDir: options?.initialDir || null,
+        title: options?.title || null,
+      });
+      return Array.isArray(picked) ? picked.map(p => p.trim()).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
 }
 
 export async function openExternalUrl(url: string): Promise<boolean> {

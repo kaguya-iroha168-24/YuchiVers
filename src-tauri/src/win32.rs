@@ -204,6 +204,225 @@ pub(crate) fn pick_folder_modern_win32(title: &str, initial_dir: Option<&str>) -
     }
 }
 
+pub(crate) fn pick_open_files_modern_win32(
+    title: &str,
+    allow_multiple: bool,
+    initial_dir: Option<&str>,
+) -> Result<Vec<String>, String> {
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct ComDlgFilterSpec {
+        psz_name: *const u16,
+        psz_spec: *const u16,
+    }
+
+    const CLSID_FILE_OPEN_DIALOG: Guid = Guid {
+        data1: 0xDC1C5A9C,
+        data2: 0xE88A,
+        data3: 0x4DDE,
+        data4: [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7],
+    };
+    const IID_IFILE_OPEN_DIALOG: Guid = Guid {
+        data1: 0xD57C7288,
+        data2: 0xD4AD,
+        data3: 0x4768,
+        data4: [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
+    };
+    const IID_ISHELL_ITEM: Guid = Guid {
+        data1: 0x43826D1E,
+        data2: 0xE718,
+        data3: 0x42EE,
+        data4: [0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE],
+    };
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const CLSCTX_INPROC_SERVER: u32 = 0x1;
+    const FOS_FORCEFILESYSTEM: u32 = 0x0000_0040;
+    const FOS_ALLOWMULTISELECT: u32 = 0x0000_0200;
+    const FOS_FILEMUSTEXIST: u32 = 0x0000_1000;
+    const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+    const HRESULT_CANCELLED: i32 = 0x8007_04C7u32 as i32;
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            outer: *mut c_void,
+            clsctx: u32,
+            riid: *const Guid,
+            out: *mut *mut c_void,
+        ) -> i32;
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHCreateItemFromParsingName(
+            path: *const u16,
+            bind_ctx: *mut c_void,
+            riid: *const Guid,
+            out: *mut *mut c_void,
+        ) -> i32;
+    }
+
+    unsafe {
+        let init_hr = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED);
+        let should_uninit = init_hr >= 0;
+
+        let mut dlg_raw: *mut c_void = null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_FILE_OPEN_DIALOG,
+            null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_IFILE_OPEN_DIALOG,
+            &mut dlg_raw,
+        );
+        if hr < 0 || dlg_raw.is_null() {
+            if should_uninit {
+                CoUninitialize();
+            }
+            return Err(format!("Could not create file dialog (hr=0x{:08X})", hr as u32));
+        }
+
+        let vtbl = *(dlg_raw as *const *const *const c_void);
+        let release_dlg: extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vtbl.add(2));
+        let show_fn: extern "system" fn(*mut c_void, isize) -> i32 = std::mem::transmute(*vtbl.add(3));
+        let set_file_types_fn: extern "system" fn(*mut c_void, u32, *const ComDlgFilterSpec) -> i32 =
+            std::mem::transmute(*vtbl.add(4));
+        let set_file_type_index_fn: extern "system" fn(*mut c_void, u32) -> i32 =
+            std::mem::transmute(*vtbl.add(5));
+        let set_options_fn: extern "system" fn(*mut c_void, u32) -> i32 = std::mem::transmute(*vtbl.add(9));
+        let get_options_fn: extern "system" fn(*mut c_void, *mut u32) -> i32 = std::mem::transmute(*vtbl.add(10));
+        let set_folder_fn: extern "system" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(*vtbl.add(12));
+        let set_title_fn: extern "system" fn(*mut c_void, *const u16) -> i32 = std::mem::transmute(*vtbl.add(17));
+        let get_results_fn: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+            std::mem::transmute(*vtbl.add(27));
+
+        let mut opts: u32 = 0;
+        let _ = get_options_fn(dlg_raw, &mut opts);
+        let mut next_opts = opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST;
+        if allow_multiple {
+            next_opts |= FOS_ALLOWMULTISELECT;
+        }
+        let _ = set_options_fn(dlg_raw, next_opts);
+
+        let f1_name: Vec<u16> = "Manga & Proyek (*.png;*.jpg;*.webp;*.yui;*.cbz;*.zip)\0"
+            .encode_utf16()
+            .collect();
+        let f1_spec: Vec<u16> = "*.png;*.jpg;*.jpeg;*.webp;*.yui;*.yuchiclean;*.mangaclean;*.cbz;*.zip\0"
+            .encode_utf16()
+            .collect();
+        let f2_name: Vec<u16> = "Semua Berkas (*.*)\0".encode_utf16().collect();
+        let f2_spec: Vec<u16> = "*.*\0".encode_utf16().collect();
+        let filters = [
+            ComDlgFilterSpec {
+                psz_name: f1_name.as_ptr(),
+                psz_spec: f1_spec.as_ptr(),
+            },
+            ComDlgFilterSpec {
+                psz_name: f2_name.as_ptr(),
+                psz_spec: f2_spec.as_ptr(),
+            },
+        ];
+        let _ = set_file_types_fn(dlg_raw, filters.len() as u32, filters.as_ptr());
+        let _ = set_file_type_index_fn(dlg_raw, 1);
+
+        let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = set_title_fn(dlg_raw, title_w.as_ptr());
+
+        if let Some(dir) = initial_dir.filter(|d| !d.trim().is_empty()) {
+            let dir_path = Path::new(dir);
+            let folder_target = if dir_path.is_dir() {
+                Some(dir_path)
+            } else {
+                dir_path.parent().filter(|p| p.is_dir())
+            };
+            if let Some(folder) = folder_target {
+                let dir_w: Vec<u16> = folder
+                    .to_string_lossy()
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let mut item_raw: *mut c_void = null_mut();
+                if SHCreateItemFromParsingName(dir_w.as_ptr(), null_mut(), &IID_ISHELL_ITEM, &mut item_raw) >= 0
+                    && !item_raw.is_null()
+                {
+                    let _ = set_folder_fn(dlg_raw, item_raw);
+                    let item_vtbl = *(item_raw as *const *const *const c_void);
+                    let release_item: extern "system" fn(*mut c_void) -> u32 =
+                        std::mem::transmute(*item_vtbl.add(2));
+                    release_item(item_raw);
+                }
+            }
+        }
+
+        let show_hr = show_fn(dlg_raw, 0);
+        let mut chosen: Vec<String> = Vec::new();
+        if show_hr >= 0 {
+            let mut arr_raw: *mut c_void = null_mut();
+            if get_results_fn(dlg_raw, &mut arr_raw) >= 0 && !arr_raw.is_null() {
+                let arr_vtbl = *(arr_raw as *const *const *const c_void);
+                let release_arr: extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*arr_vtbl.add(2));
+                let get_count_fn: extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                    std::mem::transmute(*arr_vtbl.add(7));
+                let get_item_at_fn: extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+                    std::mem::transmute(*arr_vtbl.add(8));
+                let mut count: u32 = 0;
+                if get_count_fn(arr_raw, &mut count) >= 0 {
+                    for idx in 0..count {
+                        let mut item_raw: *mut c_void = null_mut();
+                        if get_item_at_fn(arr_raw, idx, &mut item_raw) >= 0 && !item_raw.is_null() {
+                            let item_vtbl = *(item_raw as *const *const *const c_void);
+                            let release_item: extern "system" fn(*mut c_void) -> u32 =
+                                std::mem::transmute(*item_vtbl.add(2));
+                            let get_name_fn: extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32 =
+                                std::mem::transmute(*item_vtbl.add(5));
+                            let mut name_ptr: *mut u16 = null_mut();
+                            if get_name_fn(item_raw, SIGDN_FILESYSPATH, &mut name_ptr) >= 0 && !name_ptr.is_null() {
+                                let mut len = 0usize;
+                                while *name_ptr.add(len) != 0 {
+                                    len += 1;
+                                }
+                                let slice = std::slice::from_raw_parts(name_ptr, len);
+                                let path_str = String::from_utf16_lossy(slice).trim().to_string();
+                                if !path_str.is_empty() {
+                                    chosen.push(path_str);
+                                }
+                                CoTaskMemFree(name_ptr as *mut c_void);
+                            }
+                            release_item(item_raw);
+                        }
+                    }
+                }
+                release_arr(arr_raw);
+            }
+        } else if show_hr != HRESULT_CANCELLED {
+            release_dlg(dlg_raw);
+            if should_uninit {
+                CoUninitialize();
+            }
+            return Err(format!("File dialog error (hr=0x{:08X})", show_hr as u32));
+        }
+
+        release_dlg(dlg_raw);
+        if should_uninit {
+            CoUninitialize();
+        }
+        Ok(chosen)
+    }
+}
+
 fn process_image_path(pid: u32) -> Option<PathBuf> {
     #[link(name = "kernel32")]
     extern "system" {

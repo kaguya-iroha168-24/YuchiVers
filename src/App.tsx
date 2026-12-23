@@ -3,6 +3,7 @@ import { PageFrames, type PageFrame } from './ui/pageFrames';
 import { PageNavigation } from './ui/pageNavigation';
 import { processingPageIds, processingMessage, refreshJobImages, textCleanHint } from './ui/processing';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@radix-ui/react-tooltip';
 import { Toaster } from 'sonner';
 import {
@@ -39,10 +40,10 @@ import {
   X,
 } from 'lucide-react';
 import { MangaCleanLogo } from './components/YuchiCleanIcons';
-import { Api, ApiError, type ChapterQaReport, type ChapterState, type DetectionMode, type Dialogue, type ExportPreflight, type Job, type PageComposition, type Preview, type QaOverflowIssue, type State, type TextRegion, type TypographyDebugOverlay, connect, pickExportDirectory } from './api';
+import { Api, ApiError, type ChapterQaReport, type ChapterState, type DetectionMode, type Dialogue, type ExportPreflight, type Job, type PageComposition, type Preview, type QaOverflowIssue, type State, type TextRegion, type TypographyDebugOverlay, connect, pickExportDirectory, pickOpenFiles } from './api';
 import { ChapterNavigator, type PageRailStat } from './components/ChapterNavigator';
 import { AtelierHomeScreen } from './components/AtelierHomeScreen';
-import { addOrUpdateRecentProject, updateProjectInfo, createThumbnailDataUrl } from './utils/recentProjectsStorage';
+import { addOrUpdateRecentProject, createThumbnailDataUrl, getProjectOpenTargets, loadRecentProjects, normalizePath, updateProjectInfo } from './utils/recentProjectsStorage';
 import { extractDroppedFiles, isExternalFileDrag, naturalSortFiles } from './utils/fileDrop';
 import { loadAtelierSettings } from './utils/settingsStorage';
 import { ContextToolbar, DockResizeHandle, EngineStatusBar, FeatureBadge, InspectorDock, PageNavigator, StudioHeader, ToolRail, type WorkspaceStage } from './components/StudioShell';
@@ -693,11 +694,11 @@ export default function App() {
     });
   };
 
-  const registerOpenedPathInShelf = (pickedPath: string, nextState: State) => {
+  const registerOpenedPathInShelf = (pickedPath: string, nextState: State, imagePaths?: string[]) => {
     try {
       const segments = pickedPath.replace(/\\/g, '/').split('/').filter(Boolean);
       const rawName = segments[segments.length - 1] || nextState.document?.projectName || 'Untitled Manga';
-      const seriesTitle = rawName.replace(/\.(yui|yuchiclean|mangaclean|cbz|zip|pdf)$/i, '') || rawName;
+      const seriesTitle = rawName.replace(/\.(png|jpe?g|webp|bmp|yui|yuchiclean|mangaclean|cbz|zip|pdf)$/i, '') || rawName;
       let chapterNumber = 1;
       const numMatch = seriesTitle.match(/(?:ch(?:apter)?|bab|c|#)\s*[-_.]?\s*(\d+)/i) || seriesTitle.match(/(\d+)/);
       if (numMatch) {
@@ -733,6 +734,7 @@ export default function App() {
           chapterTitle: `Chapter ${chapterNumber}`,
           chapterNumber,
           folderPath: pickedPath,
+          imagePaths: imagePaths && imagePaths.length > 1 ? imagePaths : undefined,
           coverImage,
           pagesCount,
           completedPages,
@@ -747,6 +749,7 @@ export default function App() {
           chapterTitle: `Chapter ${chapterNumber}`,
           chapterNumber,
           folderPath: pickedPath,
+          imagePaths: imagePaths && imagePaths.length > 1 ? imagePaths : undefined,
           coverImage,
           pagesCount,
           completedPages,
@@ -765,46 +768,133 @@ export default function App() {
   };
 
   const resetSelection = () => { setActiveLayer(null); setSelected(new Set()); setSelectedTextIds(new Set()); setReorderMode(false); setReorderQueue([]); setActiveTextId(null); setSelectedDialogueId(null); typography.select(null); setPreview(null); setMaskUrl(null); setManualRect(null); setNewDialogue(''); };
-  const choose = () => { appendImport.current = false; fileInput.current?.click(); };
+
+  const openDiskPaths = (paths: string[], options?: { append?: boolean; label?: string }) => {
+    const cleanPaths = paths.map(p => p.trim()).filter(Boolean);
+    if (!cleanPaths.length || jobActive) return;
+    const append = Boolean(options?.append);
+    const discard = !append && Boolean(displayDocument?.dirty);
+    if (!append && discard && !window.confirm('Open another project and discard unsaved changes?')) return;
+    const primaryPath =
+      cleanPaths.length === 1
+        ? cleanPaths[0]
+        : (cleanPaths[0].replace(/\\/g, '/').split('/').slice(0, -1).join('/') || cleanPaths[0]);
+    const opLabel =
+      options?.label ||
+      (append
+        ? `Adding ${cleanPaths.length} file${cleanPaths.length === 1 ? '' : 's'}…`
+        : cleanPaths.length === 1
+          ? 'Opening manga…'
+          : `Opening ${cleanPaths.length} files…`);
+    void action(async () => {
+      await flushEdits();
+      await typography.abandon();
+      const client = api ?? await connect();
+      setApi(client);
+      setOperation(opLabel);
+      setOperationProgress(undefined);
+      const next =
+        cleanPaths.length === 1 && !append
+          ? await client.openPath(cleanPaths[0], discard)
+          : await client.openPaths(cleanPaths, { append, discard });
+      frames.clearCache();
+      if (!append) {
+        registerOpenedPathInShelf(primaryPath, next, cleanPaths.length > 1 ? cleanPaths : undefined);
+      }
+      await refresh(client, true, next, () => {
+        resetSelection();
+        setQueuedPages(new Set());
+        if (!append) setDetectAll(false);
+        setTool('select');
+        viewport.reset();
+        setStage('clean');
+        setPcdStage('cleaned');
+        viewport.update({ mode: 'onion', peek: false });
+        setActiveView('workspace');
+      });
+    }, opLabel);
+  };
+
+  const openDiskPathsRef = useRef(openDiskPaths);
+  openDiskPathsRef.current = openDiskPaths;
+  const lastNativeDropAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void (async () => {
+      try {
+        const stop = await getCurrentWebview().onDragDropEvent(event => {
+          if (disposed || event.payload.type !== 'drop') return;
+          const droppedPaths = (event.payload.paths ?? []).map(p => p.trim()).filter(Boolean);
+          if (!droppedPaths.length) return;
+          lastNativeDropAtRef.current = Date.now();
+          openDiskPathsRef.current(droppedPaths, { append: false });
+        });
+        if (disposed) stop();
+        else unlisten = stop;
+      } catch {
+        // Fallback silently to HTML5 drop + backend recent_imports cache
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const choose = () => {
+    appendImport.current = false;
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void (async () => {
+        const picked = await pickOpenFiles({ multiple: true, title: 'Buka Manga atau Proyek' });
+        if (!picked.length) return;
+        openDiskPaths(picked, { append: false });
+      })();
+      return;
+    }
+    fileInput.current?.click();
+  };
   const chooseFolder = () => {
     appendImport.current = false;
     if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
       void (async () => {
         const picked = await pickExportDirectory(undefined, 'Pilih Folder Manga');
         if (!picked) return;
-        const discard = Boolean(displayDocument?.dirty);
-        if (discard && !window.confirm('Open another project and discard unsaved changes?')) return;
-        void action(async () => {
-          await flushEdits();
-          await typography.abandon();
-          const client = api ?? await connect();
-          setApi(client);
-          setOperation('Opening folder…');
-          setOperationProgress(undefined);
-          const next = await client.post<State>('/v1/open-path', { path: picked, discard });
-          frames.clearCache();
-          registerOpenedPathInShelf(picked, next);
-          await refresh(client, true, next, () => {
-            resetSelection();
-            setQueuedPages(new Set());
-            setDetectAll(false);
-            setTool('select');
-            viewport.reset();
-            setStage('clean');
-            setPcdStage('cleaned');
-            viewport.update({ mode: 'onion', peek: false });
-            setActiveView('workspace');
-          });
-        }, 'Opening folder…');
+        openDiskPaths([picked], { append: false, label: 'Opening folder…' });
       })();
       return;
     }
     folderInput.current?.click();
   };
-  const addPages = () => { appendImport.current = true; fileInput.current?.click(); };
-  const addFolder = () => { appendImport.current = true; folderInput.current?.click(); };
+  const addPages = () => {
+    appendImport.current = true;
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void (async () => {
+        const picked = await pickOpenFiles({ multiple: true, title: 'Tambah Halaman Manga' });
+        if (!picked.length) return;
+        openDiskPaths(picked, { append: true });
+      })();
+      return;
+    }
+    fileInput.current?.click();
+  };
+  const addFolder = () => {
+    appendImport.current = true;
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void (async () => {
+        const picked = await pickExportDirectory(undefined, 'Tambah Folder Manga');
+        if (!picked) return;
+        openDiskPaths([picked], { append: true, label: 'Adding folder…' });
+      })();
+      return;
+    }
+    folderInput.current?.click();
+  };
   const onFiles = (files: File[], options?: { append?: boolean }) => {
     if (!files.length || jobActive) return;
+    if (Date.now() - lastNativeDropAtRef.current < 800) return;
     const append = options?.append ?? appendImport.current;
     const isContainerName = (name: string) => /\.(yui|yuchiclean|mangaclean|cbz|zip|pdf)$/i.test(name);
     const openingProject = !append && files.length === 1 && /\.(yui|yuchiclean|mangaclean)$/i.test(files[0].name);
@@ -840,7 +930,13 @@ export default function App() {
         if (numMatch) {
           chapterNumber = parseInt(numMatch[1], 10) || 1;
         }
-        const rawFolderPath = (firstFile as any)?.path ? ((firstFile as any).path.replace(/\\/g, '/').split('/').slice(0, -1).join('/') || (firstFile as any).path) : '';
+        const rawFolderPath =
+          ((firstFile as any)?.path
+            ? ((firstFile as any).path.replace(/\\/g, '/').split('/').slice(0, -1).join('/') || (firstFile as any).path)
+            : '') ||
+          next.chapter?.savedPath ||
+          next.document?.savedPath ||
+          '';
         let coverImage: string | undefined = (firstFile as any)?.path;
         if (!coverImage && /\.(png|jpe?g|webp)$/i.test(firstFile.name)) {
           coverImage = await createThumbnailDataUrl(firstFile);
@@ -1204,7 +1300,26 @@ export default function App() {
     }
   };
   const selectBubble = (id: string, multi: boolean) => { if (!multi) setActiveTextId(null); setSelected(previous => { const next = multi ? new Set(previous) : new Set<string>(); if (next.has(id)) next.delete(id); else next.add(id); return next; }); setPreview(null); setMaskUrl(null); };
-  const download = (kind: string) => { if (api) void action(async () => { await flushEdits(); const receipt = await api.save(kind); setState(receipt.state); setSaveNotice((kind === 'project' ? 'Saved and verified: ' : 'Exported and verified: ') + receipt.path); }); };
+  const download = (kind: string) => {
+    if (!api) return;
+    void action(async () => {
+      await flushEdits();
+      const receipt = await api.save(kind);
+      setState(receipt.state);
+      if ((kind === 'project' || kind === 'yui') && receipt.path && activeProjectId) {
+        const existing = loadRecentProjects().find(p => p.id === activeProjectId);
+        const pageCountNow = receipt.state.chapter?.pages?.length ?? existing?.pagesCount ?? 1;
+        if (!existing?.folderPath || pageCountNow <= 1) {
+          updateProjectInfo(activeProjectId, {
+            folderPath: receipt.path,
+            imagePaths: undefined,
+            isMissing: false,
+          });
+        }
+      }
+      setSaveNotice((kind === 'project' ? 'Saved and verified: ' : 'Exported and verified: ') + receipt.path);
+    });
+  };
   const exportChapterFolder = (kind: 'png' | 'jpeg', range?: string) => {
     if (!api || !document) return;
     void action(async () => {
@@ -2690,11 +2805,19 @@ export default function App() {
           onResumeSession={() => setActiveView('workspace')}
           onReconnect={reconnect}
           onSelectProjectCard={async (project) => {
-            if (activeProjectId === project.id && displayDocument) {
+            const activeSaved = state.chapter?.savedPath || displayDocument?.savedPath || '';
+            const matchesActive =
+              Boolean(displayDocument) &&
+              (activeProjectId === project.id ||
+                (Boolean(project.folderPath) &&
+                  Boolean(activeSaved) &&
+                  normalizePath(project.folderPath) === normalizePath(activeSaved)));
+            if (matchesActive) {
               setActiveView('workspace');
               return;
             }
-            if (project.folderPath) {
+            const target = getProjectOpenTargets(project);
+            if (target.mode !== 'none') {
               const discard = Boolean(displayDocument?.dirty);
               if (discard && !window.confirm('Open another project and discard unsaved changes?')) return;
               void action(async () => {
@@ -2703,30 +2826,40 @@ export default function App() {
                 const client = api ?? await connect();
                 setApi(client);
                 setOperation(`Opening ${project.seriesTitle}…`);
-                const next = await client.openPath(project.folderPath!, discard);
-                frames.clearCache();
-                setActiveProjectId(project.id);
-                const firstThumb = next.chapter?.pages?.[0]?.thumbnail;
-                updateProjectInfo(project.id, {
-                  pagesCount: next.chapter?.pages?.length || project.pagesCount,
-                  ...(firstThumb && !project.coverImage
-                    ? { coverImage: firstThumb.startsWith('data:') ? firstThumb : `data:image/png;base64,${firstThumb}` }
-                    : {}),
-                  isMissing: false,
-                });
-                await refresh(client, true, next, () => {
-                  resetSelection();
-                  setQueuedPages(new Set());
-                  setTool('select');
-                  viewport.reset();
-                  setActiveView('workspace');
-                });
+                try {
+                  const next =
+                    target.mode === 'paths'
+                      ? await client.openPaths(target.paths, { discard })
+                      : await client.openPath(target.path, discard);
+                  frames.clearCache();
+                  setActiveProjectId(project.id);
+                  const firstThumb = next.chapter?.pages?.[0]?.thumbnail;
+                  updateProjectInfo(project.id, {
+                    pagesCount: next.chapter?.pages?.length || project.pagesCount,
+                    ...(firstThumb && !project.coverImage
+                      ? { coverImage: firstThumb.startsWith('data:') ? firstThumb : `data:image/png;base64,${firstThumb}` }
+                      : {}),
+                    isMissing: false,
+                  });
+                  await refresh(client, true, next, () => {
+                    resetSelection();
+                    setQueuedPages(new Set());
+                    setTool('select');
+                    viewport.reset();
+                    setActiveView('workspace');
+                  });
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  if (/tidak ditemukan|not found|no such file/i.test(msg)) {
+                    updateProjectInfo(project.id, { isMissing: true });
+                  }
+                  throw err;
+                }
               }, `Opening ${project.seriesTitle}…`);
               return;
             }
-            bindingProjectIdRef.current = project.id;
-            setSaveNotice(`Link raw manga folder to "${project.seriesTitle} - Ch. ${project.chapterNumber}".`);
-            chooseFolder();
+            updateProjectInfo(project.id, { isMissing: true });
+            setError(`Lokasi berkas "${project.seriesTitle}" belum tersimpan di riwayat lama. Klik kartunya lalu pilih "Pilih Berkas" atau "Pilih Folder" untuk menautkan ulang.`);
           }}
           activeSettingsSidebar={settings?.fromSidebar ?? null}
           onOpenSettings={(section, fromSidebar) => setSettings({ section, fromSidebar })}

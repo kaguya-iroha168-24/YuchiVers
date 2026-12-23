@@ -71,6 +71,36 @@ pub(crate) async fn pick_export_directory(
 }
 
 #[tauri::command]
+pub(crate) async fn pick_open_files(
+    allow_multiple: Option<bool>,
+    initial_dir: Option<String>,
+    title: Option<String>,
+) -> Result<Vec<String>, String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let dialog_title = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("Buka Manga atau Proyek");
+            win32::pick_open_files_modern_win32(
+                dialog_title,
+                allow_multiple.unwrap_or(true),
+                initial_dir.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| format!("File picker failed: {e}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (allow_multiple, initial_dir, title);
+        Ok(Vec::new())
+    }
+}
+
+#[tauri::command]
 pub(crate) async fn open_exported_file(path: String, prefer_krita: bool) -> Result<bool, String> {
     #[cfg(windows)]
     {

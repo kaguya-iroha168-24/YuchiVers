@@ -1302,4 +1302,99 @@ mod tests {
             "48px EH?! inside 220px round bubble must NOT falsely overflow against tight 90x44 text box"
         );
     }
+
+    #[tokio::test]
+    async fn recent_open_path_multi_file_upload_persist_and_save_yui_reopen() {
+        let token = "recent_open_token".to_string();
+        let st = state::ServerState::new(token.clone());
+        let app = build_router(st);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // Create two temporary PNG images on disk
+        let tmp_dir = std::env::temp_dir().join(format!("yuchi_recent_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let img1_path = tmp_dir.join("page_01.png");
+        let img2_path = tmp_dir.join("page_02.png");
+        let img = image::RgbImage::from_pixel(120, 160, image::Rgb([240, 240, 240]));
+        img.save(&img1_path).unwrap();
+        img.save(&img2_path).unwrap();
+
+        // 1. Open single file via /v1/open-path -> chapter.savedPath MUST equal that exact disk file
+        let s1: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": img1_path.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            s1["chapter"]["savedPath"].as_str(),
+            Some(img1_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(s1["chapter"]["pages"].as_array().map(|a| a.len()), Some(1));
+
+        // 2. Open multiple files via /v1/open-path { paths: [...] } -> loads both pages in natural order
+        let s2: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "paths": [img2_path.to_string_lossy(), img1_path.to_string_lossy()],
+                "discard": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let pages2 = s2["chapter"]["pages"].as_array().unwrap();
+        assert_eq!(pages2.len(), 2);
+        assert_eq!(pages2[0]["name"].as_str(), Some("page_01.png"));
+        assert_eq!(pages2[1]["name"].as_str(), Some("page_02.png"));
+
+        // 3. Save single page as .yui -> chapter.savedPath updates to the .yui file and reopens cleanly
+        let _ = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": img1_path.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap();
+        let save_res: Value = client
+            .post(format!("{base}/v1/save/project"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let yui_path = save_res["path"].as_str().expect("save must return .yui path");
+        assert!(yui_path.ends_with(".yui"));
+        assert_eq!(save_res["state"]["chapter"]["savedPath"].as_str(), Some(yui_path));
+
+        let reopened: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": yui_path, "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reopened["chapter"]["pages"].as_array().map(|a| a.len()), Some(1));
+        assert_eq!(reopened["chapter"]["savedPath"].as_str(), Some(yui_path));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

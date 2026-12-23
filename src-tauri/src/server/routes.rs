@@ -524,9 +524,70 @@ fn load_pages_from_disk_path(path: &Path) -> Result<(Vec<PageRecord>, Option<Str
     Ok((vec![page], project_name))
 }
 
+fn sanitize_upload_filename(raw: &str, fallback: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(fallback);
+    let cleaned: String = base
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn persist_uploaded_batch(files: &[(String, Vec<u8>)]) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let batch_id = uuid::Uuid::new_v4().simple().to_string();
+    let batch_dir = crate::backend::writable_data_dir()
+        .join("recent_imports")
+        .join(&batch_id[..12]);
+    std::fs::create_dir_all(&batch_dir)
+        .map_err(|e| format!("Gagal membuat folder cache impor: {e}"))?;
+    let mut written = Vec::with_capacity(files.len());
+    for (idx, (raw_name, bytes)) in files.iter().enumerate() {
+        let mut safe_name = sanitize_upload_filename(raw_name, &format!("page_{:03}.png", idx + 1));
+        let mut target = batch_dir.join(&safe_name);
+        if target.exists() {
+            let stem = Path::new(&safe_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("page");
+            let ext = Path::new(&safe_name)
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("png");
+            safe_name = format!("{stem}_{}.{ext}", idx + 1);
+            target = batch_dir.join(&safe_name);
+        }
+        std::fs::write(&target, bytes)
+            .map_err(|e| format!("Gagal menyimpan berkas impor '{safe_name}': {e}"))?;
+        written.push(target);
+    }
+    let session_path = if written.len() == 1 {
+        written[0].clone()
+    } else {
+        batch_dir
+    };
+    Ok((session_path, written))
+}
+
 #[derive(Deserialize)]
 pub(crate) struct OpenPathPayload {
+    #[serde(default)]
     path: String,
+    #[serde(default)]
+    paths: Vec<String>,
+    #[serde(default)]
+    append: bool,
     #[serde(default)]
     discard: bool,
 }
@@ -539,7 +600,7 @@ pub(crate) async fn open_path(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    {
+    if !payload.append {
         let guard = st.store.read().unwrap();
         if !payload.discard && guard.chapter.as_ref().map(|c| c.any_dirty()).unwrap_or(false) {
             return api_error(
@@ -548,24 +609,91 @@ pub(crate) async fn open_path(
             );
         }
     }
-    let target = PathBuf::from(payload.path.trim());
-    let loaded = tokio::task::spawn_blocking(move || load_pages_from_disk_path(&target)).await;
+    let mut targets: Vec<PathBuf> = payload
+        .paths
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    if targets.is_empty() && !payload.path.trim().is_empty() {
+        targets.push(PathBuf::from(payload.path.trim()));
+    }
+    if targets.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "Path berkas atau folder kosong.");
+    }
+
+    let targets_for_worker = targets.clone();
+    let loaded = tokio::task::spawn_blocking(move || -> Result<(Vec<PageRecord>, Option<String>), String> {
+        if targets_for_worker.len() == 1 {
+            return load_pages_from_disk_path(&targets_for_worker[0]);
+        }
+        let mut sorted = targets_for_worker;
+        sorted.sort_by(|a, b| {
+            let an = a.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let bn = b.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            natural_key(an).cmp(&natural_key(bn))
+        });
+        let mut all_pages = Vec::new();
+        let mut first_project_name: Option<String> = None;
+        for t in &sorted {
+            let (mut sub_pages, proj_name) = load_pages_from_disk_path(t)?;
+            if first_project_name.is_none() {
+                first_project_name = proj_name;
+            }
+            all_pages.append(&mut sub_pages);
+            if all_pages.len() >= MAX_ARCHIVE_PAGES {
+                all_pages.truncate(MAX_ARCHIVE_PAGES);
+                break;
+            }
+        }
+        let parent_name = sorted
+            .first()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(String::from);
+        Ok((all_pages, parent_name.or(first_project_name)))
+    })
+    .await;
+
     let (pages, project_name) = match loaded {
         Ok(Ok(res)) => res,
         Ok(Err(msg)) => return api_error(StatusCode::BAD_REQUEST, msg),
         Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Open worker failed: {e}")),
     };
-    let session = ChapterSession::from_pages(pages, project_name, None);
+
+    let primary_saved_path = if targets.len() == 1 {
+        Some(targets[0].to_string_lossy().to_string())
+    } else {
+        targets
+            .first()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_string_lossy().to_string())
+    };
+
     {
         let mut guard = st.store.write().unwrap();
-        guard.chapter = session;
         guard.preview = None;
-        let open_path = Path::new(payload.path.trim());
-        guard.last_open_dir = if open_path.is_dir() {
-            Some(open_path.to_path_buf())
+        if payload.append {
+            if let Some(ref mut ch) = guard.chapter {
+                for p in pages {
+                    ch.page_order.push(p.id.clone());
+                    ch.pages.insert(p.id.clone(), p);
+                }
+            } else {
+                guard.chapter = ChapterSession::from_pages(pages, project_name, primary_saved_path);
+            }
         } else {
-            open_path.parent().map(Path::to_path_buf)
-        };
+            guard.chapter = ChapterSession::from_pages(pages, project_name, primary_saved_path);
+        }
+        if let Some(first) = targets.first() {
+            guard.last_open_dir = if first.is_dir() {
+                Some(first.clone())
+            } else {
+                first.parent().map(Path::to_path_buf)
+            };
+        }
     }
     Json(st.public_state(false, true, true)).into_response()
 }
@@ -607,39 +735,31 @@ pub(crate) async fn open_upload(
         return api_error(StatusCode::BAD_REQUEST, "Tidak ada berkas yang diunggah.");
     };
 
-    let decoded = tokio::task::spawn_blocking(move || -> Result<(Vec<PageRecord>, Option<String>), String> {
+    let decoded = tokio::task::spawn_blocking(move || -> Result<(Vec<PageRecord>, Option<String>, Option<String>), String> {
         let ext = Path::new(&filename)
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if ext == "cbz" || ext == "zip" || ext == "yui" || ext == "yuchiclean" || ext == "mangaclean" {
-            let tmp = std::env::temp_dir().join(format!("yuchi_up_{}.{ext}", uuid::Uuid::new_v4()));
-            std::fs::write(&tmp, &bytes).map_err(|e| format!("Gagal menulis temp arsip: {e}"))?;
-            let res = load_pages_from_disk_path(&tmp).map(|(pages, _)| {
-                let proj = Path::new(&filename).file_stem().and_then(|s| s.to_str()).map(String::from);
-                (pages, proj)
-            });
-            let _ = std::fs::remove_file(&tmp);
-            return res;
-        }
         if ext == "pdf" {
             return Err("Impor PDF langsung belum tersedia di mode offline Rust; ekstrak halaman ke PNG/JPG/CBZ terlebih dahulu.".into());
         }
-        let img = image::load_from_memory(&bytes)
-            .map_err(|e| format!("Gagal decode gambar '{filename}': {e}"))?
-            .to_rgb8();
-        let proj = Path::new(&filename).file_stem().and_then(|s| s.to_str()).map(String::from);
-        Ok((vec![PageRecord::from_rgb(filename, img)], proj))
+        let (persisted_path, _) = persist_uploaded_batch(&[(filename.clone(), bytes)])?;
+        let (pages, _) = load_pages_from_disk_path(&persisted_path)?;
+        let proj = Path::new(&filename)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(String::from);
+        Ok((pages, proj, Some(persisted_path.to_string_lossy().to_string())))
     })
     .await;
 
-    let (pages, project_name) = match decoded {
+    let (pages, project_name, persisted_path) = match decoded {
         Ok(Ok(res)) => res,
         Ok(Err(msg)) => return api_error(StatusCode::BAD_REQUEST, msg),
         Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Upload worker failed: {e}")),
     };
-    let session = ChapterSession::from_pages(pages, project_name, None);
+    let session = ChapterSession::from_pages(pages, project_name, persisted_path);
     {
         let mut guard = st.store.write().unwrap();
         guard.chapter = session;
@@ -686,8 +806,29 @@ pub(crate) async fn import_pages(
         return api_error(StatusCode::BAD_REQUEST, "Tidak ada halaman yang diunggah.");
     }
     raw_files.sort_by(|a, b| natural_key(&a.0).cmp(&natural_key(&b.0)));
+    let should_persist = !q.append;
 
-    let decoded = tokio::task::spawn_blocking(move || -> Result<Vec<PageRecord>, String> {
+    let decoded = tokio::task::spawn_blocking(move || -> Result<(Vec<PageRecord>, Option<String>), String> {
+        if should_persist {
+            for (name, _) in &raw_files {
+                let ext = Path::new(name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if ext == "pdf" {
+                    return Err("Impor PDF langsung belum tersedia di mode offline Rust; ekstrak halaman ke PNG/JPG/CBZ terlebih dahulu.".into());
+                }
+            }
+            let (session_path, written_paths) = persist_uploaded_batch(&raw_files)?;
+            let mut pages = Vec::with_capacity(written_paths.len());
+            for wp in &written_paths {
+                let (mut sub_pages, _) = load_pages_from_disk_path(wp)?;
+                pages.append(&mut sub_pages);
+            }
+            return Ok((pages, Some(session_path.to_string_lossy().to_string())));
+        }
+
         let mut pages = Vec::with_capacity(raw_files.len());
         for (name, bytes) in raw_files {
             let ext = Path::new(&name)
@@ -712,11 +853,11 @@ pub(crate) async fn import_pages(
                 .to_rgb8();
             pages.push(PageRecord::from_rgb(name, img));
         }
-        Ok(pages)
+        Ok((pages, None))
     })
     .await;
 
-    let pages = match decoded {
+    let (pages, persisted_path) = match decoded {
         Ok(Ok(p)) => p,
         Ok(Err(msg)) => return api_error(StatusCode::BAD_REQUEST, msg),
         Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Import worker failed: {e}")),
@@ -732,10 +873,10 @@ pub(crate) async fn import_pages(
                     ch.pages.insert(p.id.clone(), p);
                 }
             } else {
-                guard.chapter = ChapterSession::from_pages(pages, None, None);
+                guard.chapter = ChapterSession::from_pages(pages, None, persisted_path);
             }
         } else {
-            guard.chapter = ChapterSession::from_pages(pages, None, None);
+            guard.chapter = ChapterSession::from_pages(pages, None, persisted_path);
         }
     }
     Json(st.public_state(false, true, true)).into_response()

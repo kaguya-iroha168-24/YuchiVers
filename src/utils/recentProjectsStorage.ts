@@ -32,6 +32,32 @@ export function normalizePath(path?: string): string {
   return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
+export function isAbsoluteDiskPath(path?: string): boolean {
+  if (!path) return false;
+  const trimmed = path.trim();
+  if (!trimmed) return false;
+  return /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\\\');
+}
+
+export function getProjectOpenTargets(project: MangaProject): {
+  mode: 'paths' | 'path' | 'none';
+  paths: string[];
+  path: string;
+} {
+  const absImages = (project.imagePaths ?? []).map(p => p.trim()).filter(isAbsoluteDiskPath);
+  if (absImages.length >= 2) {
+    return { mode: 'paths', paths: absImages, path: project.folderPath?.trim() || absImages[0] };
+  }
+  const folder = project.folderPath?.trim() || '';
+  if (isAbsoluteDiskPath(folder)) {
+    return { mode: 'path', paths: [], path: folder };
+  }
+  if (absImages.length === 1) {
+    return { mode: 'path', paths: [], path: absImages[0] };
+  }
+  return { mode: 'none', paths: [], path: '' };
+}
+
 export function deduplicateProjects(list: MangaProject[]): MangaProject[] {
   const seenPaths = new Set<string>();
   const seenSeries = new Set<string>();
@@ -272,19 +298,41 @@ export function restoreRecentProject(project: MangaProject): MangaProject[] {
 
 export async function validateRecentProjects(
   projects: MangaProject[],
-  api: Api | null
+  api: Api | null,
+  activeProjectId?: string | null
 ): Promise<MangaProject[]> {
   if (!projects.length || !api) return projects;
   try {
-    const pathsToCheck = projects.map(p => p.folderPath).filter(Boolean);
-    if (!pathsToCheck.length) return projects;
-    const validationMap = await api.validatePaths(pathsToCheck);
-    
+    const pathsSet = new Set<string>();
+    for (const p of projects) {
+      const target = getProjectOpenTargets(p);
+      if (target.mode === 'paths') {
+        target.paths.forEach(item => pathsSet.add(item));
+      } else if (target.mode === 'path') {
+        pathsSet.add(target.path);
+      }
+    }
+    const pathsToCheck = Array.from(pathsSet);
+    const validationMap = pathsToCheck.length ? await api.validatePaths(pathsToCheck) : {};
+
     let hasChanges = false;
     const validated = projects.map(p => {
-      if (!p.folderPath) return p;
-      const exists = validationMap[p.folderPath];
-      const isMissing = exists === false;
+      if (activeProjectId && p.id === activeProjectId) {
+        if (p.isMissing) {
+          hasChanges = true;
+          return { ...p, isMissing: false };
+        }
+        return p;
+      }
+      const target = getProjectOpenTargets(p);
+      let isMissing = false;
+      if (target.mode === 'none') {
+        isMissing = true;
+      } else if (target.mode === 'paths') {
+        isMissing = !target.paths.some(item => validationMap[item] !== false);
+      } else {
+        isMissing = validationMap[target.path] === false;
+      }
       if (p.isMissing !== isMissing) {
         hasChanges = true;
         return { ...p, isMissing };

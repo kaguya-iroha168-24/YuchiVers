@@ -5,6 +5,7 @@ import {
   BookOpen,
   Check,
   ExternalLink,
+  FileImage,
   FolderOpen,
   LayoutGrid,
   List,
@@ -13,7 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { resolveCoverUrl, type MangaProject } from '../../utils/recentProjectsStorage';
+import { getProjectOpenTargets, resolveCoverUrl, type MangaProject } from '../../utils/recentProjectsStorage';
 import { HfButton, HfSegmented } from '../ui/HyperFlowControls';
 
 export type ShelfFilter = 'all' | 'progress' | 'done';
@@ -21,6 +22,7 @@ export type ShelfViewMode = 'grid' | 'list';
 
 export interface StudioShelfProps {
   projects: MangaProject[];
+  activeProjectId?: string | null;
   mode: 'home' | 'chapters';
   filter: ShelfFilter;
   onFilterChange: (next: ShelfFilter) => void;
@@ -32,6 +34,7 @@ export interface StudioShelfProps {
   onOpenProject: (project: MangaProject) => void;
   onRevealInFolder: (project: MangaProject) => void;
   onRelocateProject: (project: MangaProject) => void;
+  onRelocateFile?: (project: MangaProject) => void;
   onRemoveProject: (project: MangaProject) => void;
 }
 
@@ -123,6 +126,7 @@ function ShelfActionMenu({
 
 export const StudioShelf: React.FC<StudioShelfProps> = ({
   projects,
+  activeProjectId,
   mode,
   filter,
   onFilterChange,
@@ -134,6 +138,7 @@ export const StudioShelf: React.FC<StudioShelfProps> = ({
   onOpenProject,
   onRevealInFolder,
   onRelocateProject,
+  onRelocateFile,
   onRemoveProject,
 }) => {
   const [missingPromptProject, setMissingPromptProject] = useState<MangaProject | null>(null);
@@ -155,7 +160,12 @@ export const StudioShelf: React.FC<StudioShelfProps> = ({
   }, [projects, mode, filter, searchQuery]);
 
   const handleCardActivate = (project: MangaProject) => {
-    if (project.isMissing) {
+    if (activeProjectId && project.id === activeProjectId) {
+      onOpenProject(project);
+      return;
+    }
+    const target = getProjectOpenTargets(project);
+    if (project.isMissing || target.mode === 'none') {
       setMissingPromptProject(project);
       return;
     }
@@ -405,7 +415,15 @@ export const StudioShelf: React.FC<StudioShelfProps> = ({
               </button>
             </div>
             <p className="hf-home-missing-desc">
-              Folder atau berkas untuk <strong>{missingPromptProject.seriesTitle}</strong> tidak ditemukan di lokasi terakhir.
+              {missingPromptProject.folderPath ? (
+                <>
+                  Folder atau berkas untuk <strong>{missingPromptProject.seriesTitle}</strong> tidak ditemukan di lokasi terakhir.
+                </>
+              ) : (
+                <>
+                  Lokasi berkas untuk <strong>{missingPromptProject.seriesTitle}</strong> belum tersimpan pada riwayat lama. Tautkan ulang berkas gambar/.yui atau folder manganya.
+                </>
+              )}
             </p>
             {missingPromptProject.folderPath && (
               <div className="hf-home-missing-path" title={missingPromptProject.folderPath}>
@@ -427,6 +445,19 @@ export const StudioShelf: React.FC<StudioShelfProps> = ({
                 <HfButton variant="ghost" onClick={() => setMissingPromptProject(null)}>
                   Batal
                 </HfButton>
+                {onRelocateFile && (
+                  <HfButton
+                    variant="secondary"
+                    onClick={() => {
+                      const target = missingPromptProject;
+                      setMissingPromptProject(null);
+                      onRelocateFile(target);
+                    }}
+                  >
+                    <FileImage size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <span>Pilih Berkas</span>
+                  </HfButton>
+                )}
                 <HfButton
                   variant="secondary"
                   onClick={() => {
@@ -436,7 +467,7 @@ export const StudioShelf: React.FC<StudioShelfProps> = ({
                   }}
                 >
                   <FolderOpen size={14} strokeWidth={1.5} aria-hidden="true" />
-                  <span>Cari ulang lokasi</span>
+                  <span>Pilih Folder</span>
                 </HfButton>
               </div>
             </div>

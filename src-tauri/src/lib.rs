@@ -96,6 +96,7 @@ pub fn run() {
             telemetry::get_system_telemetry,
             commands::reveal_path,
             commands::pick_export_directory,
+            commands::pick_open_files,
             commands::open_exported_file,
             commands::open_external_url,
             io::archive::inspect_archive,
