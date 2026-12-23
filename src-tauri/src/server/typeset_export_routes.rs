@@ -22,7 +22,27 @@ use crate::io::project::write_project_package_atomic;
 use crate::server::bubble_fit::{extract_bubble_mask, BubbleMaskData};
 use crate::server::routes::{apply_page_composition_rgb, require_auth};
 use crate::server::state::{DialogueDto, DialogueStyleDto, PageRecord, ServerState};
-use crate::typeset::{render_typeset_ex, TypesetOptions};
+use crate::typeset::{render_typeset_ex, TypesetOptions, DEFAULT_MASK_GAP_FONT_RATIO};
+
+pub(crate) fn default_standard_font_size(page_w: u32) -> f32 {
+    ((page_w as f32) * 0.024).round().clamp(14.0, 64.0)
+}
+
+pub(crate) fn effective_standard_font_size(page: &PageRecord) -> f32 {
+    page.composition
+        .standard_font_size
+        .filter(|v| v.is_finite() && *v >= 8.0)
+        .unwrap_or_else(|| default_standard_font_size(page.source.width()))
+        .clamp(8.0, 112.0)
+}
+
+pub(crate) fn effective_mask_gap_ratio(page: &PageRecord) -> f32 {
+    page.composition
+        .mask_gap_ratio
+        .filter(|v| v.is_finite())
+        .unwrap_or(DEFAULT_MASK_GAP_FONT_RATIO)
+        .clamp(0.05, 0.80)
+}
 
 fn api_error(status: StatusCode, detail: impl Into<String>) -> Response {
     (status, Json(json!({ "detail": detail.into() }))).into_response()
@@ -257,7 +277,11 @@ fn render_dialogue_layer_rgba(page: &PageRecord) -> RgbaImage {
             .and_then(|s| s.line_height)
             .unwrap_or(1.15);
         let bubble_mask = resolve_dialogue_mask(page, dlg);
-        let respect_cap = bubble_mask.as_ref().map(|m| m.is_contour()).unwrap_or(false);
+        let respect_cap =
+            dlg.auto_fit && dlg.manual_box != Some(true) && dlg.bubble_id.is_some();
+        let std_sz = effective_standard_font_size(page);
+        let gap_ratio = effective_mask_gap_ratio(page);
+        let req_size = if respect_cap { std_sz } else { dlg.size };
         let opts = TypesetOptions {
             font_index,
             auto_fit: dlg.auto_fit,
@@ -277,13 +301,14 @@ fn render_dialogue_layer_rgba(page: &PageRecord) -> RgbaImage {
             rotation: dlg.style.as_ref().and_then(|s| s.rotation).unwrap_or(0.0),
             bubble_mask,
             respect_requested_cap: respect_cap,
+            gap_ratio,
         };
         let _ = render_typeset_ex(
             &mut layer,
             &font_bytes,
             &dlg.text,
             rect,
-            Some(dlg.size),
+            Some(req_size),
             color,
             stroke,
             line_spacing,
@@ -369,7 +394,7 @@ pub(crate) async fn typography_preview(
         }
     };
 
-    let (overlay_mode, page_dims, page_bubble_mask) = {
+    let (overlay_mode, page_dims, page_bubble_mask, page_std_size, page_gap_ratio) = {
         let mut guard = st.store.write().unwrap();
         if let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) {
             if let Some(ref pid) = page_id_req {
@@ -390,9 +415,11 @@ pub(crate) async fn typography_preview(
                 page.composition.text_mode == "overlay",
                 Some(page.source.dimensions()),
                 mask,
+                Some(effective_standard_font_size(page)),
+                effective_mask_gap_ratio(page),
             )
         } else {
-            (false, None, None)
+            (false, None, None, None, DEFAULT_MASK_GAP_FONT_RATIO)
         }
     };
 
@@ -470,7 +497,13 @@ pub(crate) async fn typography_preview(
             bleed as i32 - dlg.y.max(0.0).round() as i32,
         )
     });
-    let respect_cap = shifted_mask.as_ref().map(|m| m.is_contour()).unwrap_or(false);
+    let respect_cap =
+        dlg.auto_fit && dlg.manual_box != Some(true) && dlg.bubble_id.is_some();
+    let req_size = if respect_cap {
+        page_std_size.unwrap_or(dlg.size)
+    } else {
+        dlg.size
+    };
     let opts = TypesetOptions {
         font_index,
         auto_fit: dlg.auto_fit,
@@ -490,6 +523,7 @@ pub(crate) async fn typography_preview(
         rotation: dlg.style.as_ref().and_then(|s| s.rotation).unwrap_or(0.0),
         bubble_mask: shifted_mask,
         respect_requested_cap: respect_cap,
+        gap_ratio: page_gap_ratio,
     };
 
     let mut canvas = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
@@ -499,7 +533,7 @@ pub(crate) async fn typography_preview(
         &font_bytes,
         &dlg.text,
         rect,
-        Some(dlg.size),
+        Some(req_size),
         color,
         stroke,
         line_spacing,
@@ -628,7 +662,11 @@ pub(crate) async fn typography_debug_overlay(
                 h: dlg.height.max(16.0).round() as u32,
             };
             let mask_opt = resolve_dialogue_mask(page, dlg);
-            let respect_cap = mask_opt.as_ref().map(|m| m.is_contour()).unwrap_or(false);
+            let respect_cap =
+                dlg.auto_fit && dlg.manual_box != Some(true) && dlg.bubble_id.is_some();
+            let std_sz = effective_standard_font_size(page);
+            let gap_ratio = effective_mask_gap_ratio(page);
+            let req_size = if respect_cap { std_sz } else { dlg.size };
             let line_spacing = dlg
                 .style
                 .as_ref()
@@ -653,13 +691,14 @@ pub(crate) async fn typography_debug_overlay(
                 rotation: dlg.style.as_ref().and_then(|s| s.rotation).unwrap_or(0.0),
                 bubble_mask: mask_opt.clone(),
                 respect_requested_cap: respect_cap,
+                gap_ratio,
             };
             let Ok(metrics) = render_typeset_ex(
                 &mut scratch,
                 &font_bytes,
                 &dlg.text,
                 rect,
-                Some(dlg.size),
+                Some(req_size),
                 [20, 20, 24, 255],
                 None,
                 line_spacing,
@@ -1003,6 +1042,22 @@ pub(crate) async fn update_composition(
                 if page.composition.text_mode != v {
                     page.composition.text_mode = v.to_string();
                     vis = true;
+                }
+            }
+            if let Some(val) = obj.get("standard_font_size") {
+                if val.is_null() {
+                    page.composition.standard_font_size = None;
+                } else if let Some(v) = val.as_f64() {
+                    page.composition.standard_font_size =
+                        Some((v as f32).round().clamp(8.0, 112.0));
+                }
+            }
+            if let Some(val) = obj.get("mask_gap_ratio") {
+                if val.is_null() {
+                    page.composition.mask_gap_ratio = None;
+                } else if let Some(v) = val.as_f64() {
+                    page.composition.mask_gap_ratio =
+                        Some((((v as f32) * 100.0).round() / 100.0).clamp(0.05, 0.80));
                 }
             }
             if vis {

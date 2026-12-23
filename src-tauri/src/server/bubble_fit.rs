@@ -1026,7 +1026,7 @@ pub(crate) fn extract_bubble_mask(
         return BubbleMaskData::fallback(rect);
     }
     let (img_w, img_h) = img.dimensions();
-    let pad = ((w.max(h) as f32 * 0.65) as i32).clamp(48, 140);
+    let pad = ((w.max(h) as f32 * 0.90) as i32).clamp(110, 185);
     let x0 = (x - pad).max(0);
     let y0 = (y - pad).max(0);
     let x1 = (x + w + pad).min(img_w as i32);
@@ -1065,16 +1065,17 @@ pub(crate) fn extract_bubble_mask(
 
     let cy_c = (ry0 + (h as usize) / 2).min(rh - 1);
     let cx_c = (rx0 + (w as usize) / 2).min(rw - 1);
-    let max_comp_area = ((12.0 * (w as f32) * (h as f32)) as usize).max(120_000);
+    let max_comp_area = ((18.0 * (w as f32) * (h as f32)) as usize).max(160_000);
     let roi_area = (rw * rh) as f32;
 
-    let try_extract_cavity = |work_gray: &[u8], ink_thresh: u8, dilate_radii: &[usize]| -> Option<(Vec<u8>, (usize, usize, usize, usize, usize))> {
+    let try_extract_cavity = |work_gray: &[u8], ink_thresh: u8, dilate_radii: &[usize]| -> Option<(Vec<u8>, (usize, usize, usize, usize, usize), usize)> {
         let ink: Vec<u8> = work_gray
             .iter()
             .map(|&g| if g < ink_thresh { 255 } else { 0 })
             .collect();
         let (labels, stats) = connected_components_8(&ink, rw, rh);
         let mut is_struct = vec![false; stats.len()];
+        let mut dot_centers: Vec<(usize, usize)> = Vec::new();
         for (lbl, &(cx, cy, cw, ch, area)) in stats.iter().enumerate().skip(1) {
             let touches_outer = cx == 0 || cy == 0 || cx + cw >= rw || cy + ch >= rh;
             let out_l = rx0.saturating_sub(cx);
@@ -1082,6 +1083,17 @@ pub(crate) fn extract_bubble_mask(
             let out_t = ry0.saturating_sub(cy);
             let out_b = (cy + ch).saturating_sub(ry1);
             let outside = out_l.max(out_r).max(out_t).max(out_b);
+            // Tiny isolated halftone/screentone dots inside a cloud bubble (like `HIRO!`) are NOT
+            // structural walls; real bubble outlines and narration borders are continuous strokes
+            // far larger than 8x8 px. Skipping tiny dots lets Stage 1 flood past screentone dots
+            // straight to the real cloud outline without blurring thin narration borders.
+            let is_tiny_dot = !touches_outer && cw <= 8 && ch <= 8 && area <= 42;
+            if is_tiny_dot {
+                if outside >= 4 {
+                    dot_centers.push((cx + cw / 2, cy + ch / 2));
+                }
+                continue;
+            }
             let is_long = (cw as f32 >= 0.72 * w as f32) || (ch as f32 >= 0.72 * h as f32);
             if touches_outer
                 || outside >= 8
@@ -1140,22 +1152,32 @@ pub(crate) fn extract_bubble_mask(
                     }
                 }
                 if covered as f32 >= 0.45 * inner_total.max(1) as f32 {
-                    return Some((comp, st));
+                    let dots_inside = dot_centers
+                        .iter()
+                        .filter(|&&(dx, dy)| comp[dy * rw + dx] > 0)
+                        .count();
+                    return Some((comp, st, dots_inside));
                 }
             }
         }
         None
     };
 
-    // Stage 1: standard bright speech bubble (radii 1..=3 closes tiny 1-4px outline gaps)
+    // Stage 1: standard bright or dot-halftone speech bubble (isolated tiny dots are ignored
+    // as walls so halftone clouds with white text halos flood cleanly to the real cloud border).
     let mut source_tag = "contour";
     let mut cavity = if bright_frac >= 0.45 {
         try_extract_cavity(&gray, 175, &[1, 2, 3])
     } else {
         None
     };
+    if let Some((_, _, dots_inside)) = cavity {
+        if dots_inside >= 12 {
+            source_tag = "screentone_contour";
+        }
+    }
 
-    // Stage 2: screentone / halftone-filled bubble fallback via 5x5 box blur wall extraction
+    // Stage 2: dense/connected screentone-filled bubble fallback via 5x5 box blur wall extraction
     if cavity.is_none() {
         let blurred = box_blur_gray(&gray, rw, rh, 2);
         if let Some(found) = try_extract_cavity(&blurred, 118, &[1, 2, 3]) {
@@ -1164,7 +1186,7 @@ pub(crate) fn extract_bubble_mask(
         }
     }
 
-    let Some((matched_comp, (_bx_c, _by_c, bw_c, bh_c, comp_area))) = cavity else {
+    let Some((matched_comp, (_bx_c, _by_c, bw_c, bh_c, comp_area), _dots_inside)) = cavity else {
         return BubbleMaskData::fallback(rect);
     };
 
@@ -1198,6 +1220,35 @@ pub(crate) fn extract_bubble_mask(
 
     // Pixel-level double-bubble splitting against sibling_rects (Voronoi half-plane + keep seed lobe)
     if !sibling_rects.is_empty() {
+        // Detect rectilinear / stepped rectangular narration boxes (axis-aligned straight walls)
+        // so merged stepped narration boxes (e.g. DIA GANTENG + PACAR TERBAIK) split cleanly along
+        // a horizontal or vertical line rather than a diagonal slash across corners.
+        let mut perim_px = 0usize;
+        let mut straight_px = 0usize;
+        for yy in 1..(rh.saturating_sub(1)) {
+            let row = yy * rw;
+            for xx in 1..(rw.saturating_sub(1)) {
+                if body_mask[row + xx] == 0 {
+                    continue;
+                }
+                let l = body_mask[row + xx - 1] > 0;
+                let r = body_mask[row + xx + 1] > 0;
+                let u = body_mask[row - rw + xx] > 0;
+                let d = body_mask[row + rw + xx] > 0;
+                if l && r && u && d {
+                    continue;
+                }
+                perim_px += 1;
+                // A pixel on a straight vertical wall has (u && d) && !(l && r);
+                // a pixel on a straight horizontal wall has (l && r) && !(u && d).
+                if (u && d && l != r) || (l && r && u != d) {
+                    straight_px += 1;
+                }
+            }
+        }
+        let is_rectilinear_box =
+            perim_px >= 40 && (straight_px as f32 / perim_px as f32) >= 0.80;
+
         let ax = x as f32 + w as f32 * 0.5;
         let ay = y as f32 + h as f32 * 0.5;
         let mut modified = false;
@@ -1214,6 +1265,33 @@ pub(crate) fn extract_bubble_mask(
             if sx + sw < x0 - 24 || sx > x1 + 24 || sy + sh < y0 - 24 || sy > y1 + 24 {
                 continue;
             }
+            // Voronoi split ONLY when the sibling genuinely shares this connected `body_mask`
+            // (true merged/double bubble). Adjacent separate bubbles or rectangular narration boxes
+            // separated by a real black wall must NEVER be diagonally sliced.
+            let sx0 = (sx - x0).max(0) as usize;
+            let sy0 = (sy - y0).max(0) as usize;
+            let sx1 = (sx + sw - x0).clamp(0, rw as i32) as usize;
+            let sy1 = (sy + sh - y0).clamp(0, rh as i32) as usize;
+            if sx1 <= sx0 || sy1 <= sy0 {
+                continue;
+            }
+            let scx = ((sx0 + sx1) / 2).min(rw - 1);
+            let scy = ((sy0 + sy1) / 2).min(rh - 1);
+            let sib_area = ((sx1 - sx0) * (sy1 - sy0)).max(1);
+            let mut sib_in_body = 0usize;
+            for yy in sy0..sy1 {
+                let row = yy * rw;
+                for xx in sx0..sx1 {
+                    if body_mask[row + xx] > 0 {
+                        sib_in_body += 1;
+                    }
+                }
+            }
+            let shares_cavity =
+                body_mask[scy * rw + scx] > 0 || (sib_in_body as f32 >= 0.15 * sib_area as f32);
+            if !shares_cavity {
+                continue;
+            }
             let bx = sx as f32 + sw as f32 * 0.5;
             let by = sy as f32 + sh as f32 * 0.5;
             let vx = bx - ax;
@@ -1222,11 +1300,67 @@ pub(crate) fn extract_bubble_mask(
             if dist < 8.0 {
                 continue;
             }
-            // Midpoint weighted gently by box extents along axis
             let mx = (ax + bx) * 0.5;
             let my = (ay + by) * 0.5;
-            let nx = vx / dist;
-            let ny = vy / dist;
+            let (nx, ny) = if is_rectilinear_box {
+                // For merged stepped rectangular narration boxes (e.g. DIA GANTENG + PACAR TERBAIK),
+                // test pure horizontal vs pure vertical split and pick whichever yields a cleaner
+                // rectangular lobe (higher area / bbox_area) without clipping our own seed center.
+                let eval_axis_split = |cand_nx: f32, cand_ny: f32| -> f32 {
+                    let mut min_x = rw;
+                    let mut max_x = 0usize;
+                    let mut min_y = rh;
+                    let mut max_y = 0usize;
+                    let mut cnt = 0usize;
+                    let mut kept_own = 0usize;
+                    for yy in 0..rh {
+                        let py = (y0 + yy as i32) as f32;
+                        let row = yy * rw;
+                        for xx in 0..rw {
+                            if body_mask[row + xx] == 0 {
+                                continue;
+                            }
+                            let px = (x0 + xx as i32) as f32;
+                            let proj = (px - mx) * cand_nx + (py - my) * cand_ny;
+                            if proj <= -2.0 {
+                                cnt += 1;
+                                min_x = min_x.min(xx);
+                                max_x = max_x.max(xx);
+                                min_y = min_y.min(yy);
+                                max_y = max_y.max(yy);
+                                if xx >= rx0 && xx < rx1 && yy >= ry0 && yy < ry1 {
+                                    kept_own += 1;
+                                }
+                            }
+                        }
+                    }
+                    if cnt < 100 || max_x <= min_x + 4 || max_y <= min_y + 4 {
+                        return -1.0;
+                    }
+                    let rect_fill = cnt as f32 / ((max_x - min_x + 1) * (max_y - min_y + 1)) as f32;
+                    let own_cov = kept_own as f32 / inner_total.max(1) as f32;
+                    rect_fill + 0.5 * own_cov
+                };
+                let score_h = if vy.abs() >= 10.0 {
+                    eval_axis_split(0.0, if vy >= 0.0 { 1.0 } else { -1.0 })
+                } else {
+                    -1.0
+                };
+                let score_v = if vx.abs() >= 10.0 {
+                    eval_axis_split(if vx >= 0.0 { 1.0 } else { -1.0 }, 0.0)
+                } else {
+                    -1.0
+                };
+                if score_v > score_h {
+                    (if vx >= 0.0 { 1.0 } else { -1.0 }, 0.0)
+                } else if score_h >= 0.0 {
+                    (0.0, if vy >= 0.0 { 1.0 } else { -1.0 })
+                } else {
+                    (vx / dist, vy / dist)
+                }
+            } else {
+                (vx / dist, vy / dist)
+            };
             for yy in 0..rh {
                 let py = (y0 + yy as i32) as f32;
                 let row = yy * rw;
@@ -1552,5 +1686,109 @@ mod tests {
         let st_mask = extract_bubble_mask(&st_img, [70, 60, 80, 100], &[]);
         assert_eq!(st_mask.mask_source, "screentone_contour");
         assert!(st_mask.dist_at_page(110, 110) >= 40.0);
+    }
+
+    #[test]
+    fn screentone_with_white_halo_upgrades_without_breaking_narration_boxes_or_voronoi() {
+        // 1. HIRO!-style cloud bubble: thick dark wall + halftone dot interior + white halo around text
+        let mut hiro_img = RgbImage::from_pixel(260, 260, Rgb([255, 255, 255]));
+        for y in 0..260i32 {
+            for x in 0..260i32 {
+                let dx = (x - 130) as f32 / 82.0;
+                let dy = (y - 130) as f32 / 90.0;
+                let d = dx * dx + dy * dy;
+                if (0.86..=1.08).contains(&d) {
+                    hiro_img.put_pixel(x as u32, y as u32, Rgb([10, 10, 10]));
+                } else if d < 0.86 {
+                    // Sparse halftone dot pattern (2x2 dots every 6px)
+                    let is_dot = (x % 6) < 2 && (y % 6) < 2;
+                    let v = if is_dot { 35u8 } else { 250u8 };
+                    hiro_img.put_pixel(x as u32, y as u32, Rgb([v, v, v]));
+                }
+            }
+        }
+        // White text halo right in the center (no black border between halo and dots)
+        for y in 110..150u32 {
+            for x in 86..174u32 {
+                hiro_img.put_pixel(x, y, Rgb([255, 255, 255]));
+            }
+        }
+        let hiro_mask = extract_bubble_mask(&hiro_img, [86, 110, 88, 40], &[]);
+        assert_eq!(
+            hiro_mask.mask_source, "screentone_contour",
+            "HIRO!-style white halo inside halftone cloud must upgrade to full screentone_contour"
+        );
+        assert!(
+            hiro_mask.dist_at_page(130, 130) >= 60.0,
+            "Full cloud interior should be recovered, got center dist={}",
+            hiro_mask.dist_at_page(130, 130)
+        );
+
+        // 2. White rectangular narration box sitting ON TOP of dense halftone screentone panel
+        // (like PEREMPUAN / AKU SUDAH BERPACARAN) must stay `contour` and NOT leak into screentone
+        let mut narr_img = RgbImage::from_pixel(280, 300, Rgb([255, 255, 255]));
+        // Fill panel background with halftone dots inside an outer dark frame
+        for y in 10..290i32 {
+            for x in 10..270i32 {
+                let on_frame = x <= 14 || x >= 265 || y <= 14 || y >= 285;
+                if on_frame {
+                    narr_img.put_pixel(x as u32, y as u32, Rgb([10, 10, 10]));
+                } else {
+                    let is_dot = (x % 6) < 2 && (y % 6) < 2;
+                    let v = if is_dot { 40u8 } else { 250u8 };
+                    narr_img.put_pixel(x as u32, y as u32, Rgb([v, v, v]));
+                }
+            }
+        }
+        // Draw solid-bordered white narration box at [50, 50, 100, 180]
+        for y in 50..230u32 {
+            for x in 50..150u32 {
+                let on_border = x < 52 || x >= 148 || y < 52 || y >= 228;
+                let v = if on_border { 12u8 } else { 255u8 };
+                narr_img.put_pixel(x, y, Rgb([v, v, v]));
+            }
+        }
+        // Adjacent separate narration box at [152, 80, 90, 140] (separated by black wall)
+        for y in 80..220u32 {
+            for x in 152..242u32 {
+                let on_border = x < 154 || x >= 240 || y < 82 || y >= 218;
+                let v = if on_border { 12u8 } else { 255u8 };
+                narr_img.put_pixel(x, y, Rgb([v, v, v]));
+            }
+        }
+        let narr_mask = extract_bubble_mask(&narr_img, [54, 54, 92, 172], &[[156, 84, 82, 132]]);
+        assert_eq!(
+            narr_mask.mask_source, "contour",
+            "White narration box on screentone panel must remain contour"
+        );
+        // Must NOT be diagonally cut at top-right or bottom-right corners near the sibling box!
+        assert!(
+            narr_mask.dist_at_page(135, 65) > 0.0 && narr_mask.dist_at_page(135, 215) > 0.0,
+            "Adjacent separate narration box must NOT trigger diagonal Voronoi slicing"
+        );
+        // Must stay bounded inside narration box (not expanded into outer panel)
+        assert_eq!(narr_mask.dist_at_page(165, 140), 0.0);
+
+        // 3. True merged double speech bubble (no dividing black wall) MUST still split cleanly
+        let mut dbl_img = RgbImage::from_pixel(300, 220, Rgb([255, 255, 255]));
+        for y in 0..220i32 {
+            for x in 0..300i32 {
+                let d1 = ((x - 95) as f32 / 65.0).powi(2) + ((y - 110) as f32 / 70.0).powi(2);
+                let d2 = ((x - 205) as f32 / 65.0).powi(2) + ((y - 110) as f32 / 70.0).powi(2);
+                let inside = d1 < 0.90 || d2 < 0.90;
+                let border = (d1 <= 1.08 || d2 <= 1.08) && !inside;
+                if border {
+                    dbl_img.put_pixel(x as u32, y as u32, Rgb([12, 12, 12]));
+                }
+            }
+        }
+        let left_mask = extract_bubble_mask(&dbl_img, [45, 60, 90, 100], &[[165, 60, 90, 100]]);
+        assert_eq!(left_mask.mask_source, "contour");
+        assert!(left_mask.dist_at_page(95, 110) >= 35.0);
+        assert_eq!(
+            left_mask.dist_at_page(205, 110),
+            0.0,
+            "True merged double bubble must be cleanly split by Voronoi half-plane"
+        );
     }
 }

@@ -234,6 +234,10 @@ export function TypographyControls({
   activePresetSlot,
   onApplyPreset,
   layersNode,
+  pageWidth,
+  standardFontSize,
+  maskGapRatio,
+  onChangePageTypeset,
 }: {
   api: Api | null;
   session: TypographySession;
@@ -267,6 +271,10 @@ export function TypographyControls({
   activePresetSlot?: number | null;
   onApplyPreset?: (slot: 1 | 2 | 3 | 4 | 5) => void;
   layersNode?: ReactNode;
+  pageWidth?: number;
+  standardFontSize?: number | null;
+  maskGapRatio?: number | null;
+  onChangePageTypeset?: (patch: { standard_font_size?: number | null; mask_gap_ratio?: number | null }) => void;
 }) {
   const live = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const [fonts, setFonts] = useState<FontEntry[]>([]);
@@ -274,6 +282,21 @@ export function TypographyControls({
   const [tab, setTab] = useState<'style' | 'layers'>('style');
   const [internalAdvancedOpen, setInternalAdvancedOpen] = useState(false);
   const [internalPreset, setInternalPreset] = useState<number>(1);
+  const defaultStdSize = pageWidth ? Math.max(14, Math.min(64, Math.round(pageWidth * 0.024))) : 24;
+  const resolvedStdSize = standardFontSize ?? defaultStdSize;
+  const resolvedGapRatio = maskGapRatio ?? 0.30;
+  const [stdDraft, setStdDraft] = useState<number>(resolvedStdSize);
+  const [gapDraft, setGapDraft] = useState<number>(resolvedGapRatio);
+  const stdDraftRef = useRef<number>(resolvedStdSize);
+  const gapDraftRef = useRef<number>(resolvedGapRatio);
+  useEffect(() => {
+    setStdDraft(resolvedStdSize);
+    stdDraftRef.current = resolvedStdSize;
+  }, [resolvedStdSize]);
+  useEffect(() => {
+    setGapDraft(resolvedGapRatio);
+    gapDraftRef.current = resolvedGapRatio;
+  }, [resolvedGapRatio]);
   const ensuringPromiseRef = useRef<Promise<Dialogue | null> | null>(null);
   const resolvedDialogueRef = useRef<Dialogue | null>(null);
   const queuedPatchRef = useRef<Partial<Dialogue> | null>(null);
@@ -615,6 +638,49 @@ export function TypographyControls({
                 );
               }}
             />
+
+            {onChangePageTypeset && (
+              <>
+                <HfScrubber
+                  label={`Standar (${pageWidth ? ((stdDraft / pageWidth) * 100).toFixed(1) : '2.4'}% W)`}
+                  value={stdDraft}
+                  min={10}
+                  max={72}
+                  step={1}
+                  unit="px"
+                  disabled={unavailable}
+                  onChange={val => {
+                    const rounded = Math.round(val);
+                    setStdDraft(rounded);
+                    stdDraftRef.current = rounded;
+                  }}
+                  onCommit={() => {
+                    if (stdDraftRef.current !== resolvedStdSize) {
+                      onChangePageTypeset({ standard_font_size: stdDraftRef.current });
+                    }
+                  }}
+                />
+                <HfScrubber
+                  label="Gap mask"
+                  value={gapDraft}
+                  min={0.10}
+                  max={0.60}
+                  step={0.02}
+                  formatValue={v => `${v.toFixed(2)}×`}
+                  disabled={unavailable}
+                  onChange={val => {
+                    const rounded = Math.round(val * 100) / 100;
+                    setGapDraft(rounded);
+                    gapDraftRef.current = rounded;
+                  }}
+                  onCommit={() => {
+                    if (Math.abs(gapDraftRef.current - resolvedGapRatio) > 0.001) {
+                      onChangePageTypeset({ mask_gap_ratio: gapDraftRef.current });
+                    }
+                  }}
+                />
+              </>
+            )}
           </div>
 
           {/* Inline Downward Advanced Card (03 closed ↔ 03b open, NO X, NO shadow) */}

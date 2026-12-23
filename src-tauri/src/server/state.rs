@@ -167,6 +167,10 @@ pub struct PageCompositionDto {
     pub brightness: f32,
     pub contrast: f32,
     pub text_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard_font_size: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_gap_ratio: Option<f32>,
 }
 
 impl Default for PageCompositionDto {
@@ -177,6 +181,8 @@ impl Default for PageCompositionDto {
             brightness: 0.0,
             contrast: 0.0,
             text_mode: "clean".to_string(),
+            standard_font_size: None,
+            mask_gap_ratio: None,
         }
     }
 }

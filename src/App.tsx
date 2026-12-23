@@ -3016,6 +3016,10 @@ export default function App() {
                         onAdvancedOpenChange={setTypesetAdvancedOpen}
                         activePresetSlot={activePresetSlot}
                         onApplyPreset={applyTypographyPreset}
+                        pageWidth={document.width}
+                        standardFontSize={composition.standard_font_size ?? null}
+                        maskGapRatio={composition.mask_gap_ratio ?? null}
+                        onChangePageTypeset={patch => changeComposition(patch)}
                         layersNode={
                           <PageLayersStack
                             bubbles={document.bubbles}

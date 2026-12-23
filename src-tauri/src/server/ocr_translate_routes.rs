@@ -37,13 +37,11 @@ fn make_speech_dialogue(
     source_region_id: Option<String>,
     rect: [i32; 4],
     page_w: u32,
-    page_h: u32,
+    _page_h: u32,
 ) -> DialogueDto {
     let w = rect[2].max(8) as f32;
     let h = rect[3].max(8) as f32;
-    let preferred_size = ((page_w.min(page_h) as f32) * 0.026)
-        .round()
-        .clamp(18.0, 64.0);
+    let preferred_size = crate::server::typeset_export_routes::default_standard_font_size(page_w);
     let padding = (w.min(h) * 0.02).round().clamp(1.0, 3.0);
     let auto_rot = if should_auto_rotate_vertical_strip(w, h, &text) {
         90.0
