@@ -156,6 +156,8 @@ pub struct DialogueDto {
     pub style: Option<DialogueStyleDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_box: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,6 +333,7 @@ pub struct PageRecord {
     pub detection_runs: Vec<Value>,
     pub composition: PageCompositionDto,
     pub thumbnail: Option<String>,
+    pub bubble_masks: HashMap<String, crate::server::bubble_fit::BubbleMaskData>,
     pub undo_stack: Vec<PageSnapshot>,
     pub redo_stack: Vec<PageSnapshot>,
 }
@@ -355,6 +358,7 @@ impl PageRecord {
             detection_runs: Vec::new(),
             composition: PageCompositionDto::default(),
             thumbnail,
+            bubble_masks: HashMap::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }

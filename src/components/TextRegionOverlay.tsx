@@ -78,7 +78,10 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
       const cover = props.showCovers && raster?.coverPng ? raster.coverRect : null;
       const anchor = props.showCovers ? raster?.overlayOrigin : null;
       const showInk = raster && (!props.showCovers || !region.bubbleBound || anchor);
-      const useFallbackText = Boolean(props.typography && region.livePreview && region.text.trim() && (region.livePreview.useLiveFallback || !showInk || Boolean(raster?.overflow)));
+      // Never replace Rust PNG with browser CSS wrap on overflow — Rust is the single source of truth (preview === export).
+      const useFallbackText = Boolean(props.typography && region.livePreview && region.text.trim() && (region.livePreview.useLiveFallback || !showInk));
+      const bleedX = raster?.bleedX ?? 0;
+      const bleedY = raster?.bleedY ?? 0;
       const lp = region.livePreview;
       const fallbackFontSize = lp
         ? (lp.autoFit && raster?.effectiveSize && !lp.useLiveFallback ? raster.effectiveSize : lp.size)
@@ -173,7 +176,33 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
             </div>
           );
         })() : (
-          showInk && <img className="typography-raster" src={`data:image/png;base64,${raster.png}`} style={anchor ? {left:(anchor[0]-x)*props.scale, top:(anchor[1]-y)*props.scale, width:raster.width*props.scale, height:raster.height*props.scale} : undefined} draggable={false} alt="" />
+          showInk && (
+            <img
+              className="typography-raster"
+              src={`data:image/png;base64,${raster.png}`}
+              style={
+                anchor
+                  ? {
+                      inset: 'auto',
+                      left: (anchor[0] - x) * props.scale,
+                      top: (anchor[1] - y) * props.scale,
+                      width: raster.width * props.scale,
+                      height: raster.height * props.scale,
+                    }
+                  : bleedX > 0 || bleedY > 0
+                    ? {
+                        inset: 'auto',
+                        left: -bleedX * props.scale,
+                        top: -bleedY * props.scale,
+                        width: raster.width * props.scale,
+                        height: raster.height * props.scale,
+                      }
+                    : undefined
+              }
+              draggable={false}
+              alt=""
+            />
+          )
         )}
         {active && props.showSelection && !region.locked && handles.map(handle => <span key={handle} role="button" tabIndex={props.enabled ? 0 : -1} aria-label={`Resize ${props.candidate ? 'bubble' : props.typography ? 'dialogue' : 'text region'} ${handle}`} className={`text-region-handle handle-${handle}`} onPointerDown={event => begin(event, region, handle)} />)}
       </div>;

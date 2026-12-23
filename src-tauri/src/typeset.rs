@@ -4,6 +4,20 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use crate::ai::ogkalu::Rect;
+use crate::server::bubble_fit::BubbleMaskData;
+
+/// Minimum alpha value treated as visible ink during optical centering and safe_mask verification.
+/// Ignores faint subpixel antialiasing fringes (alpha 1..31) instead of checking `alpha > 0`.
+pub const INK_ALPHA_THRESHOLD: u8 = 32;
+
+/// Gap between rendered ink and the inner bubble wall, expressed strictly relative to font size
+/// (no fixed 6–22 px clamp).
+pub const MASK_GAP_FONT_RATIO: f32 = 0.48;
+
+#[inline]
+pub fn font_relative_gap(font_size: f32) -> f32 {
+    (font_size * MASK_GAP_FONT_RATIO).max(2.0)
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +71,12 @@ pub struct TypesetOptions {
     pub letter_spacing: f32,
     pub vertical_offset: f32,
     pub rotation: f32,
+    /// Optional tail-stripped bubble interior mask with exact EDT (`dist_to_wall`).
+    /// Only supplied when the dialogue is bound to a bubble and NOT manually moved/resized.
+    pub bubble_mask: Option<BubbleMaskData>,
+    /// When `true` (mask-bound auto-layout), Auto-Fit starts at `requested_size` and only shrinks
+    /// to fit rather than inflating short text past the target size.
+    pub respect_requested_cap: bool,
 }
 
 impl Default for TypesetOptions {
@@ -70,6 +90,8 @@ impl Default for TypesetOptions {
             letter_spacing: 0.0,
             vertical_offset: 0.0,
             rotation: 0.0,
+            bubble_mask: None,
+            respect_requested_cap: false,
         }
     }
 }
@@ -80,6 +102,11 @@ pub struct TypesetRenderMetrics {
     pub lines: Vec<String>,
     pub overflow: bool,
     pub content_rect: [i32; 4],
+    pub used_mask: bool,
+    pub mask_source: String,
+    pub gap_px: f32,
+    pub pixel_check_passed: bool,
+    pub optical_center: [f32; 2],
 }
 
 fn measure_line_width_spaced<F: Font>(font: &F, scale: PxScale, line: &str, letter_spacing: f32) -> f32 {
@@ -101,6 +128,560 @@ fn measure_line_width_spaced<F: Font>(font: &F, scale: PxScale, line: &str, lett
     } else {
         width.max(0.0)
     }
+}
+
+fn tokenize_paragraph<F: Font>(
+    font: &F,
+    scale: PxScale,
+    trimmed: &str,
+    max_width: f32,
+    letter_spacing: f32,
+) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    for word in trimmed.split_whitespace() {
+        // Split oversized already-hyphenated words (e.g. "MAJIME-CHAN.") cleanly at explicit hyphens
+        if word.contains('-')
+            && word.len() > 2
+            && measure_line_width_spaced(font, scale, word, letter_spacing) > max_width
+        {
+            let mut start = 0usize;
+            let mut pushed = false;
+            for (idx, ch) in word.char_indices() {
+                if ch == '-' && idx + 1 < word.len() {
+                    tokens.push(word[start..=idx].to_string());
+                    start = idx + 1;
+                    pushed = true;
+                }
+            }
+            if start < word.len() {
+                tokens.push(word[start..].to_string());
+            }
+            if pushed {
+                continue;
+            }
+        }
+        tokens.push(word.to_string());
+    }
+    tokens
+}
+
+fn join_tokens(tokens: &[String]) -> String {
+    let mut out = String::new();
+    for tok in tokens {
+        if out.is_empty() {
+            out.push_str(tok);
+        } else if out.ends_with('-') {
+            out.push_str(tok);
+        } else {
+            out.push(' ');
+            out.push_str(tok);
+        }
+    }
+    out
+}
+
+/// Exact Dynamic-Programming balanced word-wrap for a single paragraph into `avail_widths.len()` lines
+/// (each line `i` constrained to `avail_widths[i]`). Returns `(lines, avg_cost)` if all tokens fit.
+fn dp_wrap_paragraph_into_widths<F: Font>(
+    font: &F,
+    scale: PxScale,
+    tokens: &[String],
+    avail_widths: &[f32],
+    letter_spacing: f32,
+) -> Option<(Vec<String>, f32)> {
+    let w_cnt = tokens.len();
+    let n_lines = avail_widths.len();
+    if w_cnt == 0 || n_lines == 0 || n_lines > w_cnt {
+        return None;
+    }
+
+    // Precompute exact width of every contiguous span tokens[j..k]
+    let mut span_w = vec![0.0f32; (w_cnt + 1) * (w_cnt + 1)];
+    for j in 0..w_cnt {
+        let mut built = String::new();
+        for k in (j + 1)..=w_cnt {
+            if built.is_empty() {
+                built.push_str(&tokens[k - 1]);
+            } else if built.ends_with('-') {
+                built.push_str(&tokens[k - 1]);
+            } else {
+                built.push(' ');
+                built.push_str(&tokens[k - 1]);
+            }
+            span_w[j * (w_cnt + 1) + k] =
+                measure_line_width_spaced(font, scale, &built, letter_spacing);
+        }
+    }
+
+    let stride = w_cnt + 1;
+    let mut dp = vec![f32::INFINITY; (n_lines + 1) * stride];
+    let mut prev = vec![0usize; (n_lines + 1) * stride];
+    dp[0] = 0.0;
+
+    for l in 0..n_lines {
+        let avail = avail_widths[l];
+        if avail < 6.0 {
+            return None;
+        }
+        let max_j = w_cnt.saturating_sub(n_lines - 1 - l);
+        for j in l..=max_j {
+            let base_cost = dp[l * stride + j];
+            if !base_cost.is_finite() {
+                continue;
+            }
+            let min_k = if l + 1 == n_lines { w_cnt } else { j + 1 };
+            let max_k = if l + 1 == n_lines {
+                w_cnt
+            } else {
+                w_cnt - (n_lines - 1 - l)
+            };
+            for k in min_k..=max_k {
+                let lw = span_w[j * stride + k];
+                if lw > avail + 0.5 {
+                    break;
+                }
+                let fill = (lw / avail).clamp(0.0, 1.0);
+                let slack = 1.0 - fill;
+                let mut pen = slack * slack;
+                // Discourage tiny orphan single-word last lines & overly sparse lines
+                if n_lines >= 2 && l + 1 == n_lines && (k - j) == 1 && fill < 0.36 {
+                    pen += 0.45;
+                }
+                if n_lines >= 2 && fill < 0.25 {
+                    pen += 0.25;
+                }
+                let cand = base_cost + pen;
+                let dst = (l + 1) * stride + k;
+                if cand < dp[dst] {
+                    dp[dst] = cand;
+                    prev[dst] = j;
+                }
+            }
+        }
+    }
+
+    let total_cost = dp[n_lines * stride + w_cnt];
+    if !total_cost.is_finite() {
+        return None;
+    }
+
+    let mut lines = vec![String::new(); n_lines];
+    let mut cur_k = w_cnt;
+    for l in (0..n_lines).rev() {
+        let j = prev[(l + 1) * stride + cur_k];
+        lines[l] = join_tokens(&tokens[j..cur_k]);
+        cur_k = j;
+    }
+    Some((lines, total_cost / n_lines as f32))
+}
+
+/// Balanced DP wrap for uniform rectangular width `max_width` (used in manual-box / fallback mode).
+fn wrap_balanced_rect<F: Font>(
+    font: &F,
+    scale: PxScale,
+    text: &str,
+    max_width: f32,
+    letter_spacing: f32,
+) -> (Vec<String>, bool) {
+    let mut all_lines = Vec::new();
+    let mut any_word_overflow = false;
+    for raw_para in text.replace('\r', "").split('\n') {
+        let trimmed = raw_para.trim();
+        if trimmed.is_empty() {
+            all_lines.push(String::new());
+            continue;
+        }
+        let tokens = tokenize_paragraph(font, scale, trimmed, max_width, letter_spacing);
+        let max_tok_w = tokens
+            .iter()
+            .map(|t| measure_line_width_spaced(font, scale, t, letter_spacing))
+            .fold(0.0f32, f32::max);
+        if max_tok_w > max_width + 0.5 {
+            any_word_overflow = true;
+            // Fallback greedy wrap when a single word exceeds max_width
+            all_lines.extend(wrap_text_spaced(font, scale, trimmed, max_width, letter_spacing));
+            continue;
+        }
+        // Find minimum greedy line count first, then test min_n..=(min_n + 1) for best visual balance
+        let greedy = wrap_text_spaced(font, scale, trimmed, max_width, letter_spacing);
+        let min_n = greedy.len().max(1);
+        let max_n = (min_n + 1).min(tokens.len());
+        let mut best: Option<(Vec<String>, f32)> = None;
+        for n in min_n..=max_n {
+            let widths = vec![max_width; n];
+            if let Some((lines, avg_cost)) =
+                dp_wrap_paragraph_into_widths(font, scale, &tokens, &widths, letter_spacing)
+            {
+                // Slight preference for fewer lines unless extra line clearly improves balance
+                let score = avg_cost + (n - min_n) as f32 * 0.08;
+                if best.as_ref().map(|(_, bc)| score < *bc).unwrap_or(true) {
+                    best = Some((lines, score));
+                }
+            }
+        }
+        if let Some((lines, _)) = best {
+            all_lines.extend(lines);
+        } else {
+            all_lines.extend(greedy);
+        }
+    }
+    if all_lines.is_empty() {
+        all_lines.push(String::new());
+    }
+    (all_lines, any_word_overflow)
+}
+
+/// Compute per-line available widths inside `mask`'s `safe_mask(gap_px)` for `n_lines` centered at `(cx, cy)`.
+fn sample_mask_line_widths(
+    mask: &BubbleMaskData,
+    cx: f32,
+    cy: f32,
+    n_lines: usize,
+    line_h: f32,
+    gap_px: f32,
+    alignment: &str,
+) -> Option<Vec<f32>> {
+    if n_lines == 0 {
+        return None;
+    }
+    let total_h = n_lines as f32 * line_h;
+    let block_top = cy - total_h * 0.5;
+    let mut widths = Vec::with_capacity(n_lines);
+    for i in 0..n_lines {
+        let y0 = (block_top + i as f32 * line_h).floor() as i32;
+        let y1 = (block_top + (i + 1) as f32 * line_h).ceil() as i32;
+        let mut min_w = f32::INFINITY;
+        let step = ((y1 - y0) / 8).max(1);
+        let mut y = y0;
+        loop {
+            let Some((lx, rx)) = mask.row_safe_span_around(y, cx, gap_px) else {
+                return None;
+            };
+            let w_row = if alignment == "center" {
+                let half = (cx - lx).min(rx - cx);
+                if half <= 2.0 {
+                    return None;
+                }
+                half * 2.0
+            } else {
+                rx - lx
+            };
+            if w_row < min_w {
+                min_w = w_row;
+            }
+            if y >= y1 {
+                break;
+            }
+            y = (y + step).min(y1);
+        }
+        if !min_w.is_finite() || min_w < 8.0 {
+            return None;
+        }
+        widths.push(min_w);
+    }
+    Some(widths)
+}
+
+/// Balanced DP wrap for multi-paragraph text directly into `safe_mask(gap_px)` per-line widths,
+/// matching the text block's aspect ratio to `safe_mask`'s aspect ratio so tall oval bubbles wrap
+/// naturally into shaped lines instead of flat horizontal bricks.
+fn wrap_balanced_for_mask<F: Font>(
+    font: &F,
+    scale: PxScale,
+    text: &str,
+    mask: &BubbleMaskData,
+    cx: f32,
+    cy: f32,
+    safe_w: f32,
+    safe_h: f32,
+    line_h: f32,
+    gap_px: f32,
+    alignment: &str,
+    letter_spacing: f32,
+) -> Option<Vec<String>> {
+    let normalized = text.replace('\r', "");
+    let raw_paras: Vec<&str> = normalized.split('\n').map(str::trim).collect();
+    let max_lines = ((safe_h / line_h).floor() as usize).clamp(1, 24);
+    let safe_aspect = (safe_w.max(8.0) / safe_h.max(8.0)).clamp(0.25, 4.0);
+    if raw_paras.len() == 1 {
+        let para = raw_paras[0];
+        if para.is_empty() {
+            return Some(vec![String::new()]);
+        }
+        // Probe widest row near center for explicit-hyphen tokenization threshold
+        let mid_w = mask
+            .row_safe_span_around(cy.round() as i32, cx, gap_px)
+            .map(|(l, r)| (r - l).max(16.0))
+            .unwrap_or(64.0);
+        let tokens = tokenize_paragraph(font, scale, para, mid_w, letter_spacing);
+        let upper_n = max_lines.min(tokens.len()).max(1);
+        let mut best: Option<(Vec<String>, f32)> = None;
+        for n in 1..=upper_n {
+            let Some(avail_w) =
+                sample_mask_line_widths(mask, cx, cy, n, line_h, gap_px, alignment)
+            else {
+                continue;
+            };
+            if let Some((lines, avg_cost)) =
+                dp_wrap_paragraph_into_widths(font, scale, &tokens, &avail_w, letter_spacing)
+            {
+                let block_w = lines
+                    .iter()
+                    .map(|l| measure_line_width_spaced(font, scale, l, letter_spacing))
+                    .fold(8.0f32, f32::max);
+                let block_h = (n as f32 * line_h).max(8.0);
+                let block_aspect = (block_w / block_h).clamp(0.25, 4.0);
+                let aspect_diff = (block_aspect / safe_aspect).ln();
+                let aspect_pen = 0.24 * aspect_diff * aspect_diff;
+                let score = avg_cost + aspect_pen + (n as f32 * 0.008);
+                if best.as_ref().map(|(_, bc)| score < *bc).unwrap_or(true) {
+                    best = Some((lines, score));
+                }
+            }
+        }
+        return best.map(|(lines, _)| lines);
+    }
+
+    // Multi-paragraph text (explicit `\n` preserved): wrap each paragraph sequentially using mask widths
+    let mid_w = mask
+        .row_safe_span_around(cy.round() as i32, cx, gap_px)
+        .map(|(l, r)| (r - l).max(16.0))
+        .unwrap_or(64.0);
+    let mut lines = Vec::new();
+    for para in raw_paras {
+        if para.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let (p_lines, word_ov) = wrap_balanced_rect(font, scale, para, mid_w * 0.92, letter_spacing);
+        if word_ov {
+            return None;
+        }
+        lines.extend(p_lines);
+    }
+    if lines.len() > max_lines {
+        return None;
+    }
+    Some(lines)
+}
+
+fn alpha_bounds_threshold(img: &RgbaImage, threshold: u8) -> Option<(u32, u32, u32, u32)> {
+    let (w, h) = img.dimensions();
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
+    let mut found = false;
+    for y in 0..h {
+        for x in 0..w {
+            if img.get_pixel(x, y).0[3] >= threshold {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                found = true;
+            }
+        }
+    }
+    if found {
+        Some((min_x, min_y, max_x, max_y))
+    } else {
+        None
+    }
+}
+
+/// Render `lines` onto a clean offscreen buffer and return `(buffer, ink_bounds_at_threshold)`.
+fn rasterize_lines_offscreen<F: Font>(
+    font: &F,
+    size: f32,
+    lines: &[String],
+    line_spacing: f32,
+    alignment: &str,
+    align_ref_w: f32,
+    color: [u8; 4],
+    stroke: Option<([u8; 4], i32)>,
+    letter_spacing: f32,
+) -> (RgbaImage, Option<(u32, u32, u32, u32)>) {
+    let scale = PxScale::from(size);
+    let scaled = font.as_scaled(scale);
+    let line_h = (scaled.height() * line_spacing).max(size * 1.05);
+    let total_h = line_h * lines.len().max(1) as f32;
+    let line_widths: Vec<f32> = lines
+        .iter()
+        .map(|l| measure_line_width_spaced(font, scale, l, letter_spacing))
+        .collect();
+    let max_lw = line_widths.iter().copied().fold(0.0f32, f32::max);
+    let stroke_r = stroke.map(|(_, r)| r.max(0) as u32).unwrap_or(0);
+    let pad_buf = ((size * 0.65).ceil() as u32).saturating_add(stroke_r).saturating_add(12);
+    let content_w = max_lw.max(align_ref_w).ceil().max(4.0) as u32;
+    let off_w = content_w.saturating_add(pad_buf * 2).min(4096);
+    let off_h = (total_h.ceil().max(4.0) as u32)
+        .saturating_add(pad_buf * 2)
+        .min(4096);
+
+    let mut buf = RgbaImage::from_pixel(off_w, off_h, Rgba([0, 0, 0, 0]));
+    let start_y = pad_buf as f32 + scaled.ascent();
+    let ref_left = (off_w as f32 - content_w as f32) * 0.5;
+    for (idx, (line, &lw)) in lines.iter().zip(line_widths.iter()).enumerate() {
+        let ox = match alignment {
+            "left" => ref_left,
+            "right" => ref_left + content_w as f32 - lw,
+            _ => (off_w as f32 - lw) * 0.5,
+        };
+        let by = start_y + idx as f32 * line_h;
+        draw_line_glyphs(
+            &mut buf,
+            font,
+            scale,
+            line,
+            ox,
+            by,
+            color,
+            stroke,
+            letter_spacing,
+        );
+    }
+    let bounds = alpha_bounds_threshold(&buf, INK_ALPHA_THRESHOLD);
+    (buf, bounds)
+}
+
+fn all_ink_inside_safe_mask(
+    offscreen: &RgbaImage,
+    bounds: (u32, u32, u32, u32),
+    dx: i32,
+    dy: i32,
+    mask: &BubbleMaskData,
+    gap_px: f32,
+) -> bool {
+    let (min_x, min_y, max_x, max_y) = bounds;
+    for py in min_y..=max_y {
+        let gy = py as i32 + dy;
+        for px in min_x..=max_x {
+            if offscreen.get_pixel(px, py).0[3] >= INK_ALPHA_THRESHOLD {
+                if !mask.is_safe_page(px as i32 + dx, gy, gap_px) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn composite_offscreen_onto_canvas(
+    canvas: &mut RgbaImage,
+    offscreen: &RgbaImage,
+    dx: i32,
+    dy: i32,
+) {
+    let (ow, oh) = offscreen.dimensions();
+    let (cw, ch) = canvas.dimensions();
+    for py in 0..oh {
+        let cy = py as i32 + dy;
+        if cy < 0 || cy >= ch as i32 {
+            continue;
+        }
+        for px in 0..ow {
+            let cx = px as i32 + dx;
+            if cx < 0 || cx >= cw as i32 {
+                continue;
+            }
+            let src = offscreen.get_pixel(px, py).0;
+            if src[3] > 0 {
+                blend_pixel(canvas, cx, cy, [src[0], src[1], src[2], 255], src[3] as f32 / 255.0);
+            }
+        }
+    }
+}
+
+/// Evaluate a candidate font size `sz` against `mask` (`safe_mask(font_relative_gap(sz))`):
+/// balanced DP wrap -> offscreen rasterize -> optical ink centering (`alpha >= 32`) ->
+/// post-centering pixel verification (`alpha >= 32`, with small micro-shift tolerance).
+fn try_layout_in_mask<F: Font>(
+    font: &F,
+    text: &str,
+    sz: f32,
+    line_spacing: f32,
+    color: [u8; 4],
+    stroke: Option<([u8; 4], i32)>,
+    opts: &TypesetOptions,
+    mask: &BubbleMaskData,
+    fallback_rect: Rect,
+) -> Option<(Vec<String>, RgbaImage, (u32, u32, u32, u32), i32, i32, f32, [f32; 2], bool)> {
+    let gap_px = font_relative_gap(sz);
+    let (cx, cy, safe_bounds, safe_count) = mask.safe_centroid_and_bounds(gap_px)?;
+    let safe_w = safe_bounds[2] as f32;
+    let safe_h = safe_bounds[3] as f32;
+    let rect_area = (fallback_rect.w.max(1) as f32) * (fallback_rect.h.max(1) as f32);
+    if safe_w < 16.0 || safe_h < 14.0 || (safe_count as f32) < rect_area * 0.12 {
+        return None;
+    }
+
+    let scale = PxScale::from(sz);
+    let scaled = font.as_scaled(scale);
+    let line_h = (scaled.height() * line_spacing).max(sz * 1.05);
+    let lines = wrap_balanced_for_mask(
+        font,
+        scale,
+        text,
+        mask,
+        cx,
+        cy,
+        safe_w,
+        safe_h,
+        line_h,
+        gap_px,
+        opts.alignment.as_str(),
+        opts.letter_spacing,
+    )?;
+
+    let (offscreen, maybe_bounds) = rasterize_lines_offscreen(
+        font,
+        sz,
+        &lines,
+        line_spacing,
+        opts.alignment.as_str(),
+        safe_w,
+        color,
+        stroke,
+        opts.letter_spacing,
+    );
+    let bounds = maybe_bounds.unwrap_or((0, 0, 0, 0));
+    let (min_x, min_y, max_x, max_y) = bounds;
+    let ink_cx = (min_x + max_x) as f32 * 0.5;
+    let ink_cy = (min_y + max_y) as f32 * 0.5;
+    let dx0 = match opts.alignment.as_str() {
+        "left" => safe_bounds[0] - min_x as i32,
+        "right" => (safe_bounds[0] + safe_bounds[2]) - max_x as i32 - 1,
+        _ => (cx - ink_cx).round() as i32,
+    };
+    let dy0 = (cy + opts.vertical_offset - ink_cy).round() as i32;
+
+    if all_ink_inside_safe_mask(&offscreen, bounds, dx0, dy0, mask, gap_px) {
+        return Some((lines, offscreen, bounds, dx0, dy0, gap_px, [cx, cy], true));
+    }
+
+    // Try small micro-shifts to resolve minor overhang/italic/curvature edge touches
+    const MICRO_SHIFTS: [(i32, i32); 20] = [
+        (0, -2), (0, 2), (-2, 0), (2, 0),
+        (-2, -2), (2, -2), (-2, 2), (2, 2),
+        (0, -4), (0, 4), (-4, 0), (4, 0),
+        (-4, -4), (4, -4), (-4, 4), (4, 4),
+        (0, -6), (0, 6), (-6, 0), (6, 0),
+    ];
+    for (sx, sy) in MICRO_SHIFTS {
+        if all_ink_inside_safe_mask(&offscreen, bounds, dx0 + sx, dy0 + sy, mask, gap_px) {
+            return Some((
+                lines,
+                offscreen,
+                bounds,
+                dx0 + sx,
+                dy0 + sy,
+                gap_px,
+                [cx + sx as f32, cy + sy as f32],
+                true,
+            ));
+        }
+    }
+
+    // Did not pass pixel verification inside safe_mask
+    Some((lines, offscreen, bounds, dx0, dy0, gap_px, [cx, cy], false))
 }
 
 /// Greedy word-wrap fitting lines inside `max_width` pixels.
@@ -225,7 +806,7 @@ fn autofit_layout_ex<F: Font>(
 
     let fits_at = |sz: f32| -> (bool, Vec<String>) {
         let scale = PxScale::from(sz);
-        let lines = wrap_text_spaced(font, scale, text, pad_w, letter_spacing);
+        let (lines, word_ov) = wrap_balanced_rect(font, scale, text, pad_w, letter_spacing);
         let scaled = font.as_scaled(scale);
         let line_h = (scaled.height() * line_spacing).max(sz * 1.05);
         let total_h = line_h * lines.len() as f32;
@@ -233,7 +814,7 @@ fn autofit_layout_ex<F: Font>(
             .iter()
             .map(|l| measure_line_width_spaced(font, scale, l, letter_spacing))
             .fold(0.0f32, f32::max);
-        (total_h <= pad_h + 1.0 && max_line_w <= pad_w + 1.0, lines)
+        (!word_ov && total_h <= pad_h + 1.0 && max_line_w <= pad_w + 1.0, lines)
     };
 
     let mut lo = floor_size.floor() as i32;
@@ -504,6 +1085,7 @@ pub fn render_typeset_ex(
         let mut flat_opts = opts.clone();
         flat_opts.rotation = 0.0;
         flat_opts.vertical_offset = 0.0;
+        flat_opts.bubble_mask = None;
 
         // Allocate generous symmetric offscreen margin so manual font sizes (auto_fit = false)
         // never get clipped along the narrow axis BEFORE rotation.
@@ -574,6 +1156,232 @@ pub fn render_typeset_ex(
         .or_else(|_| FontRef::try_from_slice(font_bytes))
         .map_err(|e| format!("Failed parsing font data: {e}"))?;
     let start_size = requested_size.unwrap_or_else(|| (rect.h as f32 * 0.28).clamp(14.0, 56.0));
+    let stroke_cfg = stroke.map(|(c, r)| (c, r.min(6) as i32));
+    let floor_size = opts.minimum_size.clamp(6.0, 140.0);
+
+    // --- PATH A: Bubble-Mask-Driven Layout (tail-stripped body_mask -> font-relative safe_mask -> balanced DP -> optical centering -> alpha>=32 pixel verification) ---
+    if let Some(ref mask) = opts.bubble_mask {
+        if mask.is_contour() {
+            // Confirm the mask stays viable at least at floor_size before committing to mask mode
+            let min_gap = font_relative_gap(floor_size);
+            let mask_viable = mask
+                .safe_centroid_and_bounds(min_gap)
+                .map(|(_, _, b, cnt)| {
+                    let rect_area = (rect.w.max(1) as f32) * (rect.h.max(1) as f32);
+                    b[2] >= 16 && b[3] >= 14 && (cnt as f32) >= rect_area * 0.12
+                })
+                .unwrap_or(false);
+
+            if mask_viable {
+                if opts.auto_fit {
+                    let ceil_sz = if opts.respect_requested_cap {
+                        start_size.clamp(floor_size, 112.0)
+                    } else {
+                        start_size.max(rect.h as f32).clamp(floor_size, 112.0)
+                    };
+                    let mut lo = floor_size.floor() as i32;
+                    let mut hi = ceil_sz.ceil() as i32;
+                    let mut best_fit: Option<(
+                        f32,
+                        Vec<String>,
+                        RgbaImage,
+                        (u32, u32, u32, u32),
+                        i32,
+                        i32,
+                        f32,
+                        [f32; 2],
+                    )> = None;
+
+                    while lo <= hi {
+                        let mid = lo + (hi - lo) / 2;
+                        let sz = (mid as f32).clamp(floor_size, ceil_sz);
+                        if let Some((lines, off, bounds, dx, dy, gap_px, center, ok)) =
+                            try_layout_in_mask(
+                                &font,
+                                text,
+                                sz,
+                                line_spacing,
+                                color,
+                                stroke_cfg,
+                                opts,
+                                mask,
+                                rect,
+                            )
+                        {
+                            if ok {
+                                best_fit = Some((sz, lines, off, bounds, dx, dy, gap_px, center));
+                                lo = mid + 1;
+                                continue;
+                            }
+                        }
+                        hi = mid - 1;
+                    }
+
+                    if let Some((sz, lines, off, bounds, dx, dy, gap_px, center)) = best_fit {
+                        composite_offscreen_onto_canvas(canvas, &off, dx, dy);
+                        let (min_x, min_y, max_x, max_y) = bounds;
+                        return Ok(TypesetRenderMetrics {
+                            effective_size: sz,
+                            lines,
+                            overflow: false,
+                            content_rect: [
+                                min_x as i32 + dx,
+                                min_y as i32 + dy,
+                                (max_x - min_x + 1) as i32,
+                                (max_y - min_y + 1) as i32,
+                            ],
+                            used_mask: true,
+                            mask_source: mask.mask_source.clone(),
+                            gap_px,
+                            pixel_check_passed: true,
+                            optical_center: center,
+                        });
+                    }
+
+                    // Did not fit inside safe_mask even at minimum_size -> render at floor_size & flag overflow
+                    let gap_px = font_relative_gap(floor_size);
+                    let (cx, cy, safe_bounds, _) = mask
+                        .safe_centroid_and_bounds(gap_px)
+                        .unwrap_or((
+                            rect.x as f32 + rect.w as f32 * 0.5,
+                            rect.y as f32 + rect.h as f32 * 0.5,
+                            [rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32],
+                            0,
+                        ));
+                    let safe_w = (safe_bounds[2] as f32).max(16.0);
+                    let min_scale = PxScale::from(floor_size);
+                    let (lines, _) = wrap_balanced_rect(
+                        &font,
+                        min_scale,
+                        text,
+                        safe_w,
+                        opts.letter_spacing,
+                    );
+                    let (off, maybe_b) = rasterize_lines_offscreen(
+                        &font,
+                        floor_size,
+                        &lines,
+                        line_spacing,
+                        opts.alignment.as_str(),
+                        safe_w,
+                        color,
+                        stroke_cfg,
+                        opts.letter_spacing,
+                    );
+                    let bounds = maybe_b.unwrap_or((0, 0, 0, 0));
+                    let (min_x, min_y, max_x, max_y) = bounds;
+                    let dx = (cx - (min_x + max_x) as f32 * 0.5).round() as i32;
+                    let dy = (cy + opts.vertical_offset - (min_y + max_y) as f32 * 0.5).round() as i32;
+                    let passed = all_ink_inside_safe_mask(&off, bounds, dx, dy, mask, gap_px);
+                    composite_offscreen_onto_canvas(canvas, &off, dx, dy);
+                    return Ok(TypesetRenderMetrics {
+                        effective_size: floor_size,
+                        lines,
+                        overflow: !passed,
+                        content_rect: [
+                            min_x as i32 + dx,
+                            min_y as i32 + dy,
+                            (max_x - min_x + 1) as i32,
+                            (max_y - min_y + 1) as i32,
+                        ],
+                        used_mask: true,
+                        mask_source: mask.mask_source.clone(),
+                        gap_px,
+                        pixel_check_passed: passed,
+                        optical_center: [cx, cy],
+                    });
+                } else {
+                    // Manual font size (`auto_fit = false`) while still bound to mask: wrap to safe_mask and verify pixels
+                    let sz = start_size.clamp(6.0, 144.0);
+                    let gap_px = font_relative_gap(sz);
+                    if let Some((lines, off, bounds, dx, dy, gap_px, center, passed)) =
+                        try_layout_in_mask(
+                            &font,
+                            text,
+                            sz,
+                            line_spacing,
+                            color,
+                            stroke_cfg,
+                            opts,
+                            mask,
+                            rect,
+                        )
+                    {
+                        composite_offscreen_onto_canvas(canvas, &off, dx, dy);
+                        let (min_x, min_y, max_x, max_y) = bounds;
+                        return Ok(TypesetRenderMetrics {
+                            effective_size: sz,
+                            lines,
+                            overflow: !passed,
+                            content_rect: [
+                                min_x as i32 + dx,
+                                min_y as i32 + dy,
+                                (max_x - min_x + 1) as i32,
+                                (max_y - min_y + 1) as i32,
+                            ],
+                            used_mask: true,
+                            mask_source: mask.mask_source.clone(),
+                            gap_px,
+                            pixel_check_passed: passed,
+                            optical_center: center,
+                        });
+                    }
+                    // Even if safe_mask collapsed at manual large size, render centered at body centroid and flag overflow
+                    let (cx, cy, safe_bounds, _) = mask
+                        .safe_centroid_and_bounds(2.0)
+                        .unwrap_or((
+                            rect.x as f32 + rect.w as f32 * 0.5,
+                            rect.y as f32 + rect.h as f32 * 0.5,
+                            [rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32],
+                            0,
+                        ));
+                    let safe_w = (safe_bounds[2] as f32).max(16.0);
+                    let (lines, _) = wrap_balanced_rect(
+                        &font,
+                        PxScale::from(sz),
+                        text,
+                        safe_w,
+                        opts.letter_spacing,
+                    );
+                    let (off, maybe_b) = rasterize_lines_offscreen(
+                        &font,
+                        sz,
+                        &lines,
+                        line_spacing,
+                        opts.alignment.as_str(),
+                        safe_w,
+                        color,
+                        stroke_cfg,
+                        opts.letter_spacing,
+                    );
+                    let bounds = maybe_b.unwrap_or((0, 0, 0, 0));
+                    let (min_x, min_y, max_x, max_y) = bounds;
+                    let dx = (cx - (min_x + max_x) as f32 * 0.5).round() as i32;
+                    let dy = (cy + opts.vertical_offset - (min_y + max_y) as f32 * 0.5).round() as i32;
+                    let passed = all_ink_inside_safe_mask(&off, bounds, dx, dy, mask, gap_px);
+                    composite_offscreen_onto_canvas(canvas, &off, dx, dy);
+                    return Ok(TypesetRenderMetrics {
+                        effective_size: sz,
+                        lines,
+                        overflow: !passed,
+                        content_rect: [
+                            min_x as i32 + dx,
+                            min_y as i32 + dy,
+                            (max_x - min_x + 1) as i32,
+                            (max_y - min_y + 1) as i32,
+                        ],
+                        used_mask: true,
+                        mask_source: mask.mask_source.clone(),
+                        gap_px,
+                        pixel_check_passed: passed,
+                        optical_center: [cx, cy],
+                    });
+                }
+            }
+        }
+    }
+
+    // --- PATH B: Manual-Box / Fallback-Rect Layout (balanced DP rectangular wrap + optical ink centering at alpha>=32) ---
     let pad = opts.padding.max(0.0);
     let pad_w = if pad > 0.0 {
         (rect.w as f32 - pad * 2.0).max(8.0)
@@ -600,7 +1408,7 @@ pub fn render_typeset_ex(
     } else {
         let sz = start_size.clamp(6.0, 144.0);
         let scale = PxScale::from(sz);
-        let ls = wrap_text_spaced(&font, scale, text, pad_w, opts.letter_spacing);
+        let (ls, word_ov) = wrap_balanced_rect(&font, scale, text, pad_w, opts.letter_spacing);
         let scaled = font.as_scaled(scale);
         let lh = (scaled.height() * line_spacing).max(sz * 1.05);
         let th = lh * ls.len() as f32;
@@ -608,62 +1416,61 @@ pub fn render_typeset_ex(
             .iter()
             .map(|l| measure_line_width_spaced(&font, scale, l, opts.letter_spacing))
             .fold(0.0f32, f32::max);
-        (sz, ls, th > pad_h + 1.5 || mw > pad_w + 1.5)
+        (sz, ls, word_ov || th > pad_h + 1.5 || mw > pad_w + 1.5)
     };
 
-    let scale = PxScale::from(size);
-    let scaled = font.as_scaled(scale);
-    let line_h = (scaled.height() * line_spacing).max(size * 1.05);
-    let total_h = line_h * lines.len() as f32;
-    let top_y = rect.y as f32 + ((rect.h as f32 - total_h) * 0.5) + opts.vertical_offset;
-    let start_y = top_y + scaled.ascent();
-
-    let stroke_cfg = stroke.map(|(c, r)| (c, r.min(6) as i32));
-    let mut min_ox = f32::MAX;
-    let mut max_ex = 0.0f32;
-    for (idx, line) in lines.iter().enumerate() {
-        let lw = measure_line_width_spaced(&font, scale, line, opts.letter_spacing);
-        let ox = match opts.alignment.as_str() {
-            "left" => rect.x as f32 + pad,
-            "right" => (rect.x as f32 + rect.w as f32 - pad - lw).max(rect.x as f32),
-            _ => rect.x as f32 + ((rect.w as f32 - lw) * 0.5),
+    let (offscreen, maybe_bounds) = rasterize_lines_offscreen(
+        &font,
+        size,
+        &lines,
+        line_spacing,
+        opts.alignment.as_str(),
+        pad_w,
+        color,
+        stroke_cfg,
+        opts.letter_spacing,
+    );
+    let target_cx = rect.x as f32 + rect.w as f32 * 0.5;
+    let target_cy = rect.y as f32 + rect.h as f32 * 0.5;
+    let (c_rect, pixel_ok) = if let Some((min_x, min_y, max_x, max_y)) = maybe_bounds {
+        let ink_cx = (min_x + max_x) as f32 * 0.5;
+        let ink_cy = (min_y + max_y) as f32 * 0.5;
+        let dx = match opts.alignment.as_str() {
+            "left" => (rect.x as f32 + pad).round() as i32 - min_x as i32,
+            "right" => (rect.x as f32 + rect.w as f32 - pad).round() as i32 - max_x as i32 - 1,
+            _ => (target_cx - ink_cx).round() as i32,
         };
-        if lw > 0.0 {
-            min_ox = min_ox.min(ox);
-            max_ex = max_ex.max(ox + lw);
-        }
-        let by = start_y + idx as f32 * line_h;
-        draw_line_glyphs(
-            canvas,
-            &font,
-            scale,
-            line,
-            ox,
-            by,
-            color,
-            stroke_cfg,
-            opts.letter_spacing,
-        );
-    }
+        let dy = (target_cy + opts.vertical_offset - ink_cy).round() as i32;
+        composite_offscreen_onto_canvas(canvas, &offscreen, dx, dy);
+        let cx0 = min_x as i32 + dx;
+        let cy0 = min_y as i32 + dy;
+        let cw = (max_x - min_x + 1) as i32;
+        let ch = (max_y - min_y + 1) as i32;
+        let inside_box = cx0 >= rect.x as i32 - 1
+            && cy0 >= rect.y as i32 - 1
+            && (cx0 + cw) <= (rect.x + rect.w) as i32 + 1
+            && (cy0 + ch) <= (rect.y + rect.h) as i32 + 1;
+        ([cx0, cy0, cw.max(1), ch.max(1)], inside_box)
+    } else {
+        ([rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32], true)
+    };
 
-    let c_x = if min_ox < f32::MAX {
-        (min_ox.floor() as i32).max(0)
-    } else {
-        rect.x as i32
-    };
-    let c_y = (top_y.floor() as i32).max(0);
-    let c_w = if max_ex > min_ox {
-        (max_ex - min_ox).ceil() as i32
-    } else {
-        rect.w as i32
-    };
-    let c_h = total_h.ceil() as i32;
+    let mask_src = opts
+        .bubble_mask
+        .as_ref()
+        .map(|m| m.mask_source.clone())
+        .unwrap_or_else(|| "manual_box".to_string());
 
     Ok(TypesetRenderMetrics {
         effective_size: size,
         lines,
-        overflow,
-        content_rect: [c_x, c_y, c_w.max(1), c_h.max(1)],
+        overflow: overflow || !pixel_ok,
+        content_rect: c_rect,
+        used_mask: false,
+        mask_source: mask_src,
+        gap_px: pad,
+        pixel_check_passed: !overflow && pixel_ok,
+        optical_center: [target_cx, target_cy],
     })
 }
 
@@ -869,5 +1676,357 @@ mod tests {
             small_m.effective_size,
             big_m.effective_size
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mask_layout_matches_preview_to_export_and_verifies_pixels_with_alpha_threshold() {
+        let Ok(font_path) = resolve_default_font_path(None) else {
+            return;
+        };
+        let font_bytes = std::fs::read(&font_path).unwrap();
+
+        // Build a synthetic 280x320 page containing an oval speech bubble centered at (140, 150)
+        let mut page = image::RgbImage::from_pixel(280, 320, image::Rgb([255, 255, 255]));
+        for y in 0..320i32 {
+            for x in 0..280i32 {
+                let dx = (x - 140) as f32 / 78.0;
+                let dy = (y - 150) as f32 / 102.0;
+                let d = dx * dx + dy * dy;
+                if (0.91..=1.08).contains(&d) {
+                    page.put_pixel(x as u32, y as u32, image::Rgb([15, 15, 15]));
+                }
+            }
+        }
+        let bubble_rect = [64, 50, 152, 200];
+        let mask = crate::server::bubble_fit::extract_bubble_mask(&page, bubble_rect, &[]);
+        assert_eq!(mask.mask_source, "contour");
+
+        let text = "NANAKI! NANTI KAMU TELAT PERGI KE SEKOLAH LHO!!!";
+
+        // 1. Export render (page-space rect & mask)
+        let mut export_canvas = RgbaImage::from_pixel(280, 320, Rgba([0, 0, 0, 0]));
+        let export_opts = TypesetOptions {
+            auto_fit: true,
+            minimum_size: 8.0,
+            alignment: "center".to_string(),
+            padding: 2.0,
+            bubble_mask: Some(mask.clone()),
+            respect_requested_cap: true,
+            ..Default::default()
+        };
+        let export_m = render_typeset_ex(
+            &mut export_canvas,
+            &font_bytes,
+            text,
+            Rect { x: 64, y: 50, w: 152, h: 200 },
+            Some(22.0),
+            [17, 18, 22, 255],
+            None,
+            1.08,
+            &export_opts,
+        )
+        .unwrap();
+
+        assert!(export_m.used_mask, "Mask mode should be active");
+        assert!(export_m.pixel_check_passed && !export_m.overflow, "All ink pixels (alpha >= 32) must fit inside safe_mask");
+        // Verify every single visible ink pixel (alpha >= INK_ALPHA_THRESHOLD) lies inside safe_mask(gap_px)
+        for py in 0..320u32 {
+            for px in 0..280u32 {
+                if export_canvas.get_pixel(px, py).0[3] >= INK_ALPHA_THRESHOLD {
+                    assert!(
+                        mask.is_safe_page(px as i32, py as i32, export_m.gap_px),
+                        "Ink pixel ({px},{py}) fell outside safe_mask(gap={})",
+                        export_m.gap_px
+                    );
+                }
+            }
+        }
+
+        // 2. Preview render (bleed canvas + shifted mask) must match Export BIT-FOR-BIT!
+        let bleed = 70u32;
+        let mut preview_canvas = RgbaImage::from_pixel(152 + bleed * 2, 200 + bleed * 2, Rgba([0, 0, 0, 0]));
+        let shifted = mask.shifted(bleed as i32 - 64, bleed as i32 - 50);
+        let preview_opts = TypesetOptions {
+            bubble_mask: Some(shifted),
+            ..export_opts.clone()
+        };
+        let preview_m = render_typeset_ex(
+            &mut preview_canvas,
+            &font_bytes,
+            text,
+            Rect { x: bleed, y: bleed, w: 152, h: 200 },
+            Some(22.0),
+            [17, 18, 22, 255],
+            None,
+            1.08,
+            &preview_opts,
+        )
+        .unwrap();
+
+        assert_eq!(preview_m.effective_size, export_m.effective_size);
+        assert_eq!(preview_m.lines, export_m.lines);
+        assert_eq!(preview_m.overflow, export_m.overflow);
+        assert_eq!(preview_m.gap_px, export_m.gap_px);
+        // Compare cropped bounding region pixel-for-pixel
+        for dy in 0..200u32 {
+            for dx in 0..152u32 {
+                let ep = export_canvas.get_pixel(64 + dx, 50 + dy).0;
+                let pp = preview_canvas.get_pixel(bleed + dx, bleed + dy).0;
+                assert_eq!(ep, pp, "Preview vs Export pixel mismatch at ({dx},{dy})");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn render_stage1_before_after_4_pages() {
+        let out_dir = PathBuf::from(
+            r"C:\Users\ASUS\.gemini\antigravity\brain\2a48f708-ba14-4ea9-9287-5444aa9c35fa",
+        );
+        let samples = [
+            (
+                "page1",
+                r"C:\Users\ASUS\.gemini\antigravity\brain\2a48f708-ba14-4ea9-9287-5444aa9c35fa\.user_uploaded\media_1797972351282_9b09d07e.jpg",
+            ),
+            (
+                "page2",
+                r"C:\Users\ASUS\.gemini\antigravity\brain\2a48f708-ba14-4ea9-9287-5444aa9c35fa\.user_uploaded\media_1797972351306_3c557683.jpg",
+            ),
+            (
+                "page3",
+                r"C:\Users\ASUS\.gemini\antigravity\brain\2a48f708-ba14-4ea9-9287-5444aa9c35fa\.user_uploaded\media_1797972351340_ebc7aca4.jpg",
+            ),
+            (
+                "page4",
+                r"C:\Users\ASUS\.gemini\antigravity\brain\2a48f708-ba14-4ea9-9287-5444aa9c35fa\.user_uploaded\media_1797972351353_4fd1103f.jpg",
+            ),
+        ];
+
+        let (_, font_bytes, font_index, resolved_fam, _, _) =
+            crate::server::typeset_export_routes::resolve_font_bytes("Komika Text Kaps", 700, false)
+                .expect("font must resolve");
+        eprintln!("[Stage1-Compare] Using font: {resolved_fam}");
+        let font_ref = FontRef::try_from_slice_and_index(&font_bytes, font_index)
+            .or_else(|_| FontRef::try_from_slice(&font_bytes))
+            .unwrap();
+
+        let render_legacy_before = |canvas: &mut RgbaImage, text: &str, rect: Rect, pref_sz: f32| {
+            // Exact pre-Stage-1 behavior: padding = 1..3px, greedy wrap_text_spaced, legacy ascent centering, unconstrained autofit
+            let pad = (rect.w.min(rect.h) as f32 * 0.02).round().clamp(1.0, 3.0);
+            let pad_w = (rect.w as f32 - pad * 2.0).max(8.0);
+            let pad_h = (rect.h as f32 - pad * 2.0).max(8.0);
+            let floor_sz = 8.0f32;
+            let non_ws = text.chars().filter(|c| !c.is_whitespace()).count();
+            let ceil_sz = if non_ws <= 4 {
+                pref_sz.max((pad_w.min(pad_h) * 0.55).clamp(24.0, 72.0)).clamp(floor_sz, 112.0)
+            } else {
+                pad_h.max(pref_sz).clamp(floor_sz, 112.0)
+            };
+            let mut lo = floor_sz as i32;
+            let mut hi = ceil_sz.ceil() as i32;
+            let mut best: Option<(f32, Vec<String>)> = None;
+            while lo <= hi {
+                let mid = lo + (hi - lo) / 2;
+                let sz = (mid as f32).clamp(floor_sz, ceil_sz);
+                let sc = PxScale::from(sz);
+                let lines = wrap_text_spaced(&font_ref, sc, text, pad_w, -0.2);
+                let scaled = font_ref.as_scaled(sc);
+                let lh = (scaled.height() * 0.94).max(sz * 1.05);
+                let th = lh * lines.len() as f32;
+                let mw = lines
+                    .iter()
+                    .map(|l| measure_line_width_spaced(&font_ref, sc, l, -0.2))
+                    .fold(0.0f32, f32::max);
+                if th <= pad_h + 1.0 && mw <= pad_w + 1.0 {
+                    best = Some((sz, lines));
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            let (sz, lines) = best.unwrap_or_else(|| {
+                let sc = PxScale::from(floor_sz);
+                (floor_sz, wrap_text_spaced(&font_ref, sc, text, pad_w, -0.2))
+            });
+            let sc = PxScale::from(sz);
+            let scaled = font_ref.as_scaled(sc);
+            let lh = (scaled.height() * 0.94).max(sz * 1.05);
+            let th = lh * lines.len() as f32;
+            let top_y = rect.y as f32 + (rect.h as f32 - th) * 0.5;
+            let start_y = top_y + scaled.ascent();
+            for (idx, line) in lines.iter().enumerate() {
+                let lw = measure_line_width_spaced(&font_ref, sc, line, -0.2);
+                let ox = rect.x as f32 + (rect.w as f32 - lw) * 0.5;
+                draw_line_glyphs(
+                    canvas,
+                    &font_ref,
+                    sc,
+                    line,
+                    ox,
+                    start_y + idx as f32 * lh,
+                    [17, 18, 22, 255],
+                    None,
+                    -0.2,
+                );
+            }
+        };
+
+        for (tag, img_path) in samples {
+            let p = Path::new(img_path);
+            if !p.is_file() {
+                eprintln!("[Stage1-Compare] Missing sample: {img_path}");
+                continue;
+            }
+            let dyn_img = image::open(p).expect("open sample");
+            let source = dyn_img.to_rgb8();
+            let (w, h) = source.dimensions();
+            let det = crate::ai::ogkalu::detect_text_bubbles_in_image(&dyn_img, false)
+                .expect("ogkalu detect");
+            let raw_rects: Vec<[i32; 4]> = det
+                .boxes
+                .iter()
+                .map(|b| [b.rect.x as i32, b.rect.y as i32, b.rect.w as i32, b.rect.h as i32])
+                .collect();
+
+            // Fit bubbles + OCR text + clean interior
+            let mut fitted_rects = Vec::new();
+            for (i, &r) in raw_rects.iter().enumerate() {
+                let mut sibs = Vec::new();
+                for (j, &o) in raw_rects.iter().enumerate() {
+                    if i != j {
+                        sibs.push(o);
+                    }
+                }
+                let (fr, _, _) = crate::server::bubble_fit::fit_region_to_bubble_shape(&source, r, &sibs);
+                fitted_rects.push(fr);
+            }
+
+            let mut cleaned = source.clone();
+            let mut bubble_items: Vec<([i32; 4], String, BubbleMaskData)> = Vec::new();
+            for (i, (&raw_r, &fit_r)) in raw_rects.iter().zip(fitted_rects.iter()).enumerate() {
+                let x0 = raw_r[0].max(0) as u32;
+                let y0 = raw_r[1].max(0) as u32;
+                let cw = (raw_r[2].max(1) as u32).min(w.saturating_sub(x0));
+                let ch = (raw_r[3].max(1) as u32).min(h.saturating_sub(y0));
+                let crop = image::GenericImageView::view(&source, x0, y0, cw, ch).to_image();
+                let ocr_txt = crate::ai::ppocr::recognize_image(&image::DynamicImage::ImageRgb8(crop))
+                    .map(|o| o.text.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default();
+                if ocr_txt.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
+                    continue;
+                }
+                // Clean text inside bubble
+                let (mask, safe) = crate::server::clean_routes::build_rect_text_mask(&cleaned, fit_r);
+                let (med, is_solid) =
+                    crate::server::clean_routes::analyze_background_ring(&cleaned, &mask, Some(&safe));
+                if is_solid {
+                    crate::server::clean_routes::apply_solid_fill(&mut cleaned, &mask, med);
+                } else if let Ok((inp, chg)) = crate::ai::inpaint::inpaint_lama(&cleaned, &mask) {
+                    if chg > 0 {
+                        cleaned = inp;
+                    }
+                }
+                let sibs: Vec<[i32; 4]> = fitted_rects
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, &r)| r)
+                    .collect();
+                let bmask = crate::server::bubble_fit::extract_bubble_mask(&source, fit_r, &sibs);
+                bubble_items.push((fit_r, ocr_txt, bmask));
+            }
+
+            let pref_sz = ((w.min(h) as f32) * 0.024).round().clamp(16.0, 48.0);
+            let mut before_rgba = image::DynamicImage::ImageRgb8(cleaned.clone()).to_rgba8();
+            let mut after_rgba = image::DynamicImage::ImageRgb8(cleaned.clone()).to_rgba8();
+            let mut debug_rgba = RgbaImage::from_pixel(w, h, Rgba([0, 0, 0, 0]));
+
+            eprintln!("=== {tag} ({w}x{h}, bubbles={}, pref_sz={pref_sz}) ===", bubble_items.len());
+            for (idx, (fit_r, txt, bmask)) in bubble_items.iter().enumerate() {
+                let r = Rect {
+                    x: fit_r[0].max(0) as u32,
+                    y: fit_r[1].max(0) as u32,
+                    w: fit_r[2].max(16) as u32,
+                    h: fit_r[3].max(16) as u32,
+                };
+                render_legacy_before(&mut before_rgba, txt, r, pref_sz);
+
+                let opts = TypesetOptions {
+                    font_index,
+                    auto_fit: true,
+                    minimum_size: 8.0,
+                    alignment: "center".to_string(),
+                    padding: 2.0,
+                    letter_spacing: -0.2,
+                    vertical_offset: 0.0,
+                    rotation: 0.0,
+                    bubble_mask: Some(bmask.clone()),
+                    respect_requested_cap: bmask.is_contour(),
+                };
+                let m = render_typeset_ex(
+                    &mut after_rgba,
+                    &font_bytes,
+                    txt,
+                    r,
+                    Some(pref_sz),
+                    [17, 18, 22, 255],
+                    None,
+                    1.05,
+                    &opts,
+                )
+                .unwrap();
+
+                if bmask.is_contour() {
+                    let scol = if m.pixel_check_passed && !m.overflow {
+                        [57, 220, 20, 230]
+                    } else {
+                        [255, 45, 45, 240]
+                    };
+                    bmask.draw_debug_contours(&mut debug_rgba, m.gap_px, [0, 195, 255, 210], scol);
+                }
+                let cx = m.optical_center[0].round() as i32;
+                let cy = m.optical_center[1].round() as i32;
+                for d in -6..=6 {
+                    if cx + d >= 0 && cx + d < w as i32 && cy >= 0 && cy < h as i32 {
+                        debug_rgba.put_pixel((cx + d) as u32, cy as u32, Rgba([255, 165, 0, 255]));
+                    }
+                    if cy + d >= 0 && cy + d < h as i32 && cx >= 0 && cx < w as i32 {
+                        debug_rgba.put_pixel(cx as u32, (cy + d) as u32, Rgba([255, 165, 0, 255]));
+                    }
+                }
+                eprintln!(
+                    "  B{:02}: src={:<18} used_mask={:<5} sz={:>4.1} gap={:>4.1} ok={:<5} ovf={:<5} lines={:?}",
+                    idx + 1,
+                    m.mask_source,
+                    m.used_mask,
+                    m.effective_size,
+                    m.gap_px,
+                    m.pixel_check_passed,
+                    m.overflow,
+                    m.lines
+                );
+            }
+
+            // Build 3-column composite: [BEFORE | AFTER | AFTER + DEBUG]
+            let mut after_debug = after_rgba.clone();
+            composite_offscreen_onto_canvas(&mut after_debug, &debug_rgba, 0, 0);
+            let gap_col = 16u32;
+            let comp_w = w * 3 + gap_col * 2;
+            let mut comp = RgbaImage::from_pixel(comp_w, h, Rgba([24, 26, 32, 255]));
+            image::imageops::overlay(&mut comp, &before_rgba, 0, 0);
+            image::imageops::overlay(&mut comp, &after_rgba, (w + gap_col) as i64, 0);
+            image::imageops::overlay(&mut comp, &after_debug, (w * 2 + gap_col * 2) as i64, 0);
+
+            // Resize to reasonable width (~1800px) so it's crisp and fast to inspect
+            let out_rgb = image::DynamicImage::ImageRgba8(comp).to_rgb8();
+            let scale_w = 1800u32.min(comp_w);
+            let scale_h = ((h as f64 * scale_w as f64) / comp_w as f64).round() as u32;
+            let resized = image::imageops::resize(&out_rgb, scale_w, scale_h, image::imageops::FilterType::Triangle);
+            let out_path = out_dir.join(format!("stage1_compare_{tag}.png"));
+            resized.save(&out_path).expect("save comparison png");
+            eprintln!("[Stage1-Compare] Saved {}", out_path.display());
+        }
     }
 }

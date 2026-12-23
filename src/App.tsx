@@ -39,7 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { MangaCleanLogo } from './components/YuchiCleanIcons';
-import { Api, ApiError, type ChapterState, type DetectionMode, type Dialogue, type ExportPreflight, type Job, type PageComposition, type Preview, type State, type TextRegion, connect, pickExportDirectory } from './api';
+import { Api, ApiError, type ChapterState, type DetectionMode, type Dialogue, type ExportPreflight, type Job, type PageComposition, type Preview, type State, type TextRegion, type TypographyDebugOverlay, connect, pickExportDirectory } from './api';
 import { ChapterNavigator, type PageRailStat } from './components/ChapterNavigator';
 import { AtelierHomeScreen } from './components/AtelierHomeScreen';
 import { addOrUpdateRecentProject, updateProjectInfo, createThumbnailDataUrl } from './utils/recentProjectsStorage';
@@ -285,6 +285,8 @@ export default function App() {
   const [protectBubbleBorder, setProtectBubbleBorder] = useState(true);
   const [manualBridgeOpen, setManualBridgeOpen] = useState(false);
   const [manualBridgeToast, setManualBridgeToast] = useState<{ batchId: string; appliedCount: number; skippedExistingCount: number } | null>(null);
+  const [showDebugOverlay, setShowDebugOverlay] = useState(false);
+  const [debugOverlay, setDebugOverlay] = useState<TypographyDebugOverlay | null>(null);
 
   const fileInput = useRef<HTMLInputElement>(null);
   const completedJob = useRef<string | null>(null);
@@ -1604,6 +1606,26 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (!showDebugOverlay || !api || !document?.pageId) {
+      setDebugOverlay(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void api
+        .get<TypographyDebugOverlay>('/v1/typography/debug-overlay')
+        .then(res => {
+          if (!cancelled) setDebugOverlay(res);
+        })
+        .catch(() => {});
+    }, 60);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [showDebugOverlay, api, document?.pageId, document?.revision, typographyLive.layers]);
+
   const currentBubbleNumber = active && document ? document.bubbles.indexOf(active) + 1 : null;
   const overflowIds = useMemo(() => {
     const ids = new Set<string>();
@@ -1612,10 +1634,9 @@ export default function App() {
     for (const rawDlg of document.dialogues) {
       const d = typographyLive.drafts[rawDlg.id] ?? rawDlg;
       if (!d.visible || !d.text.trim()) continue;
-      const isLive = Boolean(typographyLive.drafts[rawDlg.id] || typographyLive.loading[rawDlg.id]);
       const layer = typographyLive.layers[d.id];
       let overflowing: boolean;
-      if (!isLive && layer) {
+      if (layer) {
         overflowing = Boolean(layer.overflow);
       } else {
         const parentBubble = d.bubble_id && d.auto_fit ? bubbleById.get(d.bubble_id) : undefined;
@@ -2771,6 +2792,9 @@ export default function App() {
                     onCanvasHud={onCanvasHudNode}
                     onPaintActiveChange={setIsPaintingStroke}
                     typography={{ session: typography, dialogues: cachedPreview ? [] : document.dialogues ?? [], selected: selectedDialogueId, visible: !cachedPreview && showTypography, coverText: composition.text_mode === 'overlay', onSelect: selectDialogue, onEdit: selectDialogue }}
+                    debugOverlay={debugOverlay}
+                    showDebugOverlay={showDebugOverlay}
+                    onToggleDebugOverlay={() => setShowDebugOverlay(v => !v)}
                     interaction={interaction}
                     editable={Boolean(api) && !pendingPageId && !busy && !running && !textEditor}
                     showRegions={showRegions}

@@ -101,6 +101,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/translation/manual/undo", post(ocr_translate_routes::manual_bridge_undo))
         // Langkah 5: Typesetting, Composition, Layers, Save .yui & Export Studio
         .route("/v1/typography/preview", post(typeset_export_routes::typography_preview))
+        .route("/v1/typography/debug-overlay", get(typeset_export_routes::typography_debug_overlay))
         .route("/v1/dialogues", post(typeset_export_routes::create_dialogue))
         .route("/v1/dialogues/auto-fit-batch", post(typeset_export_routes::auto_fit_dialogues_batch))
         .route("/v1/dialogues/{identifier}", post(typeset_export_routes::update_dialogue))

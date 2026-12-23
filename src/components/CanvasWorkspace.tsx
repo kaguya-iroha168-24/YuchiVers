@@ -8,7 +8,7 @@ import { TypographyOverlay } from './Typography';
 import type { TypographySession } from '../ui/typography';
 import type { RegionInteraction, RegionRect } from '../ui/regionEditing';
 import { ChevronsLeftRight, Maximize, ZoomIn, ZoomOut } from 'lucide-react';
-import type { Bubble, DetectionMode, TextRegion, Dialogue } from '../api';
+import type { Bubble, DetectionMode, TextRegion, Dialogue, TypographyDebugOverlay } from '../api';
 import { ViewportController, fitScale, imageOffset, roundedImageRect, toImage, visibleImageRect, zoomAt, type Point, type ViewMode } from '../ui/viewport';
 import { getCanvasTheme } from '../ui/canvasTheme';
 
@@ -80,11 +80,15 @@ export function FloatingCanvasToolbar({
   controller,
   pcdStage = 'final',
   onPcdStage,
+  showDebugOverlay = false,
+  onToggleDebugOverlay,
 }: {
   controller: ViewportController;
   boxOps?: ReactNode;
   pcdStage?: PcdStage;
   onPcdStage?: (stage: PcdStage) => void;
+  showDebugOverlay?: boolean;
+  onToggleDebugOverlay?: () => void;
 }) {
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const { scale } = useSyncExternalStore(controller.subscribeMetrics, controller.getMetrics, controller.getMetrics);
@@ -138,6 +142,23 @@ export function FloatingCanvasToolbar({
                 {s.label}
               </button>
             ))}
+          </div>
+        </>
+      )}
+
+      {onToggleDebugOverlay && (
+        <>
+          <div className="pill-separator" />
+          <div className="pill-group" role="group" aria-label="Typeset Debug Mask Overlay">
+            <button
+              type="button"
+              className={`pill-btn ${showDebugOverlay ? 'active' : ''}`}
+              title="Tampilkan Debug Overlay (body_mask cyan, safe_mask hijau/merah, kategori & rasio)"
+              aria-pressed={showDebugOverlay}
+              onClick={onToggleDebugOverlay}
+            >
+              Debug
+            </button>
           </div>
         </>
       )}
@@ -213,6 +234,8 @@ type PaneProps = {
   onBrushRadiusChange?: (radius: number) => void; onSampleColor?: (rgb: [number, number, number]) => void;
   onPaintActiveChange?: (active: boolean) => void;
   typography: { session: TypographySession; dialogues: Dialogue[]; selected: string | null; visible: boolean; coverText?: boolean; onSelect: (id: string) => void; onEdit: (id: string) => void };
+  debugOverlay?: TypographyDebugOverlay | null;
+  showDebugOverlay?: boolean;
 };
 
 function samplePixelFromImage(img: HTMLImageElement | null, x: number, y: number): [number, number, number] | null {
@@ -674,6 +697,51 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
             </div>
           )}
 
+          {props.source === 'editing' && props.showDebugOverlay && props.debugOverlay && !view.peek && (
+            <div
+              className="typography-overlay-clip"
+              aria-label="Typeset Debug Mask Overlay"
+              style={{ pointerEvents: 'none', zIndex: 8 }}
+            >
+              <img
+                src={`data:image/png;base64,${props.debugOverlay.png}`}
+                alt=""
+                draggable={false}
+                style={{
+                  position: 'absolute',
+                  left: offset.x,
+                  top: offset.y,
+                  width: props.debugOverlay.width * scale,
+                  height: props.debugOverlay.height * scale,
+                  pointerEvents: 'none',
+                  userSelect: 'none',
+                }}
+              />
+              {props.debugOverlay.items.map(item => (
+                <div
+                  key={item.id}
+                  style={{
+                    position: 'absolute',
+                    left: offset.x + item.rect[0] * scale,
+                    top: Math.max(4, offset.y + item.rect[1] * scale - 18),
+                    background: item.overflow ? 'rgba(180, 28, 28, 0.9)' : 'rgba(15, 23, 34, 0.86)',
+                    color: item.overflow ? '#FFE4E4' : '#7BF2FF',
+                    border: `1px solid ${item.overflow ? '#FF5A5F' : '#00D4FF'}`,
+                    borderRadius: 4,
+                    padding: '1px 5px',
+                    fontSize: 10,
+                    lineHeight: '14px',
+                    fontFamily: 'var(--font-mono, monospace)',
+                    whiteSpace: 'nowrap',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  {item.mode === 'mask' ? `MASK(${item.maskSource === 'screentone_contour' ? 'tone' : 'cnt'})` : 'BOX'} · {Math.round(item.effectiveSize)}px · gap {item.gapPx}px · {item.category} · r:{item.ratio !== null ? item.ratio.toFixed(2) : '—'} · {item.pixelCheckPassed && !item.overflow ? 'OK' : 'OVF'}
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Curtain Wipe Sharp Divider + Neutral Circular Handle + Panel-Bounded Labels */}
           {props.onion && (
             <>
@@ -769,6 +837,9 @@ export function CanvasWorkspace(props: {
   verticalToolDock?: ReactNode;
   onCanvasHud?: ReactNode;
   typography: PaneProps['typography'];
+  debugOverlay?: TypographyDebugOverlay | null;
+  showDebugOverlay?: boolean;
+  onToggleDebugOverlay?: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const size = useSize(host);
@@ -873,6 +944,8 @@ export function CanvasWorkspace(props: {
         maskOnly={activeStage === 'mask'}
         showMask={activeStage === 'mask' ? true : props.showMask}
         typography={rightTypography}
+        debugOverlay={props.debugOverlay}
+        showDebugOverlay={props.showDebugOverlay}
         onion={view.mode === 'onion'}
         onBrush={props.onBrush}
       />
@@ -888,7 +961,14 @@ export function CanvasWorkspace(props: {
 
       {props.onCanvasHud}
 
-      <FloatingCanvasToolbar controller={props.controller} boxOps={qol?.boxOpsNode} pcdStage={activeStage} onPcdStage={props.onPcdStage} />
+      <FloatingCanvasToolbar
+        controller={props.controller}
+        boxOps={qol?.boxOpsNode}
+        pcdStage={activeStage}
+        onPcdStage={props.onPcdStage}
+        showDebugOverlay={props.showDebugOverlay}
+        onToggleDebugOverlay={props.onToggleDebugOverlay}
+      />
     </div>
   );
 }

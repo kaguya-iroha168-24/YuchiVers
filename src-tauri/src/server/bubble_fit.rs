@@ -2,8 +2,353 @@
 //! adaptive corner radius) plus non-lexical dot/ellipsis bubble detection so vertical `⋮⋮⋮⋮` / `......?`
 //! manga art is preserved untouched instead of erased into empty bubbles.
 
-use image::RgbImage;
+use image::{RgbImage, Rgba, RgbaImage};
 use std::collections::VecDeque;
+
+/// Tail-stripped bubble interior mask with exact 2D Euclidean distance to the nearest bubble wall.
+/// Used identically by `/v1/typography/preview`, export rendering, and the Debug Mask overlay.
+#[derive(Debug, Clone)]
+pub struct BubbleMaskData {
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub width: usize,
+    pub height: usize,
+    /// Exact Euclidean distance in pixels from each interior pixel to the nearest wall/outside pixel.
+    /// `0.0` means outside `body_mask`.
+    pub dist_to_wall: Vec<f32>,
+    /// `"contour"` | `"screentone_contour"` | `"fallback_rect"`
+    pub mask_source: String,
+}
+
+impl BubbleMaskData {
+    pub fn fallback(rect: [i32; 4]) -> Self {
+        Self {
+            origin_x: rect[0],
+            origin_y: rect[1],
+            width: 0,
+            height: 0,
+            dist_to_wall: Vec::new(),
+            mask_source: "fallback_rect".to_string(),
+        }
+    }
+
+    pub fn is_contour(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && (self.mask_source == "contour" || self.mask_source == "screentone_contour")
+    }
+
+    pub fn shifted(&self, dx: i32, dy: i32) -> Self {
+        Self {
+            origin_x: self.origin_x + dx,
+            origin_y: self.origin_y + dy,
+            width: self.width,
+            height: self.height,
+            dist_to_wall: self.dist_to_wall.clone(),
+            mask_source: self.mask_source.clone(),
+        }
+    }
+
+    #[inline]
+    pub fn dist_at_page(&self, px: i32, py: i32) -> f32 {
+        let lx = px - self.origin_x;
+        let ly = py - self.origin_y;
+        if lx < 0 || ly < 0 || (lx as usize) >= self.width || (ly as usize) >= self.height {
+            return 0.0;
+        }
+        self.dist_to_wall[ly as usize * self.width + lx as usize]
+    }
+
+    #[inline]
+    pub fn is_safe_page(&self, px: i32, py: i32, gap_px: f32) -> bool {
+        self.dist_at_page(px, py) >= gap_px.max(0.5)
+    }
+
+    /// Compute optical centroid `(cx, cy)`, tight bounding rect `[x, y, w, h]`, and pixel count
+    /// of `safe_mask = { p | dist_to_wall[p] >= gap_px }`.
+    pub fn safe_centroid_and_bounds(&self, gap_px: f32) -> Option<(f32, f32, [i32; 4], usize)> {
+        if !self.is_contour() {
+            return None;
+        }
+        let thr = gap_px.max(0.5);
+        let mut sum_x = 0.0f64;
+        let mut sum_y = 0.0f64;
+        let mut count = 0usize;
+        let mut min_x = usize::MAX;
+        let mut min_y = usize::MAX;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+
+        for y in 0..self.height {
+            let row = y * self.width;
+            for x in 0..self.width {
+                if self.dist_to_wall[row + x] >= thr {
+                    sum_x += x as f64;
+                    sum_y += y as f64;
+                    count += 1;
+                    if x < min_x {
+                        min_x = x;
+                    }
+                    if x > max_x {
+                        max_x = x;
+                    }
+                    if y < min_y {
+                        min_y = y;
+                    }
+                    if y > max_y {
+                        max_y = y;
+                    }
+                }
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        let cx = self.origin_x as f32 + (sum_x / count as f64) as f32;
+        let cy = self.origin_y as f32 + (sum_y / count as f64) as f32;
+        let bounds = [
+            self.origin_x + min_x as i32,
+            self.origin_y + min_y as i32,
+            (max_x - min_x + 1) as i32,
+            (max_y - min_y + 1) as i32,
+        ];
+        Some((cx, cy, bounds, count))
+    }
+
+    /// Contiguous horizontal safe span `[left_x, right_x]` (page coordinates) at `page_y`
+    /// containing `center_x` (falls back to the widest run on that row if `center_x` sits slightly outside).
+    pub fn row_safe_span_around(
+        &self,
+        page_y: i32,
+        center_x: f32,
+        gap_px: f32,
+    ) -> Option<(f32, f32)> {
+        if !self.is_contour() {
+            return None;
+        }
+        let ly = page_y - self.origin_y;
+        if ly < 0 || (ly as usize) >= self.height {
+            return None;
+        }
+        let row = ly as usize * self.width;
+        let thr = gap_px.max(0.5);
+        let cx_local = center_x - self.origin_x as f32;
+
+        let mut best_containing: Option<(usize, usize)> = None;
+        let mut best_widest: Option<(usize, usize)> = None;
+        let mut x = 0usize;
+        while x < self.width {
+            if self.dist_to_wall[row + x] < thr {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < self.width && self.dist_to_wall[row + x] >= thr {
+                x += 1;
+            }
+            let end = x; // exclusive
+            if (start as f32) <= cx_local && cx_local <= (end as f32) {
+                best_containing = Some((start, end));
+                break;
+            }
+            if best_widest.map(|(bs, be)| end - start > be - bs).unwrap_or(true) {
+                best_widest = Some((start, end));
+            }
+        }
+        let (s, e) = best_containing.or(best_widest)?;
+        Some((self.origin_x as f32 + s as f32, self.origin_x as f32 + e as f32))
+    }
+
+    /// Render crisp 1–2px outlines of `body_mask` and `safe_mask(gap_px)` onto a transparent debug overlay.
+    pub fn draw_debug_contours(
+        &self,
+        canvas: &mut RgbaImage,
+        gap_px: f32,
+        body_color: [u8; 4],
+        safe_color: [u8; 4],
+    ) {
+        if !self.is_contour() {
+            return;
+        }
+        let (cw, ch) = canvas.dimensions();
+        let thr = gap_px.max(0.5);
+        let at_body = |x: isize, y: isize| -> bool {
+            if x < 0 || y < 0 || (x as usize) >= self.width || (y as usize) >= self.height {
+                return false;
+            }
+            self.dist_to_wall[y as usize * self.width + x as usize] > 0.0
+        };
+        let at_safe = |x: isize, y: isize| -> bool {
+            if x < 0 || y < 0 || (x as usize) >= self.width || (y as usize) >= self.height {
+                return false;
+            }
+            self.dist_to_wall[y as usize * self.width + x as usize] >= thr
+        };
+
+        for y in 0..self.height {
+            let py = self.origin_y + y as i32;
+            if py < 0 || py >= ch as i32 {
+                continue;
+            }
+            for x in 0..self.width {
+                let px = self.origin_x + x as i32;
+                if px < 0 || px >= cw as i32 {
+                    continue;
+                }
+                let xi = x as isize;
+                let yi = y as isize;
+                let d = self.dist_to_wall[y * self.width + x];
+                if d > 0.0 {
+                    let body_edge = !at_body(xi - 1, yi)
+                        || !at_body(xi + 1, yi)
+                        || !at_body(xi, yi - 1)
+                        || !at_body(xi, yi + 1);
+                    if body_edge {
+                        canvas.put_pixel(px as u32, py as u32, Rgba(body_color));
+                    }
+                }
+                if d >= thr {
+                    let safe_edge = !at_safe(xi - 1, yi)
+                        || !at_safe(xi + 1, yi)
+                        || !at_safe(xi, yi - 1)
+                        || !at_safe(xi, yi + 1);
+                    if safe_edge {
+                        canvas.put_pixel(px as u32, py as u32, Rgba(safe_color));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Felzenszwalb & Huttenlocher exact 1D squared Euclidean distance transform.
+fn edt_1d(f: &[f32], out: &mut [f32]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let mut v = vec![0usize; n];
+    let mut z = vec![0.0f32; n + 1];
+    let mut k = 0usize;
+    v[0] = 0;
+    z[0] = f32::NEG_INFINITY;
+    z[1] = f32::INFINITY;
+
+    for q in 1..n {
+        let mut s;
+        loop {
+            let r = v[k];
+            let fq = f[q];
+            let fr = f[r];
+            s = ((fq + (q * q) as f32) - (fr + (r * r) as f32)) / (2.0 * (q as f32 - r as f32));
+            if s <= z[k] {
+                if k == 0 {
+                    break;
+                }
+                k -= 1;
+            } else {
+                break;
+            }
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = f32::INFINITY;
+    }
+
+    let mut idx = 0usize;
+    for q in 0..n {
+        let qf = q as f32;
+        while z[idx + 1] < qf {
+            idx += 1;
+        }
+        let d = qf - v[idx] as f32;
+        out[q] = d * d + f[v[idx]];
+    }
+}
+
+/// Exact 2D Euclidean distance transform from every `mask[i] > 0` pixel to the nearest `0` pixel
+/// (including the grid outer boundary so edge-cut panel borders act as walls).
+pub(crate) fn compute_edt_2d(mask: &[u8], w: usize, h: usize) -> Vec<f32> {
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    const INF: f32 = 1.0e12;
+    // Pad by 1 pixel of `0` on all 4 sides so image/ROI edges count as distance-0 boundaries.
+    let pw = w + 2;
+    let ph = h + 2;
+    let mut grid = vec![0.0f32; pw * ph];
+    for y in 0..h {
+        for x in 0..w {
+            if mask[y * w + x] > 0 {
+                grid[(y + 1) * pw + (x + 1)] = INF;
+            }
+        }
+    }
+
+    // Pass 1: columns
+    let mut col_in = vec![0.0f32; ph];
+    let mut col_out = vec![0.0f32; ph];
+    for x in 0..pw {
+        for y in 0..ph {
+            col_in[y] = grid[y * pw + x];
+        }
+        edt_1d(&col_in, &mut col_out);
+        for y in 0..ph {
+            grid[y * pw + x] = col_out[y];
+        }
+    }
+
+    // Pass 2: rows
+    let mut row_out = vec![0.0f32; pw];
+    let mut dist = vec![0.0f32; w * h];
+    for y in 0..h {
+        let row_slice = &grid[(y + 1) * pw..(y + 2) * pw];
+        edt_1d(row_slice, &mut row_out);
+        for x in 0..w {
+            let sq = row_out[x + 1];
+            dist[y * w + x] = if mask[y * w + x] > 0 && sq < INF * 0.5 {
+                sq.sqrt()
+            } else {
+                0.0
+            };
+        }
+    }
+    dist
+}
+
+fn box_blur_gray(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+    if radius == 0 || w == 0 || h == 0 {
+        return src.to_vec();
+    }
+    let mut horiz = vec![0u32; w * h];
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius).min(w - 1);
+            let mut sum = 0u32;
+            for xx in x0..=x1 {
+                sum += src[row + xx] as u32;
+            }
+            horiz[row + x] = sum / ((x1 - x0 + 1) as u32);
+        }
+    }
+    let mut out = vec![0u8; w * h];
+    for y in 0..h {
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius).min(h - 1);
+        let cnt = (y1 - y0 + 1) as u32;
+        for x in 0..w {
+            let mut sum = 0u32;
+            for yy in y0..=y1 {
+                sum += horiz[yy * w + x];
+            }
+            out[y * w + x] = (sum / cnt).min(255) as u8;
+        }
+    }
+    out
+}
 
 fn rgb_luma(r: u8, g: u8, b: u8) -> u8 {
     ((0.299 * r as f32) + (0.587 * g as f32) + (0.114 * b as f32))
@@ -663,6 +1008,305 @@ pub(crate) fn fit_region_to_bubble_shape(
     }
 }
 
+/// Extract the tail-stripped interior bubble mask (`body_mask`) and its exact 2D Euclidean
+/// distance map (`dist_to_wall`) from the ORIGINAL uncleaned manga page (`page.source`).
+/// Handles:
+/// - Standard white speech bubbles & rectangular narration boxes (`"contour"`)
+/// - Screentone / halftone-filled bubbles via 5x5 pre-blur wall extraction (`"screentone_contour"`)
+/// - Double / joined bubbles via Voronoi half-plane pixel splitting against `sibling_rects`
+/// - Borderless / free-text areas (`"fallback_rect"`)
+pub(crate) fn extract_bubble_mask(
+    img: &RgbImage,
+    rect: [i32; 4],
+    sibling_rects: &[[i32; 4]],
+) -> BubbleMaskData {
+    let [x, y, w, h] = rect;
+    let min_dim = w.min(h);
+    if min_dim < 12 {
+        return BubbleMaskData::fallback(rect);
+    }
+    let (img_w, img_h) = img.dimensions();
+    let pad = ((w.max(h) as f32 * 0.65) as i32).clamp(48, 140);
+    let x0 = (x - pad).max(0);
+    let y0 = (y - pad).max(0);
+    let x1 = (x + w + pad).min(img_w as i32);
+    let y1 = (y + h + pad).min(img_h as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return BubbleMaskData::fallback(rect);
+    }
+    let rw = (x1 - x0) as usize;
+    let rh = (y1 - y0) as usize;
+    let rx0 = (x - x0).max(0) as usize;
+    let ry0 = (y - y0).max(0) as usize;
+    let rx1 = (rx0 + w as usize).min(rw);
+    let ry1 = (ry0 + h as usize).min(rh);
+
+    let mut gray = vec![255u8; rw * rh];
+    let mut bright_inner = 0usize;
+    let mut inner_total = 0usize;
+    for yy in 0..rh {
+        for xx in 0..rw {
+            let p = img.get_pixel((x0 as usize + xx) as u32, (y0 as usize + yy) as u32);
+            let l = rgb_luma(p[0], p[1], p[2]);
+            gray[yy * rw + xx] = l;
+            if xx >= rx0 && xx < rx1 && yy >= ry0 && yy < ry1 {
+                inner_total += 1;
+                if l >= 205 {
+                    bright_inner += 1;
+                }
+            }
+        }
+    }
+    let bright_frac = if inner_total > 0 {
+        bright_inner as f32 / inner_total as f32
+    } else {
+        0.0
+    };
+
+    let cy_c = (ry0 + (h as usize) / 2).min(rh - 1);
+    let cx_c = (rx0 + (w as usize) / 2).min(rw - 1);
+    let max_comp_area = ((12.0 * (w as f32) * (h as f32)) as usize).max(120_000);
+    let roi_area = (rw * rh) as f32;
+
+    let try_extract_cavity = |work_gray: &[u8], ink_thresh: u8, dilate_radii: &[usize]| -> Option<(Vec<u8>, (usize, usize, usize, usize, usize))> {
+        let ink: Vec<u8> = work_gray
+            .iter()
+            .map(|&g| if g < ink_thresh { 255 } else { 0 })
+            .collect();
+        let (labels, stats) = connected_components_8(&ink, rw, rh);
+        let mut is_struct = vec![false; stats.len()];
+        for (lbl, &(cx, cy, cw, ch, area)) in stats.iter().enumerate().skip(1) {
+            let touches_outer = cx == 0 || cy == 0 || cx + cw >= rw || cy + ch >= rh;
+            let out_l = rx0.saturating_sub(cx);
+            let out_r = (cx + cw).saturating_sub(rx1);
+            let out_t = ry0.saturating_sub(cy);
+            let out_b = (cy + ch).saturating_sub(ry1);
+            let outside = out_l.max(out_r).max(out_t).max(out_b);
+            let is_long = (cw as f32 >= 0.72 * w as f32) || (ch as f32 >= 0.72 * h as f32);
+            if touches_outer
+                || outside >= 8
+                || (is_long && outside >= 3)
+                || (area as f32 > 0.35 * roi_area)
+            {
+                is_struct[lbl] = true;
+            }
+        }
+        let struct_mask: Vec<u8> = labels
+            .iter()
+            .map(|&l| if l > 0 && is_struct[l as usize] { 255 } else { 0 })
+            .collect();
+
+        for &radius in dilate_radii {
+            let wall = dilate_square(&struct_mask, rw, rh, radius);
+            let open_space: Vec<u8> = wall.iter().map(|&v| if v == 0 { 255 } else { 0 }).collect();
+            let (clabels, cstats) = connected_components_8(&open_space, rw, rh);
+            let mut center_lbl = clabels[cy_c * rw + cx_c];
+            if center_lbl == 0 {
+                let mut counts: std::collections::HashMap<i32, usize> =
+                    std::collections::HashMap::new();
+                for yy in ry0..ry1 {
+                    for xx in rx0..rx1 {
+                        let l = clabels[yy * rw + xx];
+                        if l > 0 {
+                            *counts.entry(l).or_insert(0) += 1;
+                        }
+                    }
+                }
+                if let Some((&best_l, _)) = counts.iter().max_by_key(|(_, &c)| c) {
+                    center_lbl = best_l;
+                } else {
+                    continue;
+                }
+            }
+            let st = cstats[center_lbl as usize];
+            let comp: Vec<u8> = clabels
+                .iter()
+                .map(|&l| if l == center_lbl { 255 } else { 0 })
+                .collect();
+            let touch_top = (0..rw).any(|xx| comp[xx] > 0) as usize;
+            let touch_bot = (0..rw).any(|xx| comp[(rh - 1) * rw + xx] > 0) as usize;
+            let touch_left = (0..rh).any(|yy| comp[yy * rw] > 0) as usize;
+            let touch_right = (0..rh).any(|yy| comp[yy * rw + (rw - 1)] > 0) as usize;
+            let edge_touches = touch_top + touch_bot + touch_left + touch_right;
+            // Allow up to 2 touching ROI edges (e.g. half-cut bubble at panel corner), reject open leaks
+            if edge_touches <= 2 && st.4 <= max_comp_area && st.2 >= 16 && st.3 >= 16 {
+                // Verify the cavity actually encloses a meaningful share of the text box
+                let mut covered = 0usize;
+                for yy in ry0..ry1 {
+                    for xx in rx0..rx1 {
+                        if comp[yy * rw + xx] > 0 {
+                            covered += 1;
+                        }
+                    }
+                }
+                if covered as f32 >= 0.45 * inner_total.max(1) as f32 {
+                    return Some((comp, st));
+                }
+            }
+        }
+        None
+    };
+
+    // Stage 1: standard bright speech bubble (radii 1..=3 closes tiny 1-4px outline gaps)
+    let mut source_tag = "contour";
+    let mut cavity = if bright_frac >= 0.45 {
+        try_extract_cavity(&gray, 175, &[1, 2, 3])
+    } else {
+        None
+    };
+
+    // Stage 2: screentone / halftone-filled bubble fallback via 5x5 box blur wall extraction
+    if cavity.is_none() {
+        let blurred = box_blur_gray(&gray, rw, rh, 2);
+        if let Some(found) = try_extract_cavity(&blurred, 118, &[1, 2, 3]) {
+            source_tag = "screentone_contour";
+            cavity = Some(found);
+        }
+    }
+
+    let Some((matched_comp, (_bx_c, _by_c, bw_c, bh_c, comp_area))) = cavity else {
+        return BubbleMaskData::fallback(rect);
+    };
+
+    // Strip speech tail with morphological opening (keep sharp rectangles intact)
+    let rectangularity = comp_area as f32 / (bw_c * bh_c).max(1) as f32;
+    let mut body_mask = matched_comp;
+    if rectangularity < 0.89 {
+        let tk = ((bw_c.min(bh_c) / 4) | 1).clamp(5, 19);
+        let core = morph_open_ellipse(&body_mask, rw, rh, tk);
+        let (core_labels, core_stats) = connected_components_8(&core, rw, rh);
+        let seed_lbl = core_labels[cy_c * rw + cx_c];
+        let picked = if seed_lbl > 0 {
+            Some((seed_lbl as usize, core_stats[seed_lbl as usize]))
+        } else {
+            core_stats
+                .iter()
+                .enumerate()
+                .skip(1)
+                .max_by_key(|(_, s)| s.4)
+                .map(|(i, &s)| (i, s))
+        };
+        if let Some((best_lbl, st)) = picked {
+            if st.4 as f32 >= 0.45 * comp_area as f32 {
+                body_mask = core_labels
+                    .iter()
+                    .map(|&l| if l == best_lbl as i32 { 255 } else { 0 })
+                    .collect();
+            }
+        }
+    }
+
+    // Pixel-level double-bubble splitting against sibling_rects (Voronoi half-plane + keep seed lobe)
+    if !sibling_rects.is_empty() {
+        let ax = x as f32 + w as f32 * 0.5;
+        let ay = y as f32 + h as f32 * 0.5;
+        let mut modified = false;
+        for &sib in sibling_rects {
+            let [sx, sy, sw, sh] = sib;
+            if sw <= 0 || sh <= 0 {
+                continue;
+            }
+            // Skip self / strongly overlapping sibling
+            if rect_overlap(rect, sib).1 >= 0.35 {
+                continue;
+            }
+            // Only split against nearby siblings intersecting the ROI
+            if sx + sw < x0 - 24 || sx > x1 + 24 || sy + sh < y0 - 24 || sy > y1 + 24 {
+                continue;
+            }
+            let bx = sx as f32 + sw as f32 * 0.5;
+            let by = sy as f32 + sh as f32 * 0.5;
+            let vx = bx - ax;
+            let vy = by - ay;
+            let dist = vx.hypot(vy);
+            if dist < 8.0 {
+                continue;
+            }
+            // Midpoint weighted gently by box extents along axis
+            let mx = (ax + bx) * 0.5;
+            let my = (ay + by) * 0.5;
+            let nx = vx / dist;
+            let ny = vy / dist;
+            for yy in 0..rh {
+                let py = (y0 + yy as i32) as f32;
+                let row = yy * rw;
+                for xx in 0..rw {
+                    if body_mask[row + xx] == 0 {
+                        continue;
+                    }
+                    let px = (x0 + xx as i32) as f32;
+                    let proj = (px - mx) * nx + (py - my) * ny;
+                    if proj > -2.0 {
+                        body_mask[row + xx] = 0;
+                        modified = true;
+                    }
+                }
+            }
+        }
+        if modified {
+            let (cl, cs) = connected_components_8(&body_mask, rw, rh);
+            let mut keep_lbl = cl[cy_c * rw + cx_c];
+            if keep_lbl == 0 {
+                keep_lbl = cs
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .max_by_key(|(_, s)| s.4)
+                    .map(|(i, _)| i as i32)
+                    .unwrap_or(0);
+            }
+            if keep_lbl > 0 {
+                body_mask = cl
+                    .iter()
+                    .map(|&l| if l == keep_lbl { 255 } else { 0 })
+                    .collect();
+            }
+        }
+    }
+
+    // Tight-crop the mask grid to the non-zero body_mask bounds (+2px margin) for compactness & speed
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (rw, rh, 0usize, 0usize);
+    let mut body_px = 0usize;
+    for yy in 0..rh {
+        let row = yy * rw;
+        for xx in 0..rw {
+            if body_mask[row + xx] > 0 {
+                body_px += 1;
+                min_x = min_x.min(xx);
+                min_y = min_y.min(yy);
+                max_x = max_x.max(xx);
+                max_y = max_y.max(yy);
+            }
+        }
+    }
+    if body_px < 120 || max_x <= min_x + 8 || max_y <= min_y + 8 {
+        return BubbleMaskData::fallback(rect);
+    }
+
+    let cx0 = min_x.saturating_sub(2);
+    let cy0 = min_y.saturating_sub(2);
+    let cx1 = (max_x + 3).min(rw);
+    let cy1 = (max_y + 3).min(rh);
+    let cw = cx1 - cx0;
+    let ch = cy1 - cy0;
+    let mut cropped = vec![0u8; cw * ch];
+    for yy in 0..ch {
+        let src_row = (cy0 + yy) * rw + cx0;
+        let dst_row = yy * cw;
+        cropped[dst_row..dst_row + cw].copy_from_slice(&body_mask[src_row..src_row + cw]);
+    }
+    let dist_to_wall = compute_edt_2d(&cropped, cw, ch);
+
+    BubbleMaskData {
+        origin_x: x0 + cx0 as i32,
+        origin_y: y0 + cy0 as i32,
+        width: cw,
+        height: ch,
+        dist_to_wall,
+        mask_source: source_tag.to_string(),
+    }
+}
+
 /// Detect non-lexical pure-dot / vertical-ellipsis bubbles (e.g. `⋮⋮⋮⋮`, `........`, `......?`)
 /// so Auto-Clean preserves the original manga dots intact and Manual Bridge skips them instead
 /// of leaving empty erased bubbles or horizontal dots.
@@ -853,5 +1497,60 @@ mod tests {
             fitted[2] > tight[2] + 30 && fitted[3] > tight[3] + 40,
             "tight text box should expand to hug oval bubble interior, got {fitted:?}"
         );
+    }
+
+    #[test]
+    fn extract_bubble_mask_strips_tail_and_handles_screentone() {
+        // 1. Oval bubble with a protruding narrow tail at bottom-right
+        let mut img = RgbImage::from_pixel(240, 260, Rgb([255, 255, 255]));
+        for y in 0..260i32 {
+            for x in 0..240i32 {
+                let dx = (x - 110) as f32 / 60.0;
+                let dy = (y - 110) as f32 / 75.0;
+                let d = dx * dx + dy * dy;
+                // Oval outline (leaving small opening for tail at bottom-right)
+                let in_tail_mouth = x > 142 && x < 156 && y > 162 && y < 178;
+                if (0.90..=1.10).contains(&d) && !in_tail_mouth {
+                    img.put_pixel(x as u32, y as u32, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        // Draw narrow tail walls extending to (185, 215)
+        for t in 0..50i32 {
+            let x_top = 152 + t * 33 / 50;
+            let y_top = 166 + t * 48 / 50;
+            let x_bot = 142 + t * 43 / 50;
+            let y_bot = 176 + t * 38 / 50;
+            for d in -1..=1 {
+                img.put_pixel((x_top + d).clamp(0, 239) as u32, y_top.clamp(0, 259) as u32, Rgb([15, 15, 15]));
+                img.put_pixel((x_bot + d).clamp(0, 239) as u32, y_bot.clamp(0, 259) as u32, Rgb([15, 15, 15]));
+            }
+        }
+        let mask = extract_bubble_mask(&img, [65, 55, 90, 110], &[]);
+        assert_eq!(mask.mask_source, "contour");
+        // Center should have high distance to wall (> 45px), tail tip (180, 208) should be stripped (0.0)
+        assert!(mask.dist_at_page(110, 110) >= 45.0, "center dist={}", mask.dist_at_page(110, 110));
+        assert_eq!(mask.dist_at_page(180, 208), 0.0, "tail tip must be excluded from body_mask");
+
+        // 2. Screentone-filled bubble (halftone dots inside dark oval wall)
+        let mut st_img = RgbImage::from_pixel(220, 220, Rgb([255, 255, 255]));
+        for y in 0..220i32 {
+            for x in 0..220i32 {
+                let dx = (x - 110) as f32 / 60.0;
+                let dy = (y - 110) as f32 / 70.0;
+                let d = dx * dx + dy * dy;
+                if (0.88..=1.10).contains(&d) {
+                    st_img.put_pixel(x as u32, y as u32, Rgb([10, 10, 10]));
+                } else if d < 0.88 {
+                    // Dense halftone dot pattern (period 3px -> bright_frac < 0.45)
+                    let is_dot = (x % 3 == 0) || (y % 3 == 0);
+                    let v = if is_dot { 145u8 } else { 245u8 };
+                    st_img.put_pixel(x as u32, y as u32, Rgb([v, v, v]));
+                }
+            }
+        }
+        let st_mask = extract_bubble_mask(&st_img, [70, 60, 80, 100], &[]);
+        assert_eq!(st_mask.mask_source, "screentone_contour");
+        assert!(st_mask.dist_at_page(110, 110) >= 40.0);
     }
 }

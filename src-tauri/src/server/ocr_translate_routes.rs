@@ -79,6 +79,7 @@ fn make_speech_dialogue(
             stroke_color: Some("#FFFFFF".to_string()),
         }),
         locked: Some(false),
+        manual_box: None,
     }
 }
 use crate::translation::providers::{

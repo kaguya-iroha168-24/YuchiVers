@@ -281,6 +281,7 @@ pub(crate) async fn start_detect(
                         }
                         page.bubbles = bubbles;
                         page.text_regions = regions;
+                        page.bubble_masks.clear();
                         page.mask = detect_mask;
                         sort_page_rtl(page);
                         page.detection_runs.push(json!({

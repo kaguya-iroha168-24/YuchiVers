@@ -307,7 +307,7 @@ export class TypographySession {
   }
   async pose(id: string, rect: RegionRect) {
     const base = this.snapshot.drafts[id] ?? this.saved.get(id);
-    const patch: Partial<Dialogue> = { x: rect[0], y: rect[1], width: rect[2], height: rect[3] };
+    const patch: Partial<Dialogue> = { x: rect[0], y: rect[1], width: rect[2], height: rect[3], manual_box: true };
     if (base && base.auto_fit) {
       const currentRot = Math.round(base.style?.rotation ?? 0);
       const wasStrip = shouldAutoRotateVerticalStrip(base.width, base.height, base.text);
@@ -386,6 +386,7 @@ export class TypographySession {
       size: targetSize,
       auto_fit: true,
       minimum_size: 8,
+      manual_box: false,
       padding: Math.min(base.padding, Math.max(1, Math.min(3, Math.round(Math.min(width, height) * 0.02)))),
     };
     const preview = api.post<TypographyRender & { presetPatch?: Partial<Dialogue> }>('/v1/typography/preview', {

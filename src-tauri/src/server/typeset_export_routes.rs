@@ -19,6 +19,7 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::ai::ogkalu::Rect;
 use crate::fonts::requested_faces;
 use crate::io::project::write_project_package_atomic;
+use crate::server::bubble_fit::{extract_bubble_mask, BubbleMaskData};
 use crate::server::routes::{apply_page_composition_rgb, require_auth};
 use crate::server::state::{DialogueDto, DialogueStyleDto, PageRecord, ServerState};
 use crate::typeset::{render_typeset_ex, TypesetOptions};
@@ -154,6 +155,7 @@ pub(crate) fn render_font_preview_b64(family: &str, sample: &str) -> Option<Stri
         letter_spacing: 0.0,
         vertical_offset: 0.0,
         rotation: 0.0,
+        ..Default::default()
     };
     render_typeset_ex(
         &mut canvas,
@@ -169,6 +171,39 @@ pub(crate) fn render_font_preview_b64(family: &str, sample: &str) -> Option<Stri
     .ok()?;
     let png = encode_rgba_png(&canvas).ok()?;
     Some(base64::engine::general_purpose::STANDARD.encode(png))
+}
+
+/// Resolve whether a dialogue should use its parent bubble's tail-stripped mask (`Some(mask)`)
+/// or follow its own manual box (`None`). Used identically by BOTH preview and export so
+/// preview === export is guaranteed 1:1.
+pub(crate) fn resolve_dialogue_mask(page: &PageRecord, dlg: &DialogueDto) -> Option<BubbleMaskData> {
+    if dlg.manual_box == Some(true) {
+        return None;
+    }
+    let bid = dlg.bubble_id.as_deref()?;
+    let bubble = page.bubbles.iter().find(|b| b.id == bid)?;
+    // If the user moved/resized the dialogue box away from the parent bubble rect, follow the box (not mask).
+    let drifted = (dlg.x - bubble.rect[0] as f32).abs() > 4.0
+        || (dlg.y - bubble.rect[1] as f32).abs() > 4.0
+        || (dlg.width - bubble.rect[2] as f32).abs() > 4.0
+        || (dlg.height - bubble.rect[3] as f32).abs() > 4.0;
+    if drifted {
+        return None;
+    }
+    // Skip bubble mask for Free Text / non-bubble detections
+    if bubble.kind.eq_ignore_ascii_case("Free Text") {
+        return None;
+    }
+    if let Some(cached) = page.bubble_masks.get(bid) {
+        return Some(cached.clone());
+    }
+    let siblings: Vec<[i32; 4]> = page
+        .bubbles
+        .iter()
+        .filter(|b| b.id != bid && !b.excluded.unwrap_or(false))
+        .map(|b| b.rect)
+        .collect();
+    Some(extract_bubble_mask(&page.source, bubble.rect, &siblings))
 }
 
 fn render_dialogue_layer_rgba(page: &PageRecord) -> RgbaImage {
@@ -221,6 +256,8 @@ fn render_dialogue_layer_rgba(page: &PageRecord) -> RgbaImage {
             .as_ref()
             .and_then(|s| s.line_height)
             .unwrap_or(1.15);
+        let bubble_mask = resolve_dialogue_mask(page, dlg);
+        let respect_cap = bubble_mask.as_ref().map(|m| m.is_contour()).unwrap_or(false);
         let opts = TypesetOptions {
             font_index,
             auto_fit: dlg.auto_fit,
@@ -238,6 +275,8 @@ fn render_dialogue_layer_rgba(page: &PageRecord) -> RgbaImage {
                 .and_then(|s| s.vertical_offset)
                 .unwrap_or(0.0),
             rotation: dlg.style.as_ref().and_then(|s| s.rotation).unwrap_or(0.0),
+            bubble_mask,
+            respect_requested_cap: respect_cap,
         };
         let _ = render_typeset_ex(
             &mut layer,
@@ -330,9 +369,9 @@ pub(crate) async fn typography_preview(
         }
     };
 
-    let (overlay_mode, page_dims) = {
-        let guard = st.store.read().unwrap();
-        if let Some(page) = guard.chapter.as_ref().and_then(|c| c.active_page()) {
+    let (overlay_mode, page_dims, page_bubble_mask) = {
+        let mut guard = st.store.write().unwrap();
+        if let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) {
             if let Some(ref pid) = page_id_req {
                 if pid != &page.id {
                     return api_error(
@@ -341,12 +380,19 @@ pub(crate) async fn typography_preview(
                     );
                 }
             }
+            let mask = resolve_dialogue_mask(page, &dlg);
+            if let (Some(ref bid), Some(ref m)) = (&dlg.bubble_id, &mask) {
+                page.bubble_masks
+                    .entry(bid.clone())
+                    .or_insert_with(|| m.clone());
+            }
             (
                 page.composition.text_mode == "overlay",
                 Some(page.source.dimensions()),
+                mask,
             )
         } else {
-            (false, None)
+            (false, None, None)
         }
     };
 
@@ -386,6 +432,11 @@ pub(crate) async fn typography_preview(
 
     let w = dlg.width.round().clamp(16.0, 2048.0) as u32;
     let h = dlg.height.round().clamp(16.0, 2048.0) as u32;
+    // Extra preview bleed so overflowed text is never clipped in the canvas preview
+    let bleed = ((w.max(h) as f32 * 0.35).round() as u32).clamp(48, 180);
+    let canvas_w = w.saturating_add(bleed * 2);
+    let canvas_h = h.saturating_add(bleed * 2);
+
     let want_italic = dlg.style.as_ref().and_then(|s| s.italic).unwrap_or(false);
     let Some((_, font_bytes, font_index, resolved_family, resolved_weight, resolved_italic)) =
         resolve_font_bytes(&dlg.family, dlg.weight, want_italic)
@@ -413,6 +464,13 @@ pub(crate) async fn typography_preview(
         .as_ref()
         .and_then(|s| s.line_height)
         .unwrap_or(1.15);
+    let shifted_mask = page_bubble_mask.map(|m| {
+        m.shifted(
+            bleed as i32 - dlg.x.max(0.0).round() as i32,
+            bleed as i32 - dlg.y.max(0.0).round() as i32,
+        )
+    });
+    let respect_cap = shifted_mask.as_ref().map(|m| m.is_contour()).unwrap_or(false);
     let opts = TypesetOptions {
         font_index,
         auto_fit: dlg.auto_fit,
@@ -430,10 +488,12 @@ pub(crate) async fn typography_preview(
             .and_then(|s| s.vertical_offset)
             .unwrap_or(0.0),
         rotation: dlg.style.as_ref().and_then(|s| s.rotation).unwrap_or(0.0),
+        bubble_mask: shifted_mask,
+        respect_requested_cap: respect_cap,
     };
 
-    let mut canvas = RgbaImage::from_pixel(w, h, Rgba([0, 0, 0, 0]));
-    let rect = Rect { x: 0, y: 0, w, h };
+    let mut canvas = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
+    let rect = Rect { x: bleed, y: bleed, w, h };
     let metrics = match render_typeset_ex(
         &mut canvas,
         &font_bytes,
@@ -462,21 +522,34 @@ pub(crate) async fn typography_preview(
         ));
     }
     if metrics.overflow {
-        warnings.push("Teks melebihi kotak dialog; kecilkan font atau perbesar kotak.".to_string());
+        warnings.push("Teks melebihi area aman bubble/kotak; kecilkan font atau sesuaikan kotak.".to_string());
     }
 
+    let local_content_rect = [
+        metrics.content_rect[0] - bleed as i32,
+        metrics.content_rect[1] - bleed as i32,
+        metrics.content_rect[2],
+        metrics.content_rect[3],
+    ];
     let mut out = json!({
         "png": png_b64,
-        "width": w,
-        "height": h,
+        "width": canvas_w,
+        "height": canvas_h,
+        "bleedX": bleed,
+        "bleedY": bleed,
         "effectiveSize": metrics.effective_size,
         "resolvedFamily": resolved_family,
         "resolvedWeight": resolved_weight,
         "resolvedItalic": resolved_italic,
         "layoutWidth": w,
+        "lines": metrics.lines,
         "overflow": metrics.overflow,
+        "usedMask": metrics.used_mask,
+        "maskSource": metrics.mask_source,
+        "gapPx": metrics.gap_px,
+        "pixelCheckPassed": metrics.pixel_check_passed,
         "warnings": warnings,
-        "contentRect": metrics.content_rect,
+        "contentRect": local_content_rect,
         "durationMs": started.elapsed().as_millis(),
         "cacheHit": false
     });
@@ -486,7 +559,10 @@ pub(crate) async fn typography_preview(
         if let Ok(c_bytes) = encode_rgba_png(&cover_img) {
             out["coverPng"] = json!(base64::engine::general_purpose::STANDARD.encode(c_bytes));
             out["coverRect"] = json!([dlg.x.round() as i32, dlg.y.round() as i32, w, h]);
-            out["overlayOrigin"] = json!([dlg.x.round() as i32, dlg.y.round() as i32]);
+            out["overlayOrigin"] = json!([
+                dlg.x.round() as i32 - bleed as i32,
+                dlg.y.round() as i32 - bleed as i32
+            ]);
         }
     }
     if let Some(patch) = preset_patch {
@@ -494,6 +570,166 @@ pub(crate) async fn typography_preview(
     }
 
     Json(out).into_response()
+}
+
+/// Stage 1 Debug Overlay endpoint (`GET /v1/typography/debug-overlay`):
+/// Renders a transparent page-sized PNG showing `body_mask` (cyan), `safe_mask(gap_px)` (lime/red),
+/// and optical center crosshair (amber), plus per-bubble metadata badges. Never used in exports.
+pub(crate) async fn typography_debug_overlay(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let (w, h, overlay_png, items) = {
+        let mut guard = st.store.write().unwrap();
+        let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
+            return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
+        };
+        let (pw, ph) = page.source.dimensions();
+        let mut debug_canvas = RgbaImage::from_pixel(pw, ph, Rgba([0, 0, 0, 0]));
+        let mut scratch = RgbaImage::from_pixel(pw, ph, Rgba([0, 0, 0, 0]));
+        let mut items = Vec::new();
+
+        // Pre-populate bubble masks cache cleanly
+        let bubble_ids_rects: Vec<(String, [i32; 4], String)> = page
+            .bubbles
+            .iter()
+            .filter(|b| !b.excluded.unwrap_or(false))
+            .map(|b| (b.id.clone(), b.rect, b.kind.clone()))
+            .collect();
+        for (bid, brect, bkind) in &bubble_ids_rects {
+            if !bkind.eq_ignore_ascii_case("Free Text") && !page.bubble_masks.contains_key(bid) {
+                let sibs: Vec<[i32; 4]> = bubble_ids_rects
+                    .iter()
+                    .filter(|(oid, _, _)| oid != bid)
+                    .map(|(_, r, _)| *r)
+                    .collect();
+                let m = extract_bubble_mask(&page.source, *brect, &sibs);
+                page.bubble_masks.insert(bid.clone(), m);
+            }
+        }
+
+        for dlg in &page.dialogues {
+            if !dlg.visible || dlg.text.trim().is_empty() {
+                continue;
+            }
+            let italic = dlg.style.as_ref().and_then(|s| s.italic).unwrap_or(false);
+            let Some((_, font_bytes, font_index, _, _, _)) =
+                resolve_font_bytes(&dlg.family, dlg.weight, italic)
+            else {
+                continue;
+            };
+            let rect = Rect {
+                x: dlg.x.max(0.0).round() as u32,
+                y: dlg.y.max(0.0).round() as u32,
+                w: dlg.width.max(16.0).round() as u32,
+                h: dlg.height.max(16.0).round() as u32,
+            };
+            let mask_opt = resolve_dialogue_mask(page, dlg);
+            let respect_cap = mask_opt.as_ref().map(|m| m.is_contour()).unwrap_or(false);
+            let line_spacing = dlg
+                .style
+                .as_ref()
+                .and_then(|s| s.line_height)
+                .unwrap_or(1.15);
+            let opts = TypesetOptions {
+                font_index,
+                auto_fit: dlg.auto_fit,
+                minimum_size: dlg.minimum_size.max(6.0),
+                alignment: dlg.alignment.clone(),
+                padding: dlg.padding,
+                letter_spacing: dlg
+                    .style
+                    .as_ref()
+                    .and_then(|s| s.letter_spacing)
+                    .unwrap_or(0.0),
+                vertical_offset: dlg
+                    .style
+                    .as_ref()
+                    .and_then(|s| s.vertical_offset)
+                    .unwrap_or(0.0),
+                rotation: dlg.style.as_ref().and_then(|s| s.rotation).unwrap_or(0.0),
+                bubble_mask: mask_opt.clone(),
+                respect_requested_cap: respect_cap,
+            };
+            let Ok(metrics) = render_typeset_ex(
+                &mut scratch,
+                &font_bytes,
+                &dlg.text,
+                rect,
+                Some(dlg.size),
+                [20, 20, 24, 255],
+                None,
+                line_spacing,
+                &opts,
+            ) else {
+                continue;
+            };
+
+            if let Some(ref m) = mask_opt {
+                if m.is_contour() {
+                    let safe_col = if metrics.pixel_check_passed && !metrics.overflow {
+                        [57, 255, 20, 220] // lime green = OK
+                    } else {
+                        [255, 59, 48, 235] // vermilion red = overflow
+                    };
+                    m.draw_debug_contours(
+                        &mut debug_canvas,
+                        metrics.gap_px,
+                        [0, 212, 255, 190], // cyan = body_mask (tail-stripped)
+                        safe_col,
+                    );
+                }
+            }
+            // Draw optical center crosshair (amber)
+            let cx = metrics.optical_center[0].round() as i32;
+            let cy = metrics.optical_center[1].round() as i32;
+            for d in -5..=5 {
+                if cx + d >= 0 && cx + d < pw as i32 && cy >= 0 && cy < ph as i32 {
+                    debug_canvas.put_pixel((cx + d) as u32, cy as u32, Rgba([255, 176, 32, 235]));
+                }
+                if cy + d >= 0 && cy + d < ph as i32 && cx >= 0 && cx < pw as i32 {
+                    debug_canvas.put_pixel(cx as u32, (cy + d) as u32, Rgba([255, 176, 32, 235]));
+                }
+            }
+
+            items.push(json!({
+                "id": dlg.id,
+                "bubbleId": dlg.bubble_id,
+                "rect": [dlg.x.round() as i32, dlg.y.round() as i32, dlg.width.round() as i32, dlg.height.round() as i32],
+                "mode": if metrics.used_mask { "mask" } else { "manual_box" },
+                "maskSource": metrics.mask_source,
+                "effectiveSize": metrics.effective_size,
+                "gapPx": (metrics.gap_px * 10.0).round() / 10.0,
+                "overflow": metrics.overflow,
+                "pixelCheckPassed": metrics.pixel_check_passed,
+                "opticalCenter": metrics.optical_center,
+                "category": "normal",
+                "ratio": null
+            }));
+        }
+
+        let png_bytes = match encode_rgba_png(&debug_canvas) {
+            Ok(b) => b,
+            Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        (
+            pw,
+            ph,
+            base64::engine::general_purpose::STANDARD.encode(png_bytes),
+            items,
+        )
+    };
+
+    Json(json!({
+        "png": overlay_png,
+        "width": w,
+        "height": h,
+        "items": items
+    }))
+    .into_response()
 }
 
 pub(crate) async fn create_dialogue(
@@ -606,6 +842,9 @@ pub(crate) async fn update_dialogue(
                 }
                 if let Some(v) = obj.get("locked").and_then(|v| v.as_bool()) {
                     dlg.locked = Some(v);
+                }
+                if obj.contains_key("manual_box") {
+                    dlg.manual_box = obj.get("manual_box").and_then(Value::as_bool);
                 }
                 if let Some(style_val) = obj.get("style") {
                     if let Ok(st_dto) = serde_json::from_value::<DialogueStyleDto>(style_val.clone())
@@ -857,6 +1096,7 @@ fn resize_single_page(page: &mut PageRecord, nw: u32, nh: u32) {
 
     page.push_undo_with_source();
     page.source = image::imageops::resize(&page.source, nw, nh, FilterType::Lanczos3);
+    page.bubble_masks.clear();
     page.working = image::imageops::resize(&page.working, nw, nh, FilterType::Lanczos3);
     page.mask = image::imageops::resize(&page.mask, nw, nh, FilterType::Nearest);
 
