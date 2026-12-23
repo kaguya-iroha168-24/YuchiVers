@@ -261,7 +261,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .typography-overlay-clip { position:absolute; inset:0; pointer-events:none; }
 .typography-region-box, .typography-region-box.is-selected, .typography-region-box:focus-visible { border:0; overflow:visible; }
 .typography-region-box.is-selected, .typography-region-box:focus-visible { outline:1px solid var(--studio-line); }
-.typography-raster { position:absolute; inset:0; width:100%; height:100%; display:block; pointer-events:none; user-select:none; }
+.typography-raster { position:absolute; inset:0; width:100%; height:100%; max-width:none; max-height:none; display:block; pointer-events:none; user-select:none; }
+.typography-cover { position:absolute; max-width:none; max-height:none; display:block; pointer-events:none; user-select:none; }
 .typography-properties { font-size:12px; }
 .typography-fields { margin-top:16px; display:flex; flex-direction:column; gap:12px; }
 .typography-fields > label:not(.layer-control), .typography-fields .control-pair > label { display:flex; flex-direction:column; gap:7px; min-width:0; }

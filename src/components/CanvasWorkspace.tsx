@@ -713,6 +713,8 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                   top: offset.y,
                   width: props.debugOverlay.width * scale,
                   height: props.debugOverlay.height * scale,
+                  maxWidth: 'none',
+                  maxHeight: 'none',
                   pointerEvents: 'none',
                   userSelect: 'none',
                 }}

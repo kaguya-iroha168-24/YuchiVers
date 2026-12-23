@@ -122,7 +122,7 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
               {props.typography && region.overflow && <span className="overflow-warning-badge" title="Text exceeds box bounds — resize box or click Fit Box to Text">!</span>}
             </>}
         {props.numberedText && !props.reorderMode && <span className="source-detection-number">{String(region.number ?? index+1).padStart(2,'0')}</span>}
-        {cover && raster?.coverPng && <img className="typography-cover" src={`data:image/png;base64,${raster.coverPng}`} style={{ left: (cover[0] - x) * props.scale, top: (cover[1] - y) * props.scale, width: cover[2] * props.scale, height: cover[3] * props.scale }} draggable={false} alt="" />}
+        {cover && raster?.coverPng && <img className="typography-cover" src={`data:image/png;base64,${raster.coverPng}`} style={{ left: (cover[0] - x) * props.scale, top: (cover[1] - y) * props.scale, width: cover[2] * props.scale, height: cover[3] * props.scale, maxWidth: 'none', maxHeight: 'none' }} draggable={false} alt="" />}
         {useFallbackText && lp ? (() => {
           const rotDeg = lp.rotation ?? 0;
           const isRotated = Math.abs(rotDeg) > 0.25;
@@ -188,6 +188,8 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
                       top: (anchor[1] - y) * props.scale,
                       width: raster.width * props.scale,
                       height: raster.height * props.scale,
+                      maxWidth: 'none',
+                      maxHeight: 'none',
                     }
                   : bleedX > 0 || bleedY > 0
                     ? {
@@ -196,8 +198,10 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
                         top: -bleedY * props.scale,
                         width: raster.width * props.scale,
                         height: raster.height * props.scale,
+                        maxWidth: 'none',
+                        maxHeight: 'none',
                       }
-                    : undefined
+                    : { maxWidth: 'none', maxHeight: 'none' }
               }
               draggable={false}
               alt=""
