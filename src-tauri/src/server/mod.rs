@@ -102,6 +102,7 @@ pub fn build_router(state: ServerState) -> Router {
         // Langkah 5: Typesetting, Composition, Layers, Save .yui & Export Studio
         .route("/v1/typography/preview", post(typeset_export_routes::typography_preview))
         .route("/v1/typography/debug-overlay", get(typeset_export_routes::typography_debug_overlay))
+        .route("/v1/qa/overflow", get(typeset_export_routes::qa_overflow_report))
         .route("/v1/dialogues", post(typeset_export_routes::create_dialogue))
         .route("/v1/dialogues/auto-fit-batch", post(typeset_export_routes::auto_fit_dialogues_batch))
         .route("/v1/dialogues/{identifier}", post(typeset_export_routes::update_dialogue))
@@ -874,5 +875,341 @@ mod tests {
             None => std::env::remove_var("YUCHI_LABS_SETTINGS_DIR"),
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn manual_font_size_above_standard_stays_centered_persists_yui_and_matches_export() {
+        use base64::Engine;
+        use image::{Rgb, RgbImage};
+        use reqwest::Client;
+        use serde_json::Value;
+
+        // Build a synthetic 360x360 page with a clean oval bubble centered at (180, 180)
+        let mut img = RgbImage::from_pixel(360, 360, Rgb([255, 255, 255]));
+        for y in 0..360i32 {
+            for x in 0..360i32 {
+                let dx = (x - 180) as f32 / 115.0;
+                let dy = (y - 180) as f32 / 115.0;
+                let d = dx * dx + dy * dy;
+                if (0.90..=1.08).contains(&d) {
+                    img.put_pixel(x as u32, y as u32, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        let mut page = state::PageRecord::from_rgb("manual_override.png".to_string(), img);
+        page.composition.standard_font_size = Some(26.0);
+        page.composition.mask_gap_ratio = Some(0.30);
+        page.bubbles.push(state::BubbleDto {
+            id: "b_1".to_string(),
+            rect: [72, 72, 216, 216],
+            excluded: None,
+            manual_region: None,
+            has_applied_mask: None,
+            prediction_rect: None,
+            container_pixels: 32000,
+            confidence: Some(0.95),
+            source: "ogkalu".to_string(),
+            review: "approved".to_string(),
+            kind: "Speech Bubble".to_string(),
+            cleaning: "Cleaned".to_string(),
+            message: String::new(),
+            text_regions: vec![],
+            shape: Some("rounded".to_string()),
+            corner_radius: Some(60.0),
+        });
+        // Single bubble manually enlarged to 52 px (> standard 26 px) with auto_fit = false
+        page.dialogues.push(state::DialogueDto {
+            id: "dlg_1".to_string(),
+            text: "HIRO!".to_string(),
+            bubble_id: Some("b_1".to_string()),
+            source_region_id: None,
+            x: 72.0,
+            y: 72.0,
+            width: 216.0,
+            height: 216.0,
+            family: "Komika Text Kaps".to_string(),
+            size: 52.0,
+            weight: 700,
+            minimum_size: 8.0,
+            color: "#111216".to_string(),
+            alignment: "center".to_string(),
+            visible: true,
+            auto_fit: false,
+            padding: 2.0,
+            style: Some(state::DialogueStyleDto {
+                italic: Some(false),
+                line_height: Some(1.05),
+                letter_spacing: Some(0.0),
+                vertical_offset: Some(0.0),
+                rotation: Some(0.0),
+                auto_width: Some(false),
+                stroke_width: Some(0.0),
+                stroke_color: Some("#FFFFFF".to_string()),
+            }),
+            locked: Some(false),
+            manual_box: None,
+        });
+
+        // 1. Save to .yui and reload from disk to verify persistence across reopen
+        let yui_bytes = typeset_export_routes::build_yui_package_bytes(&page).unwrap();
+        let tmp_yui =
+            std::env::temp_dir().join(format!("yuchi_manual_sz_{}.yui", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp_yui, &yui_bytes).unwrap();
+        // Also verify strict project package inspection passes
+        let insp = crate::io::project::inspect_project_file(&tmp_yui).unwrap();
+        assert_eq!(insp.dialogue_count, 1);
+
+        let (mut loaded_pages, _) = routes::load_yui_project_from_disk(&tmp_yui).unwrap();
+        let _ = std::fs::remove_file(&tmp_yui);
+        let loaded = loaded_pages.pop().unwrap();
+        assert_eq!(loaded.composition.standard_font_size, Some(26.0));
+        assert_eq!(loaded.composition.mask_gap_ratio, Some(0.30));
+        assert_eq!(loaded.dialogues.len(), 1);
+        assert_eq!(loaded.dialogues[0].size, 52.0);
+        assert!(!loaded.dialogues[0].auto_fit);
+
+        // 2. Serve the reopened page and compare Preview API vs Export render BIT-FOR-BIT!
+        let token = "manual_override_token".to_string();
+        let st = crate::server::state::ServerState::new(token.clone());
+        {
+            let mut g = st.store.write().unwrap();
+            let ch = state::ChapterSession::from_pages(vec![loaded], None, None).unwrap();
+            g.chapter = Some(ch);
+        }
+        let app = build_router(st.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let test_base = format!("http://{addr}");
+
+        let dlg_for_req = {
+            let g = st.store.read().unwrap();
+            let p = g.chapter.as_ref().unwrap().active_page().unwrap();
+            (p.id.clone(), p.dialogues[0].clone())
+        };
+        let client = Client::new();
+        let prev_resp: Value = client
+            .post(format!("{test_base}/v1/typography/preview"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "pageId": dlg_for_req.0,
+                "dialogue": dlg_for_req.1
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        assert_eq!(
+            prev_resp["effectiveSize"].as_f64(),
+            Some(52.0),
+            "Manual font size (52 px) must exceed standard size (26 px): {prev_resp}"
+        );
+        assert_eq!(prev_resp["usedMask"].as_bool(), Some(true));
+        let bleed_x = prev_resp["bleedX"].as_u64().unwrap() as u32;
+        let bleed_y = prev_resp["bleedY"].as_u64().unwrap() as u32;
+        let prev_png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(prev_resp["png"].as_str().unwrap())
+            .unwrap();
+        let prev_rgba = image::load_from_memory(&prev_png_bytes).unwrap().to_rgba8();
+
+        // Check optical ink center stays centered on the oval (180, 180)
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        for py in 0..prev_rgba.height() {
+            for px in 0..prev_rgba.width() {
+                if prev_rgba.get_pixel(px, py).0[3] >= crate::typeset::INK_ALPHA_THRESHOLD {
+                    min_x = min_x.min(px);
+                    max_x = max_x.max(px);
+                    min_y = min_y.min(py);
+                    max_y = max_y.max(py);
+                }
+            }
+        }
+        let page_ink_cx = (min_x + max_x) as f32 * 0.5 + 72.0 - bleed_x as f32;
+        let page_ink_cy = (min_y + max_y) as f32 * 0.5 + 72.0 - bleed_y as f32;
+        assert!(
+            (page_ink_cx - 180.0).abs() <= 2.5 && (page_ink_cy - 180.0).abs() <= 2.5,
+            "Enlarged manual text must remain centered at (180, 180), got ({page_ink_cx}, {page_ink_cy})"
+        );
+
+        // Compare Export pixels vs Preview pixels BIT-FOR-BIT across the entire bubble region
+        let export_rgb = {
+            let g = st.store.read().unwrap();
+            let p = g.chapter.as_ref().unwrap().active_page().unwrap();
+            typeset_export_routes::render_page_final_rgb(p)
+        };
+        let mut mismatch = 0usize;
+        for dy in 0..216u32 {
+            for dx in 0..216u32 {
+                let px_prev = prev_rgba.get_pixel(bleed_x + dx, bleed_y + dy).0;
+                // Only inspect inside white bubble interior where bg is [255,255,255]
+                let gx = 72 + dx;
+                let gy = 72 + dy;
+                let dist2 = (gx as i32 - 180).pow(2) + (gy as i32 - 180).pow(2);
+                if dist2 >= 100 * 100 {
+                    continue;
+                }
+                let a = px_prev[3] as f32 / 255.0;
+                let inv = 1.0 - a;
+                let exp_r = (px_prev[0] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8;
+                let exp_g = (px_prev[1] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8;
+                let exp_b = (px_prev[2] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8;
+                let actual = export_rgb.get_pixel(gx, gy).0;
+                if actual != [exp_r, exp_g, exp_b] {
+                    mismatch += 1;
+                }
+            }
+        }
+        assert_eq!(mismatch, 0, "Preview and Export must match pixel-for-pixel");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn qa_overflow_endpoint_checks_all_pages_not_only_active_page() {
+        use image::{Rgb, RgbImage};
+        use reqwest::Client;
+        use serde_json::Value;
+
+        // Page 1 (ACTIVE): clean fit, 0 overflows
+        let mut img1 = RgbImage::from_pixel(300, 300, Rgb([255, 255, 255]));
+        for y in 40..260u32 {
+            for x in 40..260u32 {
+                if x < 43 || x >= 257 || y < 43 || y >= 257 {
+                    img1.put_pixel(x, y, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        let mut p1 = state::PageRecord::from_rgb("01.png".to_string(), img1);
+        p1.bubbles.push(state::BubbleDto {
+            id: "b1".to_string(),
+            rect: [46, 46, 208, 208],
+            excluded: None,
+            manual_region: None,
+            has_applied_mask: None,
+            prediction_rect: None,
+            container_pixels: 40000,
+            confidence: Some(0.95),
+            source: "ogkalu".to_string(),
+            review: "approved".to_string(),
+            kind: "Speech Bubble".to_string(),
+            cleaning: "Cleaned".to_string(),
+            message: String::new(),
+            text_regions: vec![],
+            shape: Some("rect".to_string()),
+            corner_radius: Some(0.0),
+        });
+        p1.dialogues.push(state::DialogueDto {
+            id: "d_ok".to_string(),
+            text: "HALO!".to_string(),
+            bubble_id: Some("b1".to_string()),
+            source_region_id: None,
+            x: 46.0,
+            y: 46.0,
+            width: 208.0,
+            height: 208.0,
+            family: "Komika Text Kaps".to_string(),
+            size: 20.0,
+            weight: 700,
+            minimum_size: 8.0,
+            color: "#111216".to_string(),
+            alignment: "center".to_string(),
+            visible: true,
+            auto_fit: true,
+            padding: 2.0,
+            style: None,
+            locked: Some(false),
+            manual_box: None,
+        });
+
+        // Page 2 (INACTIVE): tiny bubble crammed with huge text -> guaranteed overflow!
+        let mut img2 = RgbImage::from_pixel(300, 300, Rgb([255, 255, 255]));
+        for y in 110..180u32 {
+            for x in 110..170u32 {
+                if x < 113 || x >= 167 || y < 113 || y >= 177 {
+                    img2.put_pixel(x, y, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        let mut p2 = state::PageRecord::from_rgb("02.png".to_string(), img2);
+        let p2_id = p2.id.clone();
+        p2.bubbles.push(state::BubbleDto {
+            id: "b2".to_string(),
+            rect: [115, 115, 50, 60],
+            excluded: None,
+            manual_region: None,
+            has_applied_mask: None,
+            prediction_rect: None,
+            container_pixels: 3000,
+            confidence: Some(0.95),
+            source: "ogkalu".to_string(),
+            review: "approved".to_string(),
+            kind: "Speech Bubble".to_string(),
+            cleaning: "Cleaned".to_string(),
+            message: String::new(),
+            text_regions: vec![],
+            shape: Some("rect".to_string()),
+            corner_radius: Some(0.0),
+        });
+        p2.dialogues.push(state::DialogueDto {
+            id: "d_overflow".to_string(),
+            text: "INI ADALAH DIALOG YANG SANGAT PANJANG SEKALI DAN TIDAK MUNGKIN MUAT DI DALAM BUBBLE YANG SANGAT KECIL INI MESKIPUN SUDAH DIKECILKAN SAMPAI BATAS MINIMUM".to_string(),
+            bubble_id: Some("b2".to_string()),
+            source_region_id: None,
+            x: 115.0,
+            y: 115.0,
+            width: 50.0,
+            height: 60.0,
+            family: "Komika Text Kaps".to_string(),
+            size: 20.0,
+            weight: 700,
+            minimum_size: 10.0,
+            color: "#111216".to_string(),
+            alignment: "center".to_string(),
+            visible: true,
+            auto_fit: true,
+            padding: 2.0,
+            style: None,
+            locked: Some(false),
+            manual_box: None,
+        });
+
+        let token = "qa_test_token".to_string();
+        let st = state::ServerState::new(token.clone());
+        {
+            let mut g = st.store.write().unwrap();
+            let p1_id = p1.id.clone();
+            let mut ch = state::ChapterSession::from_pages(vec![p1, p2], None, None).unwrap();
+            // Keep Page 1 as the active page! Page 2 is INACTIVE.
+            ch.active_page_id = p1_id;
+            g.chapter = Some(ch);
+        }
+        let app = build_router(st);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let resp: Value = Client::new()
+            .get(format!("http://{addr}/v1/qa/overflow"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        assert_eq!(resp["totalOverflow"].as_u64(), Some(1), "resp={resp}");
+        assert_eq!(resp["pages"].as_array().unwrap().len(), 2);
+        assert_eq!(resp["pages"][0]["overflowCount"].as_u64(), Some(0));
+        assert_eq!(resp["pages"][1]["overflowCount"].as_u64(), Some(1));
+        assert_eq!(resp["issues"][0]["pageId"].as_str(), Some(p2_id.as_str()));
+        assert_eq!(resp["issues"][0]["dialogueId"].as_str(), Some("d_overflow"));
     }
 }

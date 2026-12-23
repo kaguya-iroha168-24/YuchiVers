@@ -218,7 +218,7 @@ export function cardDialogue(dialogues: Dialogue[], bubbleId: string, selected: 
   const linked = dialogues.filter(text => text.bubble_id === bubbleId);
   return linked.length === 1 ? linked[0] : linked.find(text => text.id === selected) ?? null;
 }
-export const rasterKey = (text: Dialogue, bound = Boolean(text.auto_fit && text.bubble_id)) => JSON.stringify({ ...dialogueFields(text), x: bound ? text.x : 0, y: bound ? text.y : 0, source_region_id: null });
+export const rasterKey = (text: Dialogue, bound = Boolean(text.bubble_id && !text.manual_box)) => JSON.stringify({ ...dialogueFields(text), x: bound ? text.x : 0, y: bound ? text.y : 0, source_region_id: null });
 
 // Transient typography changes subscribe locally; App is notified only when dirty changes.
 export class TypographySession {
@@ -324,8 +324,9 @@ export class TypographySession {
   async resizeFont(id: string, bubbleId: string, delta: number) {
     const text = this.snapshot.drafts[id] ?? this.saved.get(id);
     if (!text || text.bubble_id !== bubbleId || !text.visible) return;
-    // Read the current draft synchronously; rapid clicks never reuse stale props.
-    this.edit(id, fontSizePatch(text, text.size + delta));
+    // Use effectiveSize as base and disable auto_fit so manual resizing can exceed standard size.
+    const current = this.snapshot.layers[id]?.effectiveSize ?? text.size;
+    this.edit(id, manualFontSizePatch(text, current + delta));
     await this.flush();
   }
   async transformCase(id: string, mode: 'upper' | 'title' | 'lower') {
@@ -449,8 +450,8 @@ export class TypographySession {
   }
   private request(text: Dialogue) {
     if (!text || !this.api || !this.page || this.disposed) return;
-    const bound = (text.auto_fit || this.overlayMode) && text.bubble_id;
-    const key = `${rasterKey(text, Boolean(bound))}|${this.overlayMode}|${this.layoutConfigKey}|${bound ? this.bubbleGeometry.get(bound) ?? '' : ''}|${this.coverGeometry.get(text.id) ?? ''}`; if (this.keys.get(text.id) === key) return;
+    const bound = Boolean(text.bubble_id && !text.manual_box) || (this.overlayMode && Boolean(text.bubble_id));
+    const key = `${rasterKey(text, bound)}|${this.overlayMode}|${this.layoutConfigKey}|${bound && text.bubble_id ? this.bubbleGeometry.get(text.bubble_id) ?? '' : ''}|${this.coverGeometry.get(text.id) ?? ''}`; if (this.keys.get(text.id) === key) return;
     this.keys.set(text.id, key); this.queue.set(text.id, { text, key, page: this.page });
     this.snapshot = { ...this.snapshot, loading: { ...this.snapshot.loading, [text.id]: true } }; this.publish();
     void this.drain();

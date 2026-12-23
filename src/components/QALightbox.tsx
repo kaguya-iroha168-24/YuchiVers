@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, Check, Download, ImagePlus } from 'lucide-react';
-import type { ChapterPage } from '../api';
+import type { ChapterPage, ChapterQaReport, QaOverflowIssue } from '../api';
 import type { PageRailStat } from './ChapterNavigator';
 import { HfButton, HfSegmented } from './ui/HyperFlowControls';
 
@@ -21,15 +21,19 @@ export function QALightbox({
   pages,
   activePageId,
   pageStats,
+  qaReport,
   disabled,
   onOpenPage,
+  onJumpIssue,
   onExportChapter,
 }: {
   pages: ChapterPage[];
   activePageId: string;
   pageStats?: Record<string, PageRailStat>;
+  qaReport?: ChapterQaReport | null;
   disabled?: boolean;
   onOpenPage: (pageId: string) => void;
+  onJumpIssue?: (issue: QaOverflowIssue) => void;
   onExportChapter: () => void;
 }) {
   const [filter, setFilter] = useState<QAFilter>('all');
@@ -97,6 +101,59 @@ export function QALightbox({
         </HfButton>
       </div>
 
+      {qaReport && qaReport.issues.length > 0 && (
+        <div
+          role="region"
+          aria-label="Overflow lintas halaman"
+          style={{
+            margin: '0 24px 16px',
+            padding: '10px 14px',
+            borderRadius: 10,
+            border: '1px solid rgba(255, 59, 48, 0.32)',
+            background: 'rgba(255, 59, 48, 0.08)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 600, color: 'var(--status-error)' }}>
+            <AlertTriangle size={14} strokeWidth={2} aria-hidden="true" />
+            <span>{qaReport.totalOverflow} bubble overflow terdeteksi lintas halaman</span>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {qaReport.issues.map(issue => (
+              <button
+                key={`${issue.pageId}:${issue.dialogueId}`}
+                type="button"
+                disabled={disabled}
+                title={`${issue.reason} (${issue.effectiveSize} px)`}
+                onClick={() => (onJumpIssue ? onJumpIssue(issue) : onOpenPage(issue.pageId))}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(255, 59, 48, 0.4)',
+                  background: 'var(--bg-elevated)',
+                  color: 'var(--text-primary)',
+                  fontSize: 11,
+                  cursor: 'pointer',
+                  maxWidth: 320,
+                }}
+              >
+                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--status-error)' }}>
+                  Hal. {String(issue.pageIndex + 1).padStart(2, '0')} · {issue.label}
+                </span>
+                <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
+                  {issue.text}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="hf-qa-grid">
         {visible.map(({ page, index, status, stat }) => {
           const isCurrent = page.id === activePageId;
@@ -127,7 +184,10 @@ export function QALightbox({
                 {status === 'approved' ? (
                   <Check size={14} strokeWidth={2} style={{ color: 'var(--status-ok)' }} aria-label="Approved" />
                 ) : status === 'error' ? (
-                  <AlertTriangle size={14} strokeWidth={1.75} style={{ color: 'var(--status-error)' }} aria-label="Error" />
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--status-error)', fontWeight: 600 }}>
+                    <AlertTriangle size={13} strokeWidth={1.75} aria-label="Overflow" />
+                    <span>{stat?.errors ?? 1}</span>
+                  </span>
                 ) : (
                   <span
                     aria-label="Needs check"

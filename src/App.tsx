@@ -39,7 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { MangaCleanLogo } from './components/YuchiCleanIcons';
-import { Api, ApiError, type ChapterState, type DetectionMode, type Dialogue, type ExportPreflight, type Job, type PageComposition, type Preview, type State, type TextRegion, type TypographyDebugOverlay, connect, pickExportDirectory } from './api';
+import { Api, ApiError, type ChapterQaReport, type ChapterState, type DetectionMode, type Dialogue, type ExportPreflight, type Job, type PageComposition, type Preview, type QaOverflowIssue, type State, type TextRegion, type TypographyDebugOverlay, connect, pickExportDirectory } from './api';
 import { ChapterNavigator, type PageRailStat } from './components/ChapterNavigator';
 import { AtelierHomeScreen } from './components/AtelierHomeScreen';
 import { addOrUpdateRecentProject, updateProjectInfo, createThumbnailDataUrl } from './utils/recentProjectsStorage';
@@ -287,6 +287,8 @@ export default function App() {
   const [manualBridgeToast, setManualBridgeToast] = useState<{ batchId: string; appliedCount: number; skippedExistingCount: number } | null>(null);
   const [showDebugOverlay, setShowDebugOverlay] = useState(false);
   const [debugOverlay, setDebugOverlay] = useState<TypographyDebugOverlay | null>(null);
+  const [qaReport, setQaReport] = useState<ChapterQaReport | null>(null);
+  const pendingQaJumpRef = useRef<{ pageId: string; dialogueId: string } | null>(null);
 
   const fileInput = useRef<HTMLInputElement>(null);
   const completedJob = useRef<string | null>(null);
@@ -1626,6 +1628,48 @@ export default function App() {
     };
   }, [showDebugOverlay, api, document?.pageId, document?.revision, typographyLive.layers]);
 
+  // Cross-page QA overflow scan across ALL pages in the chapter (cached per page revision in Rust)
+  const chapterPagesKey = state.chapter?.pages?.map(p => `${p.id}:${p.revision}`).join('|') ?? '';
+  useEffect(() => {
+    if (!api || !document?.pageId) {
+      setQaReport(null);
+      return;
+    }
+    let cancelled = false;
+    const delay = stage === 'qa' ? 40 : 260;
+    const timer = setTimeout(() => {
+      void api
+        .get<ChapterQaReport>('/v1/qa/overflow')
+        .then(res => {
+          if (!cancelled) setQaReport(res);
+        })
+        .catch(() => {});
+    }, delay);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [api, stage, document?.pageId, document?.revision, chapterPagesKey]);
+
+  // Complete cross-page QA jump once target page finishes loading
+  useEffect(() => {
+    const pending = pendingQaJumpRef.current;
+    if (!pending || !document || document.pageId !== pending.pageId) return;
+    pendingQaJumpRef.current = null;
+    const target = document.dialogues.find(d => d.id === pending.dialogueId);
+    if (!target) return;
+    selectDialogue(target.id);
+    setShowTypography(true);
+    setShowSelection(true);
+    viewport.update({
+      pan: {
+        x: target.x + target.width / 2 - document.width / 2,
+        y: target.y + target.height / 2 - document.height / 2,
+      },
+    });
+    requestAnimationFrame(() => window.document.getElementById('typography-text')?.focus());
+  }, [document?.pageId, document?.revision]);
+
   const currentBubbleNumber = active && document ? document.bubbles.indexOf(active) + 1 : null;
   const overflowIds = useMemo(() => {
     const ids = new Set<string>();
@@ -1930,11 +1974,32 @@ export default function App() {
     requestAnimationFrame(() => window.document.getElementById('typography-text')?.focus());
   };
 
+  const jumpToQaIssue = (issue: QaOverflowIssue) => {
+    if (!document) return;
+    if (stage === 'qa' || stage === 'clean') handleStageChange('typeset');
+    if (issue.pageId !== document.pageId && state.chapter) {
+      pendingQaJumpRef.current = { pageId: issue.pageId, dialogueId: issue.dialogueId };
+      switchPage(issue.pageId);
+      return;
+    }
+    const target = document.dialogues.find(d => d.id === issue.dialogueId);
+    if (target) {
+      jumpToOverflowEntry({ id: target.id, label: issue.label, dialogue: target });
+    }
+  };
+
   const jumpToNextOverflow = () => {
-    if (!overflowEntries.length) return;
-    const curIdx = activeDialogue ? overflowEntries.findIndex(e => e.id === activeDialogue.id) : -1;
-    const next = overflowEntries[(curIdx + 1) % overflowEntries.length];
-    if (next) jumpToOverflowEntry(next);
+    if (overflowEntries.length > 0) {
+      const curIdx = activeDialogue ? overflowEntries.findIndex(e => e.id === activeDialogue.id) : -1;
+      const next = overflowEntries[(curIdx + 1) % overflowEntries.length];
+      if (next) {
+        jumpToOverflowEntry(next);
+        return;
+      }
+    }
+    if (qaReport && qaReport.issues.length > 0) {
+      jumpToQaIssue(qaReport.issues[0]);
+    }
   };
 
   const handleStageChange = (next: WorkspaceStage) => {
@@ -1953,8 +2018,10 @@ export default function App() {
   const pageStats = useMemo<Record<string, PageRailStat>>(() => {
     const map: Record<string, PageRailStat> = {};
     const chapterPages = state.chapter?.pages ?? [];
+    const qaByPage = new Map((qaReport?.pages ?? []).map(q => [q.pageId, q]));
     for (const p of chapterPages) {
       const isActivePage = document && p.id === document.pageId;
+      const qaPage = qaByPage.get(p.id);
       if (isActivePage) {
         const activeBubbles = document.bubbles.filter(b => !b.excluded);
         const total = activeBubbles.length || document.textRegions.length || document.dialogues.length;
@@ -1962,16 +2029,24 @@ export default function App() {
         const translatedCount = document.dialogues.filter(d => d.text.trim().length > 0).length;
         const done = Math.min(total, Math.max(approvedSet?.size ?? 0, translatedCount));
         const cleaned = Boolean(p.cleaned) || activeBubbles.some(b => b.cleaning === 'Cleaned');
-        map[p.id] = { total, done, errors: overflowEntries.length, cleaned };
+        const errors = Math.max(overflowEntries.length, qaPage && qaPage.revision === document.revision ? qaPage.overflowCount : 0);
+        map[p.id] = { total, done, errors, cleaned };
       } else {
-        const total = p.bubbles;
+        const total = qaPage ? Math.max(p.bubbles, qaPage.totalBubbles) : p.bubbles;
         const approvedCount = approvedMap[p.id]?.size ?? 0;
-        const done = p.translated ? Math.max(total, approvedCount) : approvedCount;
-        map[p.id] = { total, done, errors: 0, cleaned: Boolean(p.cleaned) || total > 0 };
+        const done = qaPage
+          ? Math.max(qaPage.translatedCount, approvedCount)
+          : (p.translated ? Math.max(total, approvedCount) : approvedCount);
+        map[p.id] = {
+          total,
+          done,
+          errors: qaPage?.overflowCount ?? 0,
+          cleaned: Boolean(p.cleaned) || total > 0,
+        };
       }
     }
     return map;
-  }, [state.chapter?.pages, document, approvedMap, overflowEntries.length]);
+  }, [state.chapter?.pages, document, approvedMap, overflowEntries.length, qaReport]);
 
   const chapterChip = useMemo(() => {
     if (!document) return null;
@@ -2726,11 +2801,13 @@ export default function App() {
               pages={state.chapter?.pages ?? [{ id: document.pageId, name: document.sourceName, width: document.width, height: document.height, revision: document.revision, dirty: document.dirty, bubbles: document.bubbles.length, cleaned: document.bubbles.some(b => b.cleaning === 'Cleaned'), translated: document.dialogues.some(d => d.text.trim().length > 0) }]}
               activePageId={document.pageId}
               pageStats={pageStats}
+              qaReport={qaReport}
               disabled={busy || running}
               onOpenPage={pageId => {
                 if (state.chapter && pageId !== document.pageId) switchPage(pageId);
                 handleStageChange('typeset');
               }}
+              onJumpIssue={jumpToQaIssue}
               onExportChapter={() => { void flushEdits().then(() => setExportOpen(true), reportError); }}
             />
           </main>

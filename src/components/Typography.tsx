@@ -579,7 +579,7 @@ export function TypographyControls({
               label="Size"
               value={displayedSize}
               min={8}
-              max={72}
+              max={120}
               step={1}
               unit="px"
               disabled={disabled}

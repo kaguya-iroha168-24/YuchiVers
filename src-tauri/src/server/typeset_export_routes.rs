@@ -21,7 +21,9 @@ use crate::fonts::requested_faces;
 use crate::io::project::write_project_package_atomic;
 use crate::server::bubble_fit::{extract_bubble_mask, BubbleMaskData};
 use crate::server::routes::{apply_page_composition_rgb, require_auth};
-use crate::server::state::{DialogueDto, DialogueStyleDto, PageRecord, ServerState};
+use crate::server::state::{
+    DialogueDto, DialogueStyleDto, PageRecord, QaOverflowIssueDto, QaPageSummaryDto, ServerState,
+};
 use crate::typeset::{render_typeset_ex, TypesetOptions, DEFAULT_MASK_GAP_FONT_RATIO};
 
 pub(crate) fn default_standard_font_size(page_w: u32) -> f32 {
@@ -302,6 +304,7 @@ fn render_dialogue_layer_rgba(page: &PageRecord) -> RgbaImage {
             bubble_mask,
             respect_requested_cap: respect_cap,
             gap_ratio,
+            allow_hyphenation: true,
         };
         let _ = render_typeset_ex(
             &mut layer,
@@ -459,8 +462,15 @@ pub(crate) async fn typography_preview(
 
     let w = dlg.width.round().clamp(16.0, 2048.0) as u32;
     let h = dlg.height.round().clamp(16.0, 2048.0) as u32;
-    // Extra preview bleed so overflowed text is never clipped in the canvas preview
-    let bleed = ((w.max(h) as f32 * 0.35).round() as u32).clamp(48, 180);
+    let respect_cap =
+        dlg.auto_fit && dlg.manual_box != Some(true) && dlg.bubble_id.is_some();
+    let req_size = if respect_cap {
+        page_std_size.unwrap_or(dlg.size)
+    } else {
+        dlg.size
+    };
+    // Extra preview bleed (scales with manual font size too) so large manual fonts / overflow never clip
+    let bleed = (((w.max(h) as f32 * 0.35).max(req_size * 1.6)).round() as u32).clamp(48, 240);
     let canvas_w = w.saturating_add(bleed * 2);
     let canvas_h = h.saturating_add(bleed * 2);
 
@@ -497,13 +507,6 @@ pub(crate) async fn typography_preview(
             bleed as i32 - dlg.y.max(0.0).round() as i32,
         )
     });
-    let respect_cap =
-        dlg.auto_fit && dlg.manual_box != Some(true) && dlg.bubble_id.is_some();
-    let req_size = if respect_cap {
-        page_std_size.unwrap_or(dlg.size)
-    } else {
-        dlg.size
-    };
     let opts = TypesetOptions {
         font_index,
         auto_fit: dlg.auto_fit,
@@ -524,6 +527,7 @@ pub(crate) async fn typography_preview(
         bubble_mask: shifted_mask,
         respect_requested_cap: respect_cap,
         gap_ratio: page_gap_ratio,
+        allow_hyphenation: true,
     };
 
     let mut canvas = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
@@ -582,6 +586,7 @@ pub(crate) async fn typography_preview(
         "maskSource": metrics.mask_source,
         "gapPx": metrics.gap_px,
         "pixelCheckPassed": metrics.pixel_check_passed,
+        "usedHyphenation": metrics.used_hyphenation,
         "warnings": warnings,
         "contentRect": local_content_rect,
         "durationMs": started.elapsed().as_millis(),
@@ -692,6 +697,7 @@ pub(crate) async fn typography_debug_overlay(
                 bubble_mask: mask_opt.clone(),
                 respect_requested_cap: respect_cap,
                 gap_ratio,
+                allow_hyphenation: true,
             };
             let Ok(metrics) = render_typeset_ex(
                 &mut scratch,
@@ -744,6 +750,7 @@ pub(crate) async fn typography_debug_overlay(
                 "gapPx": (metrics.gap_px * 10.0).round() / 10.0,
                 "overflow": metrics.overflow,
                 "pixelCheckPassed": metrics.pixel_check_passed,
+                "usedHyphenation": metrics.used_hyphenation,
                 "opticalCenter": metrics.optical_center,
                 "category": "normal",
                 "ratio": null
@@ -767,6 +774,233 @@ pub(crate) async fn typography_debug_overlay(
         "width": w,
         "height": h,
         "items": items
+    }))
+    .into_response()
+}
+
+/// Evaluate real Rust layout & overflow verification across all dialogues on a single page,
+/// reusing the page's revision-keyed `qa_cache` when unmodified.
+pub(crate) fn evaluate_page_qa(page: &mut PageRecord, page_index: usize) -> QaPageSummaryDto {
+    if let Some((cached_rev, ref cached)) = page.qa_cache {
+        if cached_rev == page.revision && cached.page_index == page_index {
+            return cached.clone();
+        }
+    }
+
+    let (pw, ph) = page.source.dimensions();
+    let total_bubbles = page
+        .bubbles
+        .iter()
+        .filter(|b| !b.excluded.unwrap_or(false))
+        .count();
+    let translated_count = page
+        .dialogues
+        .iter()
+        .filter(|d| d.visible && !d.text.trim().is_empty())
+        .count();
+
+    if translated_count == 0 {
+        let summary = QaPageSummaryDto {
+            page_id: page.id.clone(),
+            page_index,
+            page_name: page.name.clone(),
+            revision: page.revision,
+            total_bubbles,
+            translated_count: 0,
+            overflow_count: 0,
+            issues: Vec::new(),
+        };
+        page.qa_cache = Some((page.revision, summary.clone()));
+        return summary;
+    }
+
+    // Ensure bubble masks are cached for any non-excluded bubbles referenced by dialogues
+    let bubble_ids_rects: Vec<(String, [i32; 4], String)> = page
+        .bubbles
+        .iter()
+        .filter(|b| !b.excluded.unwrap_or(false))
+        .map(|b| (b.id.clone(), b.rect, b.kind.clone()))
+        .collect();
+    for (bid, brect, bkind) in &bubble_ids_rects {
+        if !bkind.eq_ignore_ascii_case("Free Text") && !page.bubble_masks.contains_key(bid) {
+            let sibs: Vec<[i32; 4]> = bubble_ids_rects
+                .iter()
+                .filter(|(oid, _, _)| oid != bid)
+                .map(|(_, r, _)| *r)
+                .collect();
+            let m = extract_bubble_mask(&page.source, *brect, &sibs);
+            page.bubble_masks.insert(bid.clone(), m);
+        }
+    }
+
+    let std_sz = effective_standard_font_size(page);
+    let gap_ratio = effective_mask_gap_ratio(page);
+    let mut issues: Vec<QaOverflowIssueDto> = Vec::new();
+    let mut scratch = RgbaImage::from_pixel(pw.min(2400).max(64), ph.min(3200).max(64), Rgba([0, 0, 0, 0]));
+
+    for (d_idx, dlg) in page.dialogues.iter().enumerate() {
+        if !dlg.visible || dlg.text.trim().is_empty() {
+            continue;
+        }
+        let italic = dlg.style.as_ref().and_then(|s| s.italic).unwrap_or(false);
+        let Some((_, font_bytes, font_index, _, _, _)) =
+            resolve_font_bytes(&dlg.family, dlg.weight, italic)
+        else {
+            continue;
+        };
+        let rect = Rect {
+            x: dlg.x.max(0.0).round() as u32,
+            y: dlg.y.max(0.0).round() as u32,
+            w: dlg.width.max(16.0).round() as u32,
+            h: dlg.height.max(16.0).round() as u32,
+        };
+        // Only allocate page-sized scratch if dialogue extends beyond current scratch bounds
+        if rect.x + rect.w > scratch.width() || rect.y + rect.h > scratch.height() {
+            scratch = RgbaImage::from_pixel(pw, ph, Rgba([0, 0, 0, 0]));
+        }
+        let mask_opt = resolve_dialogue_mask(page, dlg);
+        let respect_cap =
+            dlg.auto_fit && dlg.manual_box != Some(true) && dlg.bubble_id.is_some();
+        let req_size = if respect_cap { std_sz } else { dlg.size };
+        let line_spacing = dlg
+            .style
+            .as_ref()
+            .and_then(|s| s.line_height)
+            .unwrap_or(1.15);
+        let stroke = dlg
+            .style
+            .as_ref()
+            .and_then(|s| s.stroke_width)
+            .filter(|&sw| sw > 0.0)
+            .map(|sw| ([255, 255, 255, 255], sw.round() as u32));
+        let opts = TypesetOptions {
+            font_index,
+            auto_fit: dlg.auto_fit,
+            minimum_size: dlg.minimum_size.max(6.0),
+            alignment: dlg.alignment.clone(),
+            padding: dlg.padding,
+            letter_spacing: dlg
+                .style
+                .as_ref()
+                .and_then(|s| s.letter_spacing)
+                .unwrap_or(0.0),
+            vertical_offset: dlg
+                .style
+                .as_ref()
+                .and_then(|s| s.vertical_offset)
+                .unwrap_or(0.0),
+            rotation: dlg.style.as_ref().and_then(|s| s.rotation).unwrap_or(0.0),
+            bubble_mask: mask_opt,
+            respect_requested_cap: respect_cap,
+            gap_ratio,
+            allow_hyphenation: true,
+        };
+        let Ok(metrics) = render_typeset_ex(
+            &mut scratch,
+            &font_bytes,
+            &dlg.text,
+            rect,
+            Some(req_size),
+            [20, 20, 24, 255],
+            stroke,
+            line_spacing,
+            &opts,
+        ) else {
+            continue;
+        };
+
+        if metrics.overflow || !metrics.pixel_check_passed {
+            let b_idx = dlg
+                .bubble_id
+                .as_deref()
+                .and_then(|bid| page.bubbles.iter().position(|b| b.id == bid));
+            let num = b_idx.map(|i| i + 1).unwrap_or(d_idx + 1);
+            let snippet: String = dlg
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(48)
+                .collect();
+            let reason = if dlg.auto_fit {
+                format!(
+                    "Teks melampaui area aman meski sudah di ukuran minimum {:.0} px",
+                    metrics.effective_size
+                )
+            } else {
+                format!(
+                    "Ukuran manual {:.0} px melebihi area aman bubble/kotak",
+                    metrics.effective_size
+                )
+            };
+            issues.push(QaOverflowIssueDto {
+                page_id: page.id.clone(),
+                page_index,
+                page_name: page.name.clone(),
+                dialogue_id: dlg.id.clone(),
+                bubble_id: dlg.bubble_id.clone(),
+                label: format!("#{num:02}"),
+                text: snippet,
+                effective_size: metrics.effective_size,
+                requested_size: req_size,
+                mask_source: metrics.mask_source,
+                used_hyphenation: metrics.used_hyphenation,
+                reason,
+            });
+        }
+    }
+
+    let summary = QaPageSummaryDto {
+        page_id: page.id.clone(),
+        page_index,
+        page_name: page.name.clone(),
+        revision: page.revision,
+        total_bubbles,
+        translated_count,
+        overflow_count: issues.len(),
+        issues,
+    };
+    page.qa_cache = Some((page.revision, summary.clone()));
+    summary
+}
+
+/// Cross-page QA overflow report (`GET /v1/qa/overflow`): evaluates EVERY page in the chapter
+/// (not just the active page) using the exact same Rust layout engine as preview & export.
+pub(crate) async fn qa_overflow_report(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let (pages, all_issues) = {
+        let mut guard = st.store.write().unwrap();
+        let Some(ref mut ch) = guard.chapter else {
+            return Json(json!({
+                "pages": [],
+                "totalOverflow": 0,
+                "issues": []
+            }))
+            .into_response();
+        };
+        let order = ch.page_order.clone();
+        let mut page_summaries = Vec::with_capacity(order.len());
+        let mut issues = Vec::new();
+        for (idx, pid) in order.iter().enumerate() {
+            if let Some(page) = ch.pages.get_mut(pid) {
+                let sum = evaluate_page_qa(page, idx);
+                issues.extend(sum.issues.clone());
+                page_summaries.push(sum);
+            }
+        }
+        (page_summaries, issues)
+    };
+
+    Json(json!({
+        "pages": pages,
+        "totalOverflow": all_issues.len(),
+        "issues": all_issues
     }))
     .into_response()
 }
@@ -1227,7 +1461,7 @@ pub(crate) async fn resize_page(
 
 // --- Save .yui / .png / .jpeg ---
 
-fn build_yui_package_bytes(page: &PageRecord) -> Result<Vec<u8>, String> {
+pub(crate) fn build_yui_package_bytes(page: &PageRecord) -> Result<Vec<u8>, String> {
     let manifest = json!({
         "format": "MangaClean",
         "version": 4,

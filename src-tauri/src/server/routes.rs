@@ -381,7 +381,7 @@ fn decode_image_file(path: &Path) -> Result<PageRecord, String> {
     Ok(PageRecord::from_rgb(name, img))
 }
 
-fn load_yui_project_from_disk(path: &Path) -> Result<(Vec<PageRecord>, Option<String>), String> {
+pub(crate) fn load_yui_project_from_disk(path: &Path) -> Result<(Vec<PageRecord>, Option<String>), String> {
     let file = std::fs::File::open(path).map_err(|e| format!("Gagal membuka proyek .yui: {e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Arsip .yui tidak valid: {e}"))?;
 

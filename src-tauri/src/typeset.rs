@@ -84,6 +84,9 @@ pub struct TypesetOptions {
     pub respect_requested_cap: bool,
     /// Font-relative gap ratio (`gap_px = max(2.0, font_size * gap_ratio)`). Defaults to `0.30`.
     pub gap_ratio: f32,
+    /// Allow last-resort syllable hyphenation at line ends when unhyphenated layout overflows
+    /// or is shrunk below 85% of target size by a long word. Defaults to `true`.
+    pub allow_hyphenation: bool,
 }
 
 impl Default for TypesetOptions {
@@ -100,6 +103,7 @@ impl Default for TypesetOptions {
             bubble_mask: None,
             respect_requested_cap: false,
             gap_ratio: DEFAULT_MASK_GAP_FONT_RATIO,
+            allow_hyphenation: true,
         }
     }
 }
@@ -115,6 +119,7 @@ pub struct TypesetRenderMetrics {
     pub gap_px: f32,
     pub pixel_check_passed: bool,
     pub optical_center: [f32; 2],
+    pub used_hyphenation: bool,
 }
 
 fn measure_line_width_spaced<F: Font>(font: &F, scale: PxScale, line: &str, letter_spacing: f32) -> f32 {
@@ -138,14 +143,192 @@ fn measure_line_width_spaced<F: Font>(font: &F, scale: PxScale, line: &str, lett
     }
 }
 
-fn tokenize_paragraph<F: Font>(
+#[derive(Debug, Clone)]
+struct WrapToken {
+    text: String,
+    /// True when this token is a soft syllable chunk of a larger word: joins directly with the next
+    /// token on the same line (no hyphen, no space), and emits a trailing `'-'` ONLY if it ends a line.
+    soft_join_next: bool,
+    /// True when this token already ends with an explicit hyphen (`EHEH-`): joins directly with
+    /// the next token on the same line without inserting a space.
+    hard_join_next: bool,
+}
+
+fn is_vowel_char(c: char) -> bool {
+    matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u')
+}
+
+/// Split an Indonesian/English word (>= 7 alphabetic chars, no digits, no existing `-`) into
+/// phonetic syllable chunks following PUEBI `pemenggalan kata` rules (preserving digraphs `ng`, `ny`,
+/// `kh`, `sy`, `ch`, `sh`, `th`, `ph` and diphthongs `ai`, `au`, `oi`, `ei`, keeping `>= 3` letters
+/// on the leading piece and `>= 2` letters on the trailing piece). Returns `None` if no safe split exists.
+pub(crate) fn split_word_into_syllables(word: &str) -> Option<Vec<String>> {
+    if word.contains('-') || word.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let chars: Vec<char> = word.chars().collect();
+    let first_alpha = chars.iter().position(|c| c.is_alphabetic())?;
+    let last_alpha = chars.iter().rposition(|c| c.is_alphabetic())?;
+    if last_alpha < first_alpha {
+        return None;
+    }
+    let core: Vec<char> = chars[first_alpha..=last_alpha].to_vec();
+    if core.len() < 7 || !core.iter().all(|c| c.is_alphabetic()) {
+        return None;
+    }
+
+    // Group core characters into atomic phonetic units (digraph consonants & vowel nuclei)
+    #[derive(Clone)]
+    struct Unit {
+        start: usize,
+        end: usize,
+        is_vowel: bool,
+    }
+    let mut units: Vec<Unit> = Vec::new();
+    let mut i = 0usize;
+    while i < core.len() {
+        let lo = core[i].to_ascii_lowercase();
+        if is_vowel_char(lo) {
+            if i + 1 < core.len() {
+                let nlo = core[i + 1].to_ascii_lowercase();
+                let is_diphthong = matches!((lo, nlo), ('a', 'i') | ('a', 'u') | ('o', 'i') | ('e', 'i'));
+                // Keep diphthong together unless followed immediately by another vowel
+                let next_is_vowel = i + 2 < core.len() && is_vowel_char(core[i + 2]);
+                if is_diphthong && !next_is_vowel {
+                    units.push(Unit { start: i, end: i + 2, is_vowel: true });
+                    i += 2;
+                    continue;
+                }
+            }
+            units.push(Unit { start: i, end: i + 1, is_vowel: true });
+            i += 1;
+        } else {
+            if i + 1 < core.len() {
+                let nlo = core[i + 1].to_ascii_lowercase();
+                let is_digraph = matches!(
+                    (lo, nlo),
+                    ('n', 'g')
+                        | ('n', 'y')
+                        | ('k', 'h')
+                        | ('s', 'y')
+                        | ('c', 'h')
+                        | ('s', 'h')
+                        | ('t', 'h')
+                        | ('p', 'h')
+                );
+                if is_digraph {
+                    units.push(Unit { start: i, end: i + 2, is_vowel: false });
+                    i += 2;
+                    continue;
+                }
+            }
+            units.push(Unit { start: i, end: i + 1, is_vowel: false });
+            i += 1;
+        }
+    }
+
+    let vowel_idxs: Vec<usize> = units
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| u.is_vowel)
+        .map(|(idx, _)| idx)
+        .collect();
+    if vowel_idxs.len() < 2 {
+        return None;
+    }
+
+    // Compute raw character split indices inside `core` between consecutive vowel nuclei
+    let mut split_char_idxs: Vec<usize> = Vec::new();
+    for pair in vowel_idxs.windows(2) {
+        let v1 = pair[0];
+        let v2 = pair[1];
+        let c_count = v2 - v1 - 1;
+        let split_unit = match c_count {
+            0 => v2,
+            1 => v1 + 1,
+            2 => {
+                // Keep true onset cluster (p/b/t/d/k/g/f + r/l) together ONLY if it does not split
+                // a standard prefix coda (e.g. `ter-can`, `ber-pa`, `per-em` split between C1 and C2)
+                let c1 = core[units[v1 + 1].start].to_ascii_lowercase();
+                let c2 = core[units[v1 + 2].start].to_ascii_lowercase();
+                let is_single_chars = units[v1 + 1].end - units[v1 + 1].start == 1
+                    && units[v1 + 2].end - units[v1 + 2].start == 1;
+                let is_onset = is_single_chars
+                    && matches!(c1, 'p' | 'b' | 't' | 'd' | 'k' | 'g' | 'f')
+                    && matches!(c2, 'r' | 'l')
+                    && v1 > 0;
+                if is_onset {
+                    v1 + 1
+                } else {
+                    v1 + 2
+                }
+            }
+            _ => v1 + 2,
+        };
+        let char_idx = units[split_unit].start;
+        if char_idx > 0 && char_idx < core.len() {
+            split_char_idxs.push(char_idx);
+        }
+    }
+    if split_char_idxs.is_empty() {
+        return None;
+    }
+
+    // Build raw syllable strings from `core`, then merge edge chunks so first chunk has >= 3 letters
+    // and last chunk has >= 2 letters (avoiding 1-2 letter orphans like `A-` or `-N.`).
+    let mut pieces: Vec<String> = Vec::new();
+    let mut prev = 0usize;
+    for idx in split_char_idxs {
+        if idx > prev {
+            pieces.push(core[prev..idx].iter().collect());
+            prev = idx;
+        }
+    }
+    if prev < core.len() {
+        pieces.push(core[prev..].iter().collect());
+    }
+    while pieces.len() > 1 && pieces[0].chars().count() < 3 {
+        let second = pieces.remove(1);
+        pieces[0].push_str(&second);
+    }
+    while pieces.len() > 1 && pieces.last().map(|s| s.chars().count()).unwrap_or(0) < 2 {
+        let last = pieces.pop().unwrap();
+        if let Some(prev_p) = pieces.last_mut() {
+            prev_p.push_str(&last);
+        }
+    }
+    if pieces.len() < 2 {
+        return None;
+    }
+
+    // Reattach leading & trailing punctuation to first & last syllable pieces
+    let lead: String = chars[..first_alpha].iter().collect();
+    let trail: String = chars[(last_alpha + 1)..].iter().collect();
+    if !lead.is_empty() {
+        pieces[0] = format!("{lead}{}", pieces[0]);
+    }
+    if !trail.is_empty() {
+        if let Some(last) = pieces.last_mut() {
+            last.push_str(&trail);
+        }
+    }
+    Some(pieces)
+}
+
+fn text_has_hyphenatable_word(text: &str) -> bool {
+    text.split_whitespace()
+        .any(|w| split_word_into_syllables(w).is_some())
+}
+
+fn tokenize_paragraph_ex<F: Font>(
     font: &F,
     scale: PxScale,
     trimmed: &str,
     max_width: f32,
     letter_spacing: f32,
-) -> Vec<String> {
-    let mut tokens: Vec<String> = Vec::new();
+    allow_syllable_hyphenation: bool,
+) -> Vec<WrapToken> {
+    let mut tokens: Vec<WrapToken> = Vec::new();
     for word in trimmed.split_whitespace() {
         // Split oversized already-hyphenated words (e.g. "MAJIME-CHAN.") cleanly at explicit hyphens
         if word.contains('-')
@@ -153,71 +336,110 @@ fn tokenize_paragraph<F: Font>(
             && measure_line_width_spaced(font, scale, word, letter_spacing) > max_width
         {
             let mut start = 0usize;
-            let mut pushed = false;
+            let mut segs: Vec<String> = Vec::new();
             for (idx, ch) in word.char_indices() {
                 if ch == '-' && idx + 1 < word.len() {
-                    tokens.push(word[start..=idx].to_string());
+                    segs.push(word[start..=idx].to_string());
                     start = idx + 1;
-                    pushed = true;
                 }
             }
             if start < word.len() {
-                tokens.push(word[start..].to_string());
+                segs.push(word[start..].to_string());
             }
-            if pushed {
+            if segs.len() > 1 {
+                let last_idx = segs.len() - 1;
+                for (si, seg) in segs.into_iter().enumerate() {
+                    tokens.push(WrapToken {
+                        text: seg,
+                        soft_join_next: false,
+                        hard_join_next: si < last_idx,
+                    });
+                }
                 continue;
             }
         }
-        tokens.push(word.to_string());
+
+        // Last-resort syllable hyphenation: ONLY when explicitly enabled in Pass 2 AND the word is
+        // long enough to benefit (widely exceeding narrow line widths). Soft pieces rejoin cleanly
+        // with zero hyphen whenever DP keeps them on the same line.
+        if allow_syllable_hyphenation {
+            let word_w = measure_line_width_spaced(font, scale, word, letter_spacing);
+            if word_w > max_width * 0.62 {
+                if let Some(sylls) = split_word_into_syllables(word) {
+                    let last_idx = sylls.len() - 1;
+                    for (si, syl) in sylls.into_iter().enumerate() {
+                        tokens.push(WrapToken {
+                            text: syl,
+                            soft_join_next: si < last_idx,
+                            hard_join_next: false,
+                        });
+                    }
+                    continue;
+                }
+            }
+        }
+
+        tokens.push(WrapToken {
+            text: word.to_string(),
+            soft_join_next: false,
+            hard_join_next: false,
+        });
     }
     tokens
 }
 
-fn join_tokens(tokens: &[String]) -> String {
+fn join_wrap_tokens(tokens: &[WrapToken]) -> String {
     let mut out = String::new();
-    for tok in tokens {
-        if out.is_empty() {
-            out.push_str(tok);
-        } else if out.ends_with('-') {
-            out.push_str(tok);
-        } else {
-            out.push(' ');
-            out.push_str(tok);
+    for (idx, tok) in tokens.iter().enumerate() {
+        if idx > 0 {
+            let prev = &tokens[idx - 1];
+            if !prev.soft_join_next && !prev.hard_join_next {
+                out.push(' ');
+            }
         }
+        out.push_str(&tok.text);
+    }
+    if tokens.last().map(|t| t.soft_join_next).unwrap_or(false) {
+        out.push('-');
     }
     out
 }
 
 /// Exact Dynamic-Programming balanced word-wrap for a single paragraph into `avail_widths.len()` lines
-/// (each line `i` constrained to `avail_widths[i]`). Returns `(lines, avg_cost)` if all tokens fit.
+/// (each line `i` constrained to `avail_widths[i]`). Returns `(lines, avg_cost, used_soft_hyphen)`.
 fn dp_wrap_paragraph_into_widths<F: Font>(
     font: &F,
     scale: PxScale,
-    tokens: &[String],
+    tokens: &[WrapToken],
     avail_widths: &[f32],
     letter_spacing: f32,
-) -> Option<(Vec<String>, f32)> {
+) -> Option<(Vec<String>, f32, bool)> {
     let w_cnt = tokens.len();
     let n_lines = avail_widths.len();
     if w_cnt == 0 || n_lines == 0 || n_lines > w_cnt {
         return None;
     }
 
-    // Precompute exact width of every contiguous span tokens[j..k]
+    // Precompute exact width of every contiguous span tokens[j..k] (including trailing `-` on soft break)
     let mut span_w = vec![0.0f32; (w_cnt + 1) * (w_cnt + 1)];
     for j in 0..w_cnt {
         let mut built = String::new();
         for k in (j + 1)..=w_cnt {
-            if built.is_empty() {
-                built.push_str(&tokens[k - 1]);
-            } else if built.ends_with('-') {
-                built.push_str(&tokens[k - 1]);
-            } else {
-                built.push(' ');
-                built.push_str(&tokens[k - 1]);
+            if k - 1 > j {
+                let prev = &tokens[k - 2];
+                if !prev.soft_join_next && !prev.hard_join_next {
+                    built.push(' ');
+                }
             }
-            span_w[j * (w_cnt + 1) + k] =
-                measure_line_width_spaced(font, scale, &built, letter_spacing);
+            built.push_str(&tokens[k - 1].text);
+            let w_val = if tokens[k - 1].soft_join_next {
+                let mut with_hyph = built.clone();
+                with_hyph.push('-');
+                measure_line_width_spaced(font, scale, &with_hyph, letter_spacing)
+            } else {
+                measure_line_width_spaced(font, scale, &built, letter_spacing)
+            };
+            span_w[j * (w_cnt + 1) + k] = w_val;
         }
     }
 
@@ -258,6 +480,10 @@ fn dp_wrap_paragraph_into_widths<F: Font>(
                 if n_lines >= 2 && fill < 0.25 {
                     pen += 0.25;
                 }
+                // Strongly discourage syllable hyphenation unless genuinely necessary
+                if tokens[k - 1].soft_join_next {
+                    pen += 0.28;
+                }
                 let cand = base_cost + pen;
                 let dst = (l + 1) * stride + k;
                 if cand < dp[dst] {
@@ -274,13 +500,17 @@ fn dp_wrap_paragraph_into_widths<F: Font>(
     }
 
     let mut lines = vec![String::new(); n_lines];
+    let mut used_soft_hyphen = false;
     let mut cur_k = w_cnt;
     for l in (0..n_lines).rev() {
         let j = prev[(l + 1) * stride + cur_k];
-        lines[l] = join_tokens(&tokens[j..cur_k]);
+        if tokens[cur_k - 1].soft_join_next {
+            used_soft_hyphen = true;
+        }
+        lines[l] = join_wrap_tokens(&tokens[j..cur_k]);
         cur_k = j;
     }
-    Some((lines, total_cost / n_lines as f32))
+    Some((lines, total_cost / n_lines as f32, used_soft_hyphen))
 }
 
 /// Balanced DP wrap for uniform rectangular width `max_width` (used in manual-box / fallback mode).
@@ -291,43 +521,69 @@ fn wrap_balanced_rect<F: Font>(
     max_width: f32,
     letter_spacing: f32,
 ) -> (Vec<String>, bool) {
+    let (lines, ov, _) =
+        wrap_balanced_rect_ex(font, scale, text, max_width, letter_spacing, false);
+    (lines, ov)
+}
+
+fn wrap_balanced_rect_ex<F: Font>(
+    font: &F,
+    scale: PxScale,
+    text: &str,
+    max_width: f32,
+    letter_spacing: f32,
+    allow_syllable_hyphenation: bool,
+) -> (Vec<String>, bool, bool) {
     let mut all_lines = Vec::new();
     let mut any_word_overflow = false;
+    let mut any_hyph = false;
     for raw_para in text.replace('\r', "").split('\n') {
         let trimmed = raw_para.trim();
         if trimmed.is_empty() {
             all_lines.push(String::new());
             continue;
         }
-        let tokens = tokenize_paragraph(font, scale, trimmed, max_width, letter_spacing);
+        let tokens = tokenize_paragraph_ex(
+            font,
+            scale,
+            trimmed,
+            max_width,
+            letter_spacing,
+            allow_syllable_hyphenation,
+        );
         let max_tok_w = tokens
             .iter()
-            .map(|t| measure_line_width_spaced(font, scale, t, letter_spacing))
+            .map(|t| {
+                let s = if t.soft_join_next {
+                    format!("{}-", t.text)
+                } else {
+                    t.text.clone()
+                };
+                measure_line_width_spaced(font, scale, &s, letter_spacing)
+            })
             .fold(0.0f32, f32::max);
         if max_tok_w > max_width + 0.5 {
             any_word_overflow = true;
-            // Fallback greedy wrap when a single word exceeds max_width
             all_lines.extend(wrap_text_spaced(font, scale, trimmed, max_width, letter_spacing));
             continue;
         }
-        // Find minimum greedy line count first, then test min_n..=(min_n + 1) for best visual balance
         let greedy = wrap_text_spaced(font, scale, trimmed, max_width, letter_spacing);
         let min_n = greedy.len().max(1);
-        let max_n = (min_n + 1).min(tokens.len());
-        let mut best: Option<(Vec<String>, f32)> = None;
+        let max_n = (min_n + 2).min(tokens.len());
+        let mut best: Option<(Vec<String>, f32, bool)> = None;
         for n in min_n..=max_n {
             let widths = vec![max_width; n];
-            if let Some((lines, avg_cost)) =
+            if let Some((lines, avg_cost, used_h)) =
                 dp_wrap_paragraph_into_widths(font, scale, &tokens, &widths, letter_spacing)
             {
-                // Slight preference for fewer lines unless extra line clearly improves balance
                 let score = avg_cost + (n - min_n) as f32 * 0.08;
-                if best.as_ref().map(|(_, bc)| score < *bc).unwrap_or(true) {
-                    best = Some((lines, score));
+                if best.as_ref().map(|(_, bc, _)| score < *bc).unwrap_or(true) {
+                    best = Some((lines, score, used_h));
                 }
             }
         }
-        if let Some((lines, _)) = best {
+        if let Some((lines, _, used_h)) = best {
+            any_hyph |= used_h;
             all_lines.extend(lines);
         } else {
             all_lines.extend(greedy);
@@ -336,7 +592,7 @@ fn wrap_balanced_rect<F: Font>(
     if all_lines.is_empty() {
         all_lines.push(String::new());
     }
-    (all_lines, any_word_overflow)
+    (all_lines, any_word_overflow, any_hyph)
 }
 
 /// Compute per-line available widths inside `mask`'s `safe_mask(gap_px)` for `n_lines` centered at `(cx, cy)`.
@@ -413,7 +669,8 @@ fn wrap_balanced_for_mask<F: Font>(
     gap_px: f32,
     alignment: &str,
     letter_spacing: f32,
-) -> Vec<Vec<String>> {
+    allow_syllable_hyphenation: bool,
+) -> Vec<(Vec<String>, bool)> {
     let normalized = text.replace('\r', "");
     let raw_paras: Vec<&str> = normalized.split('\n').map(str::trim).collect();
     let ink_h = (sz * 0.68).min(line_h).max(6.0);
@@ -422,22 +679,29 @@ fn wrap_balanced_for_mask<F: Font>(
     if raw_paras.len() == 1 {
         let para = raw_paras[0];
         if para.is_empty() {
-            return vec![vec![String::new()]];
+            return vec![(vec![String::new()], false)];
         }
         let mid_w = mask
             .row_safe_span_around(cy.round() as i32, cx, gap_px)
             .map(|(l, r)| (r - l).max(16.0))
             .unwrap_or(64.0);
-        let tokens = tokenize_paragraph(font, scale, para, mid_w, letter_spacing);
+        let tokens = tokenize_paragraph_ex(
+            font,
+            scale,
+            para,
+            mid_w,
+            letter_spacing,
+            allow_syllable_hyphenation,
+        );
         let upper_n = max_lines.min(tokens.len()).max(1);
-        let mut candidates: Vec<(Vec<String>, f32)> = Vec::new();
+        let mut candidates: Vec<(Vec<String>, f32, bool)> = Vec::new();
         for n in 1..=upper_n {
             let Some(avail_w) =
                 sample_mask_line_widths(mask, cx, cy, n, sz, line_h, gap_px, alignment)
             else {
                 continue;
             };
-            if let Some((lines, avg_cost)) =
+            if let Some((lines, avg_cost, used_hyph)) =
                 dp_wrap_paragraph_into_widths(font, scale, &tokens, &avail_w, letter_spacing)
             {
                 let block_w = lines
@@ -449,14 +713,14 @@ fn wrap_balanced_for_mask<F: Font>(
                 let aspect_diff = (block_aspect / safe_aspect).ln();
                 let aspect_pen = 0.16 * aspect_diff * aspect_diff;
                 let score = avg_cost + aspect_pen + (n as f32 * 0.006);
-                candidates.push((lines, score));
+                candidates.push((lines, score, used_hyph));
             }
         }
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let mut out: Vec<Vec<String>> = Vec::with_capacity(3);
-        for (lines, _) in candidates {
-            if !out.contains(&lines) {
-                out.push(lines);
+        let mut out: Vec<(Vec<String>, bool)> = Vec::with_capacity(3);
+        for (lines, _, used_hyph) in candidates {
+            if !out.iter().any(|(existing, _)| existing == &lines) {
+                out.push((lines, used_hyph));
                 if out.len() >= 3 {
                     break;
                 }
@@ -471,21 +735,30 @@ fn wrap_balanced_for_mask<F: Font>(
         .map(|(l, r)| (r - l).max(16.0))
         .unwrap_or(64.0);
     let mut lines = Vec::new();
+    let mut any_hyph = false;
     for para in raw_paras {
         if para.is_empty() {
             lines.push(String::new());
             continue;
         }
-        let (p_lines, word_ov) = wrap_balanced_rect(font, scale, para, mid_w * 0.92, letter_spacing);
+        let (p_lines, word_ov, used_h) = wrap_balanced_rect_ex(
+            font,
+            scale,
+            para,
+            mid_w * 0.92,
+            letter_spacing,
+            allow_syllable_hyphenation,
+        );
         if word_ov {
             return Vec::new();
         }
+        any_hyph |= used_h;
         lines.extend(p_lines);
     }
     if lines.len() > max_lines {
         return Vec::new();
     }
-    vec![lines]
+    vec![(lines, any_hyph)]
 }
 
 fn alpha_bounds_threshold(img: &RgbaImage, threshold: u8) -> Option<(u32, u32, u32, u32)> {
@@ -626,7 +899,8 @@ fn try_layout_in_mask<F: Font>(
     opts: &TypesetOptions,
     mask: &BubbleMaskData,
     fallback_rect: Rect,
-) -> Option<(Vec<String>, RgbaImage, (u32, u32, u32, u32), i32, i32, f32, [f32; 2], bool)> {
+    allow_syllable_hyphenation: bool,
+) -> Option<(Vec<String>, RgbaImage, (u32, u32, u32, u32), i32, i32, f32, [f32; 2], bool, bool)> {
     let gap_px = font_relative_gap(sz, opts.gap_ratio);
     let (cx, cy, safe_bounds, safe_count) = mask.safe_centroid_and_bounds(gap_px)?;
     let safe_w = safe_bounds[2] as f32;
@@ -653,6 +927,7 @@ fn try_layout_in_mask<F: Font>(
         gap_px,
         opts.alignment.as_str(),
         opts.letter_spacing,
+        allow_syllable_hyphenation,
     );
     if candidates.is_empty() {
         return None;
@@ -666,9 +941,9 @@ fn try_layout_in_mask<F: Font>(
         (0, -6), (0, 6), (-6, 0), (6, 0),
     ];
 
-    let mut first_fail: Option<(Vec<String>, RgbaImage, (u32, u32, u32, u32), i32, i32, f32, [f32; 2], bool)> = None;
+    let mut first_fail: Option<(Vec<String>, RgbaImage, (u32, u32, u32, u32), i32, i32, f32, [f32; 2], bool, bool)> = None;
 
-    for lines in candidates {
+    for (lines, used_hyph) in candidates {
         let (offscreen, maybe_bounds) = rasterize_lines_offscreen(
             font,
             sz,
@@ -692,7 +967,7 @@ fn try_layout_in_mask<F: Font>(
         let dy0 = (cy + opts.vertical_offset - ink_cy).round() as i32;
 
         if all_ink_inside_safe_mask(&offscreen, bounds, dx0, dy0, mask, gap_px) {
-            return Some((lines, offscreen, bounds, dx0, dy0, gap_px, [cx, cy], true));
+            return Some((lines, offscreen, bounds, dx0, dy0, gap_px, [cx, cy], true, used_hyph));
         }
 
         for (sx, sy) in MICRO_SHIFTS {
@@ -706,12 +981,13 @@ fn try_layout_in_mask<F: Font>(
                     gap_px,
                     [cx + sx as f32, cy + sy as f32],
                     true,
+                    used_hyph,
                 ));
             }
         }
 
         if first_fail.is_none() {
-            first_fail = Some((lines, offscreen, bounds, dx0, dy0, gap_px, [cx, cy], false));
+            first_fail = Some((lines, offscreen, bounds, dx0, dy0, gap_px, [cx, cy], false, used_hyph));
         }
     }
 
@@ -801,8 +1077,18 @@ pub fn autofit_layout<F: Font>(
     start_size: f32,
     line_spacing: f32,
 ) -> (f32, Vec<String>) {
-    let (sz, lines, _) =
-        autofit_layout_ex(font, text, rect, start_size, 10.0, line_spacing, 0.0, 0.0, false);
+    let (sz, lines, _, _) = autofit_layout_ex(
+        font,
+        text,
+        rect,
+        start_size,
+        10.0,
+        line_spacing,
+        0.0,
+        0.0,
+        false,
+        true,
+    );
     (sz, lines)
 }
 
@@ -816,7 +1102,8 @@ fn autofit_layout_ex<F: Font>(
     padding: f32,
     letter_spacing: f32,
     respect_requested_cap: bool,
-) -> (f32, Vec<String>, bool) {
+    allow_hyphenation: bool,
+) -> (f32, Vec<String>, bool, bool) {
     let pad = padding.max(0.0);
     let pad_w = if pad > 0.0 {
         (rect.w as f32 - pad * 2.0).max(8.0)
@@ -840,41 +1127,81 @@ fn autofit_layout_ex<F: Font>(
         pad_h.max(start_size).clamp(floor_size, 112.0)
     };
 
-    let fits_at = |sz: f32| -> (bool, Vec<String>) {
-        let scale = PxScale::from(sz);
-        let (lines, word_ov) = wrap_balanced_rect(font, scale, text, pad_w, letter_spacing);
-        let scaled = font.as_scaled(scale);
-        let line_h = (scaled.height() * line_spacing).max(sz * 1.05);
-        let total_h = line_h * lines.len() as f32;
-        let max_line_w = lines
-            .iter()
-            .map(|l| measure_line_width_spaced(font, scale, l, letter_spacing))
-            .fold(0.0f32, f32::max);
-        (!word_ov && total_h <= pad_h + 1.0 && max_line_w <= pad_w + 1.0, lines)
+    let run_search = |allow_hyph: bool| -> Option<(f32, Vec<String>, bool)> {
+        let fits_at = |sz: f32| -> (bool, Vec<String>, bool) {
+            let scale = PxScale::from(sz);
+            let (lines, word_ov, used_h) = wrap_balanced_rect_ex(
+                font,
+                scale,
+                text,
+                pad_w,
+                letter_spacing,
+                allow_hyph,
+            );
+            let scaled = font.as_scaled(scale);
+            let line_h = (scaled.height() * line_spacing).max(sz * 1.05);
+            let total_h = line_h * lines.len() as f32;
+            let max_line_w = lines
+                .iter()
+                .map(|l| measure_line_width_spaced(font, scale, l, letter_spacing))
+                .fold(0.0f32, f32::max);
+            (
+                !word_ov && total_h <= pad_h + 1.0 && max_line_w <= pad_w + 1.0,
+                lines,
+                used_h,
+            )
+        };
+
+        let mut lo = floor_size.floor() as i32;
+        let mut hi = ceil_size.ceil() as i32;
+        let mut best: Option<(f32, Vec<String>, bool)> = None;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let sz = (mid as f32).clamp(floor_size, ceil_size);
+            let (ok, lines, used_h) = fits_at(sz);
+            if ok {
+                best = Some((sz, lines, used_h));
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        best
     };
 
-    let mut lo = floor_size.floor() as i32;
-    let mut hi = ceil_size.ceil() as i32;
-    let mut best: Option<(f32, Vec<String>)> = None;
-
-    while lo <= hi {
-        let mid = lo + (hi - lo) / 2;
-        let sz = (mid as f32).clamp(floor_size, ceil_size);
-        let (ok, lines) = fits_at(sz);
-        if ok {
-            best = Some((sz, lines));
-            lo = mid + 1;
-        } else {
-            hi = mid - 1;
+    // Pass 1: zero hyphenation (preferred)
+    let pass1 = run_search(false);
+    let need_last_resort = allow_hyphenation
+        && text_has_hyphenatable_word(text)
+        && match pass1 {
+            None => true,
+            Some((sz, _, _)) => sz < ceil_size * 0.85,
+        };
+    if need_last_resort {
+        if let Some((sz2, lines2, used_h2)) = run_search(true) {
+            let accept = match &pass1 {
+                None => true,
+                Some((sz1, _, _)) => sz2 >= *sz1 + 2.0,
+            };
+            if accept {
+                return (sz2, lines2, false, used_h2);
+            }
         }
     }
 
-    if let Some((sz, lines)) = best {
-        return (sz, lines, false);
+    if let Some((sz, lines, used_h)) = pass1 {
+        return (sz, lines, false, used_h);
     }
 
     let min_scale = PxScale::from(floor_size);
-    let lines = wrap_text_spaced(font, min_scale, text, pad_w, letter_spacing);
+    let (lines, _, used_h) = wrap_balanced_rect_ex(
+        font,
+        min_scale,
+        text,
+        pad_w,
+        letter_spacing,
+        allow_hyphenation,
+    );
     let scaled = font.as_scaled(min_scale);
     let line_h = (scaled.height() * line_spacing).max(floor_size * 1.05);
     let total_h = line_h * lines.len() as f32;
@@ -883,7 +1210,7 @@ fn autofit_layout_ex<F: Font>(
         .map(|l| measure_line_width_spaced(font, min_scale, l, letter_spacing))
         .fold(0.0f32, f32::max);
     let overflow = total_h > pad_h + 1.5 || max_line_w > pad_w + 1.5;
-    (floor_size, lines, overflow)
+    (floor_size, lines, overflow, used_h)
 }
 
 fn blend_pixel(canvas: &mut RgbaImage, x: i32, y: i32, color: [u8; 4], coverage: f32) {
@@ -1215,45 +1542,76 @@ pub fn render_typeset_ex(
                     } else {
                         start_size.max(rect.h as f32).clamp(floor_size, 112.0)
                     };
-                    let mut lo = floor_size.floor() as i32;
-                    let mut hi = ceil_sz.ceil() as i32;
-                    let mut best_fit: Option<(
-                        f32,
-                        Vec<String>,
-                        RgbaImage,
-                        (u32, u32, u32, u32),
-                        i32,
-                        i32,
-                        f32,
-                        [f32; 2],
-                    )> = None;
 
-                    while lo <= hi {
-                        let mid = lo + (hi - lo) / 2;
-                        let sz = (mid as f32).clamp(floor_size, ceil_sz);
-                        if let Some((lines, off, bounds, dx, dy, gap_px, center, ok)) =
-                            try_layout_in_mask(
-                                &font,
-                                text,
-                                sz,
-                                line_spacing,
-                                color,
-                                stroke_cfg,
-                                opts,
-                                mask,
-                                rect,
-                            )
-                        {
-                            if ok {
-                                best_fit = Some((sz, lines, off, bounds, dx, dy, gap_px, center));
-                                lo = mid + 1;
-                                continue;
+                    let run_mask_search = |allow_hyph: bool| {
+                        let mut lo = floor_size.floor() as i32;
+                        let mut hi = ceil_sz.ceil() as i32;
+                        let mut best: Option<(
+                            f32,
+                            Vec<String>,
+                            RgbaImage,
+                            (u32, u32, u32, u32),
+                            i32,
+                            i32,
+                            f32,
+                            [f32; 2],
+                            bool,
+                        )> = None;
+                        while lo <= hi {
+                            let mid = lo + (hi - lo) / 2;
+                            let sz = (mid as f32).clamp(floor_size, ceil_sz);
+                            if let Some((lines, off, bounds, dx, dy, gap_px, center, ok, used_h)) =
+                                try_layout_in_mask(
+                                    &font,
+                                    text,
+                                    sz,
+                                    line_spacing,
+                                    color,
+                                    stroke_cfg,
+                                    opts,
+                                    mask,
+                                    rect,
+                                    allow_hyph,
+                                )
+                            {
+                                if ok {
+                                    best = Some((
+                                        sz, lines, off, bounds, dx, dy, gap_px, center, used_h,
+                                    ));
+                                    lo = mid + 1;
+                                    continue;
+                                }
+                            }
+                            hi = mid - 1;
+                        }
+                        best
+                    };
+
+                    // Pass 1: strictly zero syllable hyphenation (preferred)
+                    let pass1 = run_mask_search(false);
+                    // Pass 2 (last-resort syllable hyphenation): ONLY when Pass 1 overflowed OR
+                    // was forced below 85% of target size by a long unhyphenated word, AND Pass 2
+                    // either resolves overflow or yields >= +2 px improvement.
+                    let need_last_resort = opts.allow_hyphenation
+                        && text_has_hyphenatable_word(text)
+                        && match &pass1 {
+                            None => true,
+                            Some((sz, ..)) => *sz < ceil_sz * 0.85,
+                        };
+                    let mut chosen = pass1;
+                    if need_last_resort {
+                        if let Some(p2) = run_mask_search(true) {
+                            let accept = match &chosen {
+                                None => true,
+                                Some(p1) => p2.0 >= p1.0 + 2.0,
+                            };
+                            if accept {
+                                chosen = Some(p2);
                             }
                         }
-                        hi = mid - 1;
                     }
 
-                    if let Some((sz, lines, off, bounds, dx, dy, gap_px, center)) = best_fit {
+                    if let Some((sz, lines, off, bounds, dx, dy, gap_px, center, used_h)) = chosen {
                         composite_offscreen_onto_canvas(canvas, &off, dx, dy);
                         let (min_x, min_y, max_x, max_y) = bounds;
                         return Ok(TypesetRenderMetrics {
@@ -1271,6 +1629,7 @@ pub fn render_typeset_ex(
                             gap_px,
                             pixel_check_passed: true,
                             optical_center: center,
+                            used_hyphenation: used_h,
                         });
                     }
 
@@ -1286,12 +1645,13 @@ pub fn render_typeset_ex(
                         ));
                     let safe_w = (safe_bounds[2] as f32).max(16.0);
                     let min_scale = PxScale::from(floor_size);
-                    let (lines, _) = wrap_balanced_rect(
+                    let (lines, _, used_h) = wrap_balanced_rect_ex(
                         &font,
                         min_scale,
                         text,
                         safe_w,
                         opts.letter_spacing,
+                        opts.allow_hyphenation,
                     );
                     let (off, maybe_b) = rasterize_lines_offscreen(
                         &font,
@@ -1325,13 +1685,28 @@ pub fn render_typeset_ex(
                         gap_px,
                         pixel_check_passed: passed,
                         optical_center: [cx, cy],
+                        used_hyphenation: used_h,
                     });
                 } else {
-                    // Manual font size (`auto_fit = false`) while still bound to mask: wrap to safe_mask and verify pixels
+                    // Manual font size (`auto_fit = false`) while still bound to mask: wrap to safe_mask and verify pixels.
+                    // Try unhyphenated first; only try syllable hyphenation if unhyphenated overflows.
                     let sz = start_size.clamp(6.0, 144.0);
                     let gap_px = font_relative_gap(sz, opts.gap_ratio);
-                    if let Some((lines, off, bounds, dx, dy, gap_px, center, passed)) =
-                        try_layout_in_mask(
+                    let mut manual_res = try_layout_in_mask(
+                        &font,
+                        text,
+                        sz,
+                        line_spacing,
+                        color,
+                        stroke_cfg,
+                        opts,
+                        mask,
+                        rect,
+                        false,
+                    );
+                    let manual_passed = manual_res.as_ref().map(|r| r.7).unwrap_or(false);
+                    if opts.allow_hyphenation && !manual_passed && text_has_hyphenatable_word(text) {
+                        if let Some(p2) = try_layout_in_mask(
                             &font,
                             text,
                             sz,
@@ -1341,7 +1716,15 @@ pub fn render_typeset_ex(
                             opts,
                             mask,
                             rect,
-                        )
+                            true,
+                        ) {
+                            if p2.7 {
+                                manual_res = Some(p2);
+                            }
+                        }
+                    }
+                    if let Some((lines, off, bounds, dx, dy, gap_px, center, passed, used_h)) =
+                        manual_res
                     {
                         composite_offscreen_onto_canvas(canvas, &off, dx, dy);
                         let (min_x, min_y, max_x, max_y) = bounds;
@@ -1360,6 +1743,7 @@ pub fn render_typeset_ex(
                             gap_px,
                             pixel_check_passed: passed,
                             optical_center: center,
+                            used_hyphenation: used_h,
                         });
                     }
                     // Even if safe_mask collapsed at manual large size, render centered at body centroid and flag overflow
@@ -1411,6 +1795,7 @@ pub fn render_typeset_ex(
                         gap_px,
                         pixel_check_passed: passed,
                         optical_center: [cx, cy],
+                        used_hyphenation: false,
                     });
                 }
             }
@@ -1434,7 +1819,7 @@ pub fn render_typeset_ex(
         (rect.h as f32 * 0.90).max(8.0)
     };
 
-    let (size, lines, overflow) = if opts.auto_fit {
+    let (size, lines, overflow, used_hyphenation) = if opts.auto_fit {
         autofit_layout_ex(
             &font,
             text,
@@ -1445,19 +1830,41 @@ pub fn render_typeset_ex(
             pad,
             opts.letter_spacing,
             opts.respect_requested_cap,
+            opts.allow_hyphenation,
         )
     } else {
         let sz = start_size.clamp(6.0, 144.0);
         let scale = PxScale::from(sz);
-        let (ls, word_ov) = wrap_balanced_rect(&font, scale, text, pad_w, opts.letter_spacing);
+        let (mut ls, mut word_ov, mut used_h) =
+            wrap_balanced_rect_ex(&font, scale, text, pad_w, opts.letter_spacing, false);
         let scaled = font.as_scaled(scale);
         let lh = (scaled.height() * line_spacing).max(sz * 1.05);
-        let th = lh * ls.len() as f32;
-        let mw = ls
-            .iter()
-            .map(|l| measure_line_width_spaced(&font, scale, l, opts.letter_spacing))
-            .fold(0.0f32, f32::max);
-        (sz, ls, word_ov || th > pad_h + 1.5 || mw > pad_w + 1.5)
+        let mut ov = word_ov
+            || (lh * ls.len() as f32) > pad_h + 1.5
+            || ls
+                .iter()
+                .map(|l| measure_line_width_spaced(&font, scale, l, opts.letter_spacing))
+                .fold(0.0f32, f32::max)
+                > pad_w + 1.5;
+        if opts.allow_hyphenation && ov && text_has_hyphenatable_word(text) {
+            let (ls2, wov2, uh2) =
+                wrap_balanced_rect_ex(&font, scale, text, pad_w, opts.letter_spacing, true);
+            let ov2 = wov2
+                || (lh * ls2.len() as f32) > pad_h + 1.5
+                || ls2
+                    .iter()
+                    .map(|l| measure_line_width_spaced(&font, scale, l, opts.letter_spacing))
+                    .fold(0.0f32, f32::max)
+                    > pad_w + 1.5;
+            if !ov2 {
+                ls = ls2;
+                word_ov = wov2;
+                used_h = uh2;
+                ov = false;
+            }
+        }
+        let _ = word_ov;
+        (sz, ls, ov, used_h)
     };
 
     let (offscreen, maybe_bounds) = rasterize_lines_offscreen(
@@ -1512,6 +1919,7 @@ pub fn render_typeset_ex(
         gap_px: pad,
         pixel_check_passed: !overflow && pixel_ok,
         optical_center: [target_cx, target_cy],
+        used_hyphenation,
     })
 }
 
@@ -1999,7 +2407,7 @@ mod tests {
                     w: fit_r[2].max(16) as u32,
                     h: fit_r[3].max(16) as u32,
                 };
-                // "Sebelum perbaikan" (old Stage 1 gap_ratio = 0.48)
+                // Col 2: Tahap 1 (gap 0.30, tanpa pemenggalan suku kata)
                 let before_opts = TypesetOptions {
                     font_index,
                     auto_fit: true,
@@ -2011,7 +2419,13 @@ mod tests {
                     rotation: 0.0,
                     bubble_mask: Some(bmask.clone()),
                     respect_requested_cap: true,
-                    gap_ratio: 0.48,
+                    gap_ratio: DEFAULT_MASK_GAP_FONT_RATIO,
+                    allow_hyphenation: false,
+                };
+                let stroke = if bmask.mask_source == "screentone_contour" {
+                    Some(([255, 255, 255, 255], 3u32))
+                } else {
+                    None
                 };
                 let m_before = render_typeset_ex(
                     &mut before_fix_rgba,
@@ -2020,13 +2434,13 @@ mod tests {
                     r,
                     Some(std_sz),
                     [17, 18, 22, 255],
-                    None,
+                    stroke,
                     1.05,
                     &before_opts,
                 )
                 .unwrap();
 
-                // "Sesudah perbaikan" (new Stage 1 default gap_ratio = 0.30, cap-height ink band, top-3 DP)
+                // Col 3: Tahap 2 (gap 0.30, dengan pemenggalan suku kata opsi terakhir)
                 let after_opts = TypesetOptions {
                     font_index,
                     auto_fit: true,
@@ -2039,11 +2453,7 @@ mod tests {
                     bubble_mask: Some(bmask.clone()),
                     respect_requested_cap: true,
                     gap_ratio: DEFAULT_MASK_GAP_FONT_RATIO,
-                };
-                let stroke = if bmask.mask_source == "screentone_contour" {
-                    Some(([255, 255, 255, 255], 3u32))
-                } else {
-                    None
+                    allow_hyphenation: true,
                 };
                 let m_after = render_typeset_ex(
                     &mut after_fix_rgba,
@@ -2095,12 +2505,13 @@ mod tests {
                     "lebar/tinggi mask"
                 };
                 eprintln!(
-                    "  B{:02} | {:<32} | std={:>4.0} | prev={:>4.0} | next={:>4.0} | gap={:>4.1} | src={:<18} | ok={:<5} | {} | lines={:?}",
+                    "  B{:02} | {:<32} | std={:>4.0} | t1={:>4.0} | t2={:>4.0} | hyph={:<5} | gap={:>4.1} | src={:<18} | ok={:<5} | {} | lines={:?}",
                     idx + 1,
                     txt.chars().take(32).collect::<String>(),
                     std_sz,
                     m_before.effective_size,
                     m_after.effective_size,
+                    m_after.used_hyphenation,
                     m_after.gap_px,
                     m_after.mask_source,
                     m_after.pixel_check_passed && !m_after.overflow,
@@ -2109,7 +2520,7 @@ mod tests {
                 );
             }
 
-            // Build 3-column composite: [Patokan manual | Sebelum perbaikan | Sesudah perbaikan]
+            // Build 3-column composite: [Patokan manual | Tahap 1 (tanpa pemenggalan) | Tahap 2 (pemenggalan opsi terakhir)]
             let gap_col = 16u32;
             let comp_w = w * 3 + gap_col * 2;
             let mut comp = RgbaImage::from_pixel(comp_w, h, Rgba([24, 26, 32, 255]));
@@ -2126,24 +2537,138 @@ mod tests {
                 scale_h,
                 image::imageops::FilterType::Triangle,
             );
-            let out_path = out_dir.join(format!("stage1_v2_compare_{tag}.png"));
+            let out_path = out_dir.join(format!("stage2_compare_{tag}.png"));
             resized.save(&out_path).expect("save comparison png");
-
-            // Also save Debug Overlay image so body_mask / safe_mask / optical center can be verified
-            let mut after_debug = after_fix_rgba.clone();
-            composite_offscreen_onto_canvas(&mut after_debug, &debug_rgba, 0, 0);
-            let dbg_rgb = image::DynamicImage::ImageRgba8(after_debug).to_rgb8();
-            let dbg_w = 900u32.min(w);
-            let dbg_h = ((h as f64 * dbg_w as f64) / w as f64).round() as u32;
-            let dbg_resized = image::imageops::resize(
-                &dbg_rgb,
-                dbg_w,
-                dbg_h,
-                image::imageops::FilterType::Triangle,
-            );
-            let dbg_path = out_dir.join(format!("stage1_v2_debug_{tag}.png"));
-            dbg_resized.save(&dbg_path).expect("save debug png");
-            eprintln!("[Stage1-v2] Saved {} & {}", out_path.display(), dbg_path.display());
+            eprintln!("[Stage2-Compare] Saved {}", out_path.display());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn puebi_syllable_splitter_and_last_resort_hyphenation() {
+        // Verify PUEBI Indonesian syllable splits & digraph preservation
+        assert_eq!(
+            split_word_into_syllables("BAYANGKAN.").unwrap(),
+            vec!["BAYANG", "KAN."]
+        );
+        assert_eq!(
+            split_word_into_syllables("TERCANTIK.").unwrap(),
+            vec!["TER", "CAN", "TIK."]
+        );
+        assert_eq!(
+            split_word_into_syllables("SEKARANG?").unwrap(),
+            vec!["SEKA", "RANG?"]
+        );
+        assert_eq!(
+            split_word_into_syllables("ALASANNYA!").unwrap(),
+            vec!["ALA", "SAN", "NYA!"]
+        );
+        assert_eq!(
+            split_word_into_syllables("KETERLAMBATAN...").unwrap(),
+            vec!["KETER", "LAM", "BA", "TAN..."]
+        );
+        // Short words, digits, and already-hyphenated words must NOT be split
+        assert!(split_word_into_syllables("NANAKI!").is_none());
+        assert!(split_word_into_syllables("EHEH-EHEH...").is_none());
+        assert!(split_word_into_syllables("(17)").is_none());
+
+        let Ok(font_path) = resolve_default_font_path(None) else {
+            return;
+        };
+        let font_bytes = std::fs::read(&font_path).unwrap();
+
+        // 1. Wide bubble: word fits cleanly at target size -> ZERO hyphenation (strictly last resort!)
+        let mut wide_page = image::RgbImage::from_pixel(360, 260, image::Rgb([255, 255, 255]));
+        for y in 20..240u32 {
+            for x in 20..340u32 {
+                if x < 23 || x >= 337 || y < 23 || y >= 237 {
+                    wide_page.put_pixel(x, y, image::Rgb([15, 15, 15]));
+                }
+            }
+        }
+        let wide_mask = crate::server::bubble_fit::extract_bubble_mask(&wide_page, [26, 26, 308, 208], &[]);
+        let mut c1 = RgbaImage::from_pixel(360, 260, Rgba([0, 0, 0, 0]));
+        let m_wide = render_typeset_ex(
+            &mut c1,
+            &font_bytes,
+            "SIAPA YANG PEDULI JUGA AMA KETERLAMBATAN...",
+            Rect { x: 26, y: 26, w: 308, h: 208 },
+            Some(22.0),
+            [17, 18, 22, 255],
+            None,
+            1.05,
+            &TypesetOptions {
+                bubble_mask: Some(wide_mask),
+                respect_requested_cap: true,
+                allow_hyphenation: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!m_wide.used_hyphenation, "Wide bubble must NOT hyphenate: {:?}", m_wide.lines);
+        assert!(m_wide.lines.iter().all(|l| !l.ends_with('-')));
+
+        // 2. Narrow vertical narration box with long word `BAYANGKAN.` -> last-resort hyphenation kicks in
+        //    and yields a meaningfully larger readable font without overflowing!
+        let mut narrow_page = image::RgbImage::from_pixel(160, 280, image::Rgb([255, 255, 255]));
+        for y in 20..260u32 {
+            for x in 32..128u32 {
+                if x < 35 || x >= 125 || y < 23 || y >= 257 {
+                    narrow_page.put_pixel(x, y, image::Rgb([15, 15, 15]));
+                }
+            }
+        }
+        let narrow_mask =
+            crate::server::bubble_fit::extract_bubble_mask(&narrow_page, [38, 26, 84, 228], &[]);
+        let mut c_no = RgbaImage::from_pixel(160, 280, Rgba([0, 0, 0, 0]));
+        let m_no = render_typeset_ex(
+            &mut c_no,
+            &font_bytes,
+            "PACAR TERBAIK YANG BISA KAU BAYANGKAN.",
+            Rect { x: 38, y: 26, w: 84, h: 228 },
+            Some(24.0),
+            [17, 18, 22, 255],
+            None,
+            1.05,
+            &TypesetOptions {
+                bubble_mask: Some(narrow_mask.clone()),
+                respect_requested_cap: true,
+                allow_hyphenation: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut c_yes = RgbaImage::from_pixel(160, 280, Rgba([0, 0, 0, 0]));
+        let m_yes = render_typeset_ex(
+            &mut c_yes,
+            &font_bytes,
+            "PACAR TERBAIK YANG BISA KAU BAYANGKAN.",
+            Rect { x: 38, y: 26, w: 84, h: 228 },
+            Some(24.0),
+            [17, 18, 22, 255],
+            None,
+            1.05,
+            &TypesetOptions {
+                bubble_mask: Some(narrow_mask),
+                respect_requested_cap: true,
+                allow_hyphenation: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(m_yes.used_hyphenation, "Narrow box should use last-resort hyphenation: {:?}", m_yes.lines);
+        assert!(
+            m_yes.effective_size >= m_no.effective_size + 2.0,
+            "Hyphenation should improve font size: no={} yes={} lines={:?}",
+            m_no.effective_size,
+            m_yes.effective_size,
+            m_yes.lines
+        );
+        assert!(!m_yes.overflow && m_yes.pixel_check_passed);
+        assert!(
+            m_yes.lines.iter().any(|l| l.ends_with('-')),
+            "Hyphen must appear at end of a line: {:?}",
+            m_yes.lines
+        );
     }
 }

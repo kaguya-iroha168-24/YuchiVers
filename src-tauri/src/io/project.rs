@@ -131,6 +131,7 @@ pub fn inspect_project_file(path: &Path) -> Result<ProjectPackageInspection, Str
     let mut allowed: HashSet<&str> = [
         "format",
         "version",
+        "source",
         "source_name",
         "clean_present",
         "bubbles",
@@ -164,6 +165,8 @@ pub fn inspect_project_file(path: &Path) -> Result<ProjectPackageInspection, Str
         "manifest.json",
         "original.png",
         "working.png",
+        "source.png",
+        "clean.png",
         "mask.png",
         "manual.png",
         "healed.png",
@@ -181,9 +184,11 @@ pub fn inspect_project_file(path: &Path) -> Result<ProjectPackageInspection, Str
         return Err("Unknown project assets; refusing a potentially lossy migration.".into());
     }
 
-    let orig_bytes = read_bounded_entry(&mut archive, "original.png", MAX_ASSET_BYTES, &mut total_bytes_read)?;
+    let orig_name = if seen_names.contains("original.png") { "original.png" } else { "source.png" };
+    let work_name = if seen_names.contains("working.png") { "working.png" } else { "clean.png" };
+    let orig_bytes = read_bounded_entry(&mut archive, orig_name, MAX_ASSET_BYTES, &mut total_bytes_read)?;
     let (orig_w, orig_h) = validate_png_header(&orig_bytes)?;
-    let work_bytes = read_bounded_entry(&mut archive, "working.png", MAX_ASSET_BYTES, &mut total_bytes_read)?;
+    let work_bytes = read_bounded_entry(&mut archive, work_name, MAX_ASSET_BYTES, &mut total_bytes_read)?;
     let (work_w, work_h) = validate_png_header(&work_bytes)?;
     if (work_w, work_h) != (orig_w, orig_h) {
         return Err("Working image dimensions do not match original.".into());

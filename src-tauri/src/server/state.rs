@@ -323,6 +323,36 @@ pub struct PageSnapshot {
     pub composition: PageCompositionDto,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QaOverflowIssueDto {
+    pub page_id: String,
+    pub page_index: usize,
+    pub page_name: String,
+    pub dialogue_id: String,
+    pub bubble_id: Option<String>,
+    pub label: String,
+    pub text: String,
+    pub effective_size: f32,
+    pub requested_size: f32,
+    pub mask_source: String,
+    pub used_hyphenation: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QaPageSummaryDto {
+    pub page_id: String,
+    pub page_index: usize,
+    pub page_name: String,
+    pub revision: u64,
+    pub total_bubbles: usize,
+    pub translated_count: usize,
+    pub overflow_count: usize,
+    pub issues: Vec<QaOverflowIssueDto>,
+}
+
 pub struct PageRecord {
     pub id: String,
     pub name: String,
@@ -340,6 +370,7 @@ pub struct PageRecord {
     pub composition: PageCompositionDto,
     pub thumbnail: Option<String>,
     pub bubble_masks: HashMap<String, crate::server::bubble_fit::BubbleMaskData>,
+    pub qa_cache: Option<(u64, QaPageSummaryDto)>,
     pub undo_stack: Vec<PageSnapshot>,
     pub redo_stack: Vec<PageSnapshot>,
 }
@@ -365,6 +396,7 @@ impl PageRecord {
             composition: PageCompositionDto::default(),
             thumbnail,
             bubble_masks: HashMap::new(),
+            qa_cache: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
