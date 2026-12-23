@@ -1212,4 +1212,94 @@ mod tests {
         assert_eq!(resp["issues"][0]["pageId"].as_str(), Some(p2_id.as_str()));
         assert_eq!(resp["issues"][0]["dialogueId"].as_str(), Some("d_overflow"));
     }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn text_detection_region_enlarged_inside_round_bubble_uses_full_mask_without_false_overflow() {
+        use image::{Rgb, RgbImage};
+        use reqwest::Client;
+        use serde_json::Value;
+
+        // Big 220x220 round white speech bubble centered at (180, 180)
+        let mut img = RgbImage::from_pixel(360, 360, Rgb([255, 255, 255]));
+        for y in 0..360i32 {
+            for x in 0..360i32 {
+                let d = ((x - 180) as f32 / 110.0).powi(2) + ((y - 180) as f32 / 110.0).powi(2);
+                if (0.90..=1.08).contains(&d) {
+                    img.put_pixel(x as u32, y as u32, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        let mut page = state::PageRecord::from_rgb("eh_text_detect.png".to_string(), img);
+        page.composition.standard_font_size = Some(24.0);
+        // Text Detection only (page.bubbles is EMPTY; tight 90x44 text box around "EH?!")
+        page.text_regions.push(state::TextRegionDto {
+            id: "tr_eh".to_string(),
+            rect: [135, 158, 90, 44],
+            text: "EH?!".to_string(),
+            bubble_id: None,
+            origin: Some("ogkalu".to_string()),
+            source_edited: None,
+            kind: "Dialogue".to_string(),
+            direction: "unspecified".to_string(),
+            ocr: None,
+            shape: None,
+            corner_radius: None,
+        });
+        page.dialogues.push(state::DialogueDto {
+            id: "dlg_eh".to_string(),
+            text: "EH?!".to_string(),
+            bubble_id: None,
+            source_region_id: Some("tr_eh".to_string()),
+            x: 135.0,
+            y: 158.0,
+            width: 90.0,
+            height: 44.0,
+            family: "Komika Text Kaps".to_string(),
+            size: 48.0,
+            weight: 700,
+            minimum_size: 8.0,
+            color: "#111216".to_string(),
+            alignment: "center".to_string(),
+            visible: true,
+            auto_fit: false,
+            padding: 2.0,
+            style: None,
+            locked: Some(false),
+            manual_box: None,
+        });
+
+        let token = "tr_mask_token".to_string();
+        let st = state::ServerState::new(token.clone());
+        let (pid, dlg_req) = (page.id.clone(), page.dialogues[0].clone());
+        {
+            let mut g = st.store.write().unwrap();
+            g.chapter = Some(state::ChapterSession::from_pages(vec![page], None, None).unwrap());
+        }
+        let app = build_router(st);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let prev: Value = Client::new()
+            .post(format!("http://{addr}/v1/typography/preview"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "pageId": pid, "dialogue": dlg_req }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(prev["usedMask"].as_bool(), Some(true), "prev={prev}");
+        assert_eq!(prev["maskSource"].as_str(), Some("contour"));
+        assert_eq!(prev["effectiveSize"].as_f64(), Some(48.0));
+        assert_eq!(
+            prev["overflow"].as_bool(),
+            Some(false),
+            "48px EH?! inside 220px round bubble must NOT falsely overflow against tight 90x44 text box"
+        );
+    }
 }

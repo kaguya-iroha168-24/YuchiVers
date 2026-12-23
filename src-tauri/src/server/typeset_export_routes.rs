@@ -196,36 +196,66 @@ pub(crate) fn render_font_preview_b64(family: &str, sample: &str) -> Option<Stri
 }
 
 /// Resolve whether a dialogue should use its parent bubble's tail-stripped mask (`Some(mask)`)
-/// or follow its own manual box (`None`). Used identically by BOTH preview and export so
-/// preview === export is guaranteed 1:1.
+/// or follow its own manual box (`None`). Works identically for BOTH Bubble Detection (`bubble_id`)
+/// AND Text Detection (`source_region_id`), and is shared by Preview, Export, Debug Overlay, and QA
+/// so preview === export is guaranteed 1:1.
 pub(crate) fn resolve_dialogue_mask(page: &PageRecord, dlg: &DialogueDto) -> Option<BubbleMaskData> {
     if dlg.manual_box == Some(true) {
         return None;
     }
-    let bid = dlg.bubble_id.as_deref()?;
-    let bubble = page.bubbles.iter().find(|b| b.id == bid)?;
-    // If the user moved/resized the dialogue box away from the parent bubble rect, follow the box (not mask).
-    let drifted = (dlg.x - bubble.rect[0] as f32).abs() > 4.0
-        || (dlg.y - bubble.rect[1] as f32).abs() > 4.0
-        || (dlg.width - bubble.rect[2] as f32).abs() > 4.0
-        || (dlg.height - bubble.rect[3] as f32).abs() > 4.0;
+    if let Some(bid) = dlg.bubble_id.as_deref() {
+        let bubble = page.bubbles.iter().find(|b| b.id == bid)?;
+        // If the user moved/resized the dialogue box away from the parent bubble rect, follow the box (not mask).
+        let drifted = (dlg.x - bubble.rect[0] as f32).abs() > 4.0
+            || (dlg.y - bubble.rect[1] as f32).abs() > 4.0
+            || (dlg.width - bubble.rect[2] as f32).abs() > 4.0
+            || (dlg.height - bubble.rect[3] as f32).abs() > 4.0;
+        if drifted {
+            return None;
+        }
+        // Skip bubble mask for Free Text / non-bubble detections
+        if bubble.kind.eq_ignore_ascii_case("Free Text") {
+            return None;
+        }
+        if let Some(cached) = page.bubble_masks.get(bid) {
+            return Some(cached.clone());
+        }
+        let siblings: Vec<[i32; 4]> = page
+            .bubbles
+            .iter()
+            .filter(|b| b.id != bid && !b.excluded.unwrap_or(false))
+            .map(|b| b.rect)
+            .collect();
+        return Some(extract_bubble_mask(&page.source, bubble.rect, &siblings));
+    }
+
+    // Text Detection (`source_region_id` without `bubble_id`, e.g. Ogkalu text boxes inside speech bubbles):
+    // flood from the tight text box to recover the full enclosing speech bubble contour (`body_mask`)
+    // so enlarging `EH?!` manually inside a big round bubble never falsely flags overflow against the
+    // tight text detection box. Borderless text naturally falls back to `fallback_rect`.
+    let rid = dlg.source_region_id.as_deref()?;
+    let region = page.text_regions.iter().find(|r| r.id == rid)?;
+    let drifted = (dlg.x - region.rect[0] as f32).abs() > 4.0
+        || (dlg.y - region.rect[1] as f32).abs() > 4.0
+        || (dlg.width - region.rect[2] as f32).abs() > 4.0
+        || (dlg.height - region.rect[3] as f32).abs() > 4.0;
     if drifted {
         return None;
     }
-    // Skip bubble mask for Free Text / non-bubble detections
-    if bubble.kind.eq_ignore_ascii_case("Free Text") {
+    if region.kind.eq_ignore_ascii_case("Free Text") {
         return None;
     }
-    if let Some(cached) = page.bubble_masks.get(bid) {
+    let cache_key = format!("tr:{rid}");
+    if let Some(cached) = page.bubble_masks.get(&cache_key) {
         return Some(cached.clone());
     }
     let siblings: Vec<[i32; 4]> = page
-        .bubbles
+        .text_regions
         .iter()
-        .filter(|b| b.id != bid && !b.excluded.unwrap_or(false))
-        .map(|b| b.rect)
+        .filter(|r| r.id != rid)
+        .map(|r| r.rect)
         .collect();
-    Some(extract_bubble_mask(&page.source, bubble.rect, &siblings))
+    Some(extract_bubble_mask(&page.source, region.rect, &siblings))
 }
 
 fn render_dialogue_layer_rgba(page: &PageRecord) -> RgbaImage {
@@ -279,8 +309,9 @@ fn render_dialogue_layer_rgba(page: &PageRecord) -> RgbaImage {
             .and_then(|s| s.line_height)
             .unwrap_or(1.15);
         let bubble_mask = resolve_dialogue_mask(page, dlg);
-        let respect_cap =
-            dlg.auto_fit && dlg.manual_box != Some(true) && dlg.bubble_id.is_some();
+        let respect_cap = dlg.auto_fit
+            && dlg.manual_box != Some(true)
+            && (dlg.bubble_id.is_some() || dlg.source_region_id.is_some());
         let std_sz = effective_standard_font_size(page);
         let gap_ratio = effective_mask_gap_ratio(page);
         let req_size = if respect_cap { std_sz } else { dlg.size };
@@ -409,10 +440,16 @@ pub(crate) async fn typography_preview(
                 }
             }
             let mask = resolve_dialogue_mask(page, &dlg);
-            if let (Some(ref bid), Some(ref m)) = (&dlg.bubble_id, &mask) {
-                page.bubble_masks
-                    .entry(bid.clone())
-                    .or_insert_with(|| m.clone());
+            if let Some(ref m) = mask {
+                if let Some(ref bid) = dlg.bubble_id {
+                    page.bubble_masks
+                        .entry(bid.clone())
+                        .or_insert_with(|| m.clone());
+                } else if let Some(ref rid) = dlg.source_region_id {
+                    page.bubble_masks
+                        .entry(format!("tr:{rid}"))
+                        .or_insert_with(|| m.clone());
+                }
             }
             (
                 page.composition.text_mode == "overlay",
@@ -462,8 +499,9 @@ pub(crate) async fn typography_preview(
 
     let w = dlg.width.round().clamp(16.0, 2048.0) as u32;
     let h = dlg.height.round().clamp(16.0, 2048.0) as u32;
-    let respect_cap =
-        dlg.auto_fit && dlg.manual_box != Some(true) && dlg.bubble_id.is_some();
+    let respect_cap = dlg.auto_fit
+        && dlg.manual_box != Some(true)
+        && (dlg.bubble_id.is_some() || dlg.source_region_id.is_some());
     let req_size = if respect_cap {
         page_std_size.unwrap_or(dlg.size)
     } else {
@@ -667,8 +705,9 @@ pub(crate) async fn typography_debug_overlay(
                 h: dlg.height.max(16.0).round() as u32,
             };
             let mask_opt = resolve_dialogue_mask(page, dlg);
-            let respect_cap =
-                dlg.auto_fit && dlg.manual_box != Some(true) && dlg.bubble_id.is_some();
+            let respect_cap = dlg.auto_fit
+                && dlg.manual_box != Some(true)
+                && (dlg.bubble_id.is_some() || dlg.source_region_id.is_some());
             let std_sz = effective_standard_font_size(page);
             let gap_ratio = effective_mask_gap_ratio(page);
             let req_size = if respect_cap { std_sz } else { dlg.size };
@@ -859,8 +898,9 @@ pub(crate) fn evaluate_page_qa(page: &mut PageRecord, page_index: usize) -> QaPa
             scratch = RgbaImage::from_pixel(pw, ph, Rgba([0, 0, 0, 0]));
         }
         let mask_opt = resolve_dialogue_mask(page, dlg);
-        let respect_cap =
-            dlg.auto_fit && dlg.manual_box != Some(true) && dlg.bubble_id.is_some();
+        let respect_cap = dlg.auto_fit
+            && dlg.manual_box != Some(true)
+            && (dlg.bubble_id.is_some() || dlg.source_region_id.is_some());
         let req_size = if respect_cap { std_sz } else { dlg.size };
         let line_spacing = dlg
             .style
