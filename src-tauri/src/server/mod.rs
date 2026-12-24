@@ -1397,4 +1397,137 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[tokio::test]
+    async fn folder_open_restores_sibling_yui_cleaned_pages_and_save_persists_all_dirty_pages() {
+        let token = "folder_yui_token".to_string();
+        let st = state::ServerState::new(token.clone());
+        let app = build_router(st.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        let chapter_dir =
+            std::env::temp_dir().join(format!("yuchi_chapter_yui_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&chapter_dir).unwrap();
+        let raw1 = image::RgbImage::from_pixel(100, 120, image::Rgb([30, 30, 30]));
+        let raw2 = image::RgbImage::from_pixel(100, 120, image::Rgb([50, 50, 50]));
+        raw1.save(chapter_dir.join("page_001.png")).unwrap();
+        raw2.save(chapter_dir.join("page_002.png")).unwrap();
+
+        // 1. Open chapter folder
+        let opened: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": chapter_dir.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(opened["chapter"]["pages"].as_array().map(|a| a.len()), Some(2));
+
+        // 2. Clean BOTH pages (working differs from raw), add a bubble + dialogue on Page 1,
+        //    and switch active page to Page 2 before pressing Save once.
+        {
+            let mut g = st.store.write().unwrap();
+            let ch = g.chapter.as_mut().unwrap();
+            let p1_id = ch.page_order[0].clone();
+            let p2_id = ch.page_order[1].clone();
+            if let Some(p1) = ch.pages.get_mut(&p1_id) {
+                p1.working = image::RgbImage::from_pixel(100, 120, image::Rgb([255, 255, 255]));
+                p1.bubbles.push(state::BubbleDto {
+                    id: "b_1".to_string(),
+                    rect: [10, 10, 60, 60],
+                    excluded: None,
+                    manual_region: None,
+                    has_applied_mask: Some(true),
+                    prediction_rect: None,
+                    container_pixels: 2500,
+                    confidence: Some(0.95),
+                    source: "ogkalu".to_string(),
+                    review: "approved".to_string(),
+                    kind: "Speech Bubble".to_string(),
+                    cleaning: "Cleaned".to_string(),
+                    message: String::new(),
+                    text_regions: vec![],
+                    shape: None,
+                    corner_radius: None,
+                });
+                p1.dialogues.push(state::DialogueDto {
+                    id: "dlg_1".to_string(),
+                    text: "Halo dunia!".to_string(),
+                    bubble_id: Some("b_1".to_string()),
+                    source_region_id: None,
+                    x: 10.0,
+                    y: 10.0,
+                    width: 60.0,
+                    height: 60.0,
+                    family: "Komika Text Tight".to_string(),
+                    size: 22.0,
+                    weight: 400,
+                    minimum_size: 8.0,
+                    color: "#111216".to_string(),
+                    alignment: "center".to_string(),
+                    visible: true,
+                    auto_fit: true,
+                    padding: 6.0,
+                    style: None,
+                    locked: Some(false),
+                    manual_box: None,
+                });
+                p1.dirty = true;
+            }
+            if let Some(p2) = ch.pages.get_mut(&p2_id) {
+                p2.working = image::RgbImage::from_pixel(100, 120, image::Rgb([245, 245, 245]));
+                p2.dirty = true;
+            }
+            ch.active_page_id = p2_id;
+        }
+
+        // 3. Save once -> MUST save BOTH page_001.yui and page_002.yui inside chapter_dir
+        let save_res: Value = client
+            .post(format!("{base}/v1/save/project"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(save_res["savedPagesCount"].as_u64(), Some(2));
+        assert!(chapter_dir.join("page_001.yui").is_file());
+        assert!(chapter_dir.join("page_002.yui").is_file());
+
+        // 4. Simulate app restart by reopening the same chapter folder -> MUST restore both .yui files!
+        let reopened: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": chapter_dir.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let pages = reopened["chapter"]["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0]["cleaned"].as_bool(), Some(true), "Page 1 cleaned state must restore from page_001.yui");
+        assert_eq!(pages[0]["translated"].as_bool(), Some(true));
+        assert_eq!(pages[0]["bubbles"].as_u64(), Some(1));
+        assert_eq!(pages[0]["saved"].as_bool(), Some(true));
+        assert_eq!(pages[1]["cleaned"].as_bool(), Some(true), "Page 2 cleaned state must restore from page_002.yui");
+        assert_eq!(pages[1]["saved"].as_bool(), Some(true));
+        assert_eq!(
+            reopened["document"]["dialogues"][0]["text"].as_str(),
+            Some("Halo dunia!")
+        );
+
+        let _ = std::fs::remove_dir_all(&chapter_dir);
+    }
 }

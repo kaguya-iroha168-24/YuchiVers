@@ -463,9 +463,33 @@ pub(crate) fn load_yui_project_from_disk(path: &Path) -> Result<(Vec<PageRecord>
             page.composition = comp;
         }
     }
+    if let Some(runs_val) = manifest.get("detection_runs") {
+        if let Ok(runs) = serde_json::from_value(runs_val.clone()) {
+            page.detection_runs = runs;
+        }
+    }
+    if page.working.as_raw() != page.source.as_raw()
+        || !page.bubbles.is_empty()
+        || !page.dialogues.is_empty()
+        || !page.text_regions.is_empty()
+    {
+        page.revision = 1;
+    }
+    page.dirty = false;
 
     let project_name = path.file_stem().and_then(|s| s.to_str()).map(String::from);
     Ok((vec![page], project_name))
+}
+
+fn is_yui_project_path(p: &Path) -> bool {
+    matches!(
+        p.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "yui" | "yuchiclean" | "mangaclean"
+    )
 }
 
 fn load_pages_from_disk_path(path: &Path) -> Result<(Vec<PageRecord>, Option<String>), String> {
@@ -473,23 +497,87 @@ fn load_pages_from_disk_path(path: &Path) -> Result<(Vec<PageRecord>, Option<Str
         return Err(format!("Path tidak ditemukan: {}", path.display()));
     }
     if path.is_dir() {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(path)
+        let mut image_files: Vec<PathBuf> = Vec::new();
+        let mut yui_by_stem: HashMap<String, PathBuf> = HashMap::new();
+        for entry in std::fs::read_dir(path)
             .map_err(|e| format!("Gagal membaca folder: {e}"))?
             .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && is_image_path(p))
-            .collect();
-        files.sort_by(|a, b| {
-            let an = a.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            let bn = b.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            natural_key(an).cmp(&natural_key(bn))
-        });
-        if files.is_empty() {
-            return Err("Tidak ada gambar PNG/JPG/WebP ditemukan di dalam folder.".into());
+        {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            if is_image_path(&p) {
+                image_files.push(p);
+            } else if is_yui_project_path(&p) {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    let key = stem.to_ascii_lowercase();
+                    // Prefer .yui over legacy extensions if both exist
+                    let replace = !yui_by_stem.contains_key(&key)
+                        || p.extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("yui"))
+                            .unwrap_or(false);
+                    if replace {
+                        yui_by_stem.insert(key, p);
+                    }
+                }
+            }
         }
-        let mut pages = Vec::with_capacity(files.len().min(MAX_ARCHIVE_PAGES));
-        for f in files.into_iter().take(MAX_ARCHIVE_PAGES) {
-            pages.push(decode_image_file(&f)?);
+
+        let mut seen_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut entries: Vec<(String, PathBuf, Option<PathBuf>)> = Vec::new();
+        for img_path in image_files {
+            let fname = img_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let stem_key = img_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            seen_stems.insert(stem_key.clone());
+            let sibling_yui = yui_by_stem.get(&stem_key).cloned();
+            entries.push((fname, img_path, sibling_yui));
+        }
+        // Include standalone .yui files in the folder that don't have a matching raw image
+        for (stem_key, yui_path) in yui_by_stem {
+            if !seen_stems.contains(&stem_key) {
+                let fname = yui_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                entries.push((fname, yui_path.clone(), Some(yui_path)));
+            }
+        }
+        entries.sort_by(|a, b| natural_key(&a.0).cmp(&natural_key(&b.0)));
+
+        if entries.is_empty() {
+            return Err("Tidak ada gambar PNG/JPG/WebP atau berkas .yui ditemukan di dalam folder.".into());
+        }
+        let mut pages = Vec::with_capacity(entries.len().min(MAX_ARCHIVE_PAGES));
+        for (_, img_or_yui, sibling_yui) in entries.into_iter().take(MAX_ARCHIVE_PAGES) {
+            if let Some(ref yui_path) = sibling_yui {
+                match load_yui_project_from_disk(yui_path) {
+                    Ok((mut restored, _)) if !restored.is_empty() => {
+                        pages.push(restored.remove(0));
+                        continue;
+                    }
+                    Ok(_) | Err(_) if is_yui_project_path(&img_or_yui) => {
+                        return Err(format!(
+                            "Gagal membuka berkas proyek '{}'.",
+                            yui_path.display()
+                        ));
+                    }
+                    _ => {
+                        // Fall back to raw image if sibling .yui is unreadable
+                    }
+                }
+            }
+            pages.push(decode_image_file(&img_or_yui)?);
         }
         let project_name = path.file_name().and_then(|s| s.to_str()).map(String::from);
         return Ok((pages, project_name));

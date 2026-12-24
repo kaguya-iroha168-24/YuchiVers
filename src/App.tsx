@@ -1317,7 +1317,12 @@ export default function App() {
           });
         }
       }
-      setSaveNotice((kind === 'project' ? 'Saved and verified: ' : 'Exported and verified: ') + receipt.path);
+      const savedCount = receipt.savedPagesCount ?? 1;
+      const prefix =
+        kind === 'project'
+          ? (savedCount > 1 ? `Saved and verified (${savedCount} pages): ` : 'Saved and verified: ')
+          : 'Exported and verified: ';
+      setSaveNotice(prefix + receipt.path);
     });
   };
   const exportChapterFolder = (kind: 'png' | 'jpeg', range?: string) => {
@@ -2834,9 +2839,28 @@ export default function App() {
                   frames.clearCache();
                   setActiveProjectId(project.id);
                   const firstThumb = next.chapter?.pages?.[0]?.thumbnail;
+                  const reopenedPages = next.chapter?.pages ?? [];
+                  const reopenedCount = reopenedPages.length || project.pagesCount;
+                  const reopenedDone = reopenedPages.filter(p => p.cleaned || p.translated).length;
+                  const reopenedPct = reopenedCount > 0 ? Math.round((reopenedDone / reopenedCount) * 100) : 0;
+                  const reopenedStatus =
+                    reopenedCount > 0 && reopenedDone >= reopenedCount
+                      ? 'approved'
+                      : reopenedDone > 0
+                        ? 'in_progress'
+                        : 'detected';
                   updateProjectInfo(project.id, {
-                    pagesCount: next.chapter?.pages?.length || project.pagesCount,
-                    ...(firstThumb && !project.coverImage
+                    pagesCount: reopenedCount,
+                    completedPages: reopenedDone,
+                    progressPercent: reopenedPct,
+                    status: reopenedStatus,
+                    statusLabel:
+                      reopenedStatus === 'approved'
+                        ? 'Selesai'
+                        : reopenedStatus === 'in_progress'
+                          ? `Diproses (${reopenedDone}/${reopenedCount} hal)`
+                          : `${reopenedCount} halaman · Siap dikerjakan`,
+                    ...(firstThumb
                       ? { coverImage: firstThumb.startsWith('data:') ? firstThumb : `data:image/png;base64,${firstThumb}` }
                       : {}),
                     isMissing: false,

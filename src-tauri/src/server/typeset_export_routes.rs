@@ -1606,105 +1606,162 @@ pub(crate) async fn save_project_route(
     }
 
     // kind == "project" | "yui"
-    let (target_path, manifest_bytes, orig_png, work_png, mask_png, rev) = {
+    // Save the active page AND any other dirty pages in the chapter into the chapter folder
+    // so reopening the folder restores every cleaned/translated page automatically.
+    struct PendingPageSave {
+        page_id: String,
+        is_active: bool,
+        target_path: PathBuf,
+        manifest_bytes: Vec<u8>,
+        orig_png: Vec<u8>,
+        work_png: Vec<u8>,
+        mask_png: Vec<u8>,
+        rev: u64,
+    }
+
+    let pending_saves: Vec<PendingPageSave> = {
         let guard = st.store.read().unwrap();
         let Some(ref ch) = guard.chapter else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada proyek aktif.");
         };
-        let Some(page) = ch.active_page() else {
+        let active_id = ch.active_page_id.clone();
+        if !ch.pages.contains_key(&active_id) {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
-        };
-        let dir = guard
-            .last_open_dir
-            .clone()
+        }
+        let chapter_dir = ch.saved_path.as_deref().and_then(|sp| {
+            let p = Path::new(sp);
+            if p.is_dir() {
+                Some(p.to_path_buf())
+            } else {
+                p.parent().map(Path::to_path_buf)
+            }
+        });
+        let dir = chapter_dir
+            .or_else(|| guard.last_open_dir.clone())
             .unwrap_or_else(|| crate::backend::writable_data_dir().join("outputs/projects"));
         let _ = std::fs::create_dir_all(&dir);
-        let stem = Path::new(&page.name)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("project");
-        let target = page
-            .saved_path
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| dir.join(format!("{stem}.yui")));
 
-        let manifest = json!({
-            "format": "MangaClean",
-            "version": 4,
-            "source": page.name,
-            "source_name": page.name,
-            "clean_present": page.working.as_raw() != page.source.as_raw(),
-            "bubbles": page.bubbles,
-            "dialogues": page.dialogues,
-            "active_text_id": null,
-            "detection_runs": page.detection_runs,
-            "region_graph": {
-                "page_id": page.id,
-                "text_regions": page.text_regions,
-                "reading_order": page.reading_order
-            },
-            "composition": page.composition
-        });
-        let m_bytes = serde_json::to_vec_pretty(&manifest).unwrap_or_default();
-        let o_png = match encode_rgb_png(&page.source) {
-            Ok(b) => b,
-            Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
-        };
-        let w_png = match encode_rgb_png(&page.working) {
-            Ok(b) => b,
-            Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
-        };
-        let (mw, mh) = page.mask.dimensions();
-        let mut mk_png = Vec::new();
-        let enc = PngEncoder::new(&mut mk_png);
-        if let Err(e) = enc.write_image(page.mask.as_raw(), mw, mh, ColorType::L8.into()) {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Mask encode failed: {e}"),
-            );
+        let mut list = Vec::new();
+        for pid in &ch.page_order {
+            let Some(page) = ch.pages.get(pid) else {
+                continue;
+            };
+            let is_active = pid == &active_id;
+            if !is_active && !page.dirty {
+                continue;
+            }
+            let stem = Path::new(&page.name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("project");
+            let target = page
+                .saved_path
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| dir.join(format!("{stem}.yui")));
+
+            let manifest = json!({
+                "format": "MangaClean",
+                "version": 4,
+                "source": page.name,
+                "source_name": page.name,
+                "clean_present": page.working.as_raw() != page.source.as_raw(),
+                "bubbles": page.bubbles,
+                "dialogues": page.dialogues,
+                "active_text_id": null,
+                "detection_runs": page.detection_runs,
+                "region_graph": {
+                    "page_id": page.id,
+                    "text_regions": page.text_regions,
+                    "reading_order": page.reading_order
+                },
+                "composition": page.composition
+            });
+            let m_bytes = serde_json::to_vec_pretty(&manifest).unwrap_or_default();
+            let o_png = match encode_rgb_png(&page.source) {
+                Ok(b) => b,
+                Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+            };
+            let w_png = match encode_rgb_png(&page.working) {
+                Ok(b) => b,
+                Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+            };
+            let (mw, mh) = page.mask.dimensions();
+            let mut mk_png = Vec::new();
+            let enc = PngEncoder::new(&mut mk_png);
+            if let Err(e) = enc.write_image(page.mask.as_raw(), mw, mh, ColorType::L8.into()) {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Mask encode failed: {e}"),
+                );
+            }
+            list.push(PendingPageSave {
+                page_id: pid.clone(),
+                is_active,
+                target_path: target,
+                manifest_bytes: m_bytes,
+                orig_png: o_png,
+                work_png: w_png,
+                mask_png: mk_png,
+                rev: page.revision,
+            });
         }
-        (target, m_bytes, o_png, w_png, mk_png, page.revision)
+        list
     };
 
-    let saved = match write_project_package_atomic(
-        &target_path,
-        &manifest_bytes,
-        &[
-            ("source.png", &orig_png),
-            ("clean.png", &work_png),
-            ("mask.png", &mask_png),
-        ],
-        true,
-        false,
-    ) {
-        Ok(p) => p,
-        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
+    let mut saved_results: Vec<(String, bool, PathBuf, u64)> = Vec::with_capacity(pending_saves.len());
+    for item in pending_saves {
+        let saved = match write_project_package_atomic(
+            &item.target_path,
+            &item.manifest_bytes,
+            &[
+                ("source.png", &item.orig_png),
+                ("clean.png", &item.work_png),
+                ("mask.png", &item.mask_png),
+            ],
+            true,
+            false,
+        ) {
+            Ok(p) => p,
+            Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        saved_results.push((item.page_id, item.is_active, saved, item.rev));
+    }
 
-    let file_bytes = std::fs::read(&saved).unwrap_or_default();
+    let saved_pages_count = saved_results.len();
+    let (_, _, active_saved_path, active_rev) = saved_results
+        .iter()
+        .find(|(_, is_active, _, _)| *is_active)
+        .or_else(|| saved_results.first())
+        .cloned()
+        .unwrap();
+
+    let file_bytes = std::fs::read(&active_saved_path).unwrap_or_default();
     let sha = format!("{:x}", Sha256::digest(&file_bytes));
     {
         let mut guard = st.store.write().unwrap();
-        let saved_str = saved.to_string_lossy().to_string();
         if let Some(ch) = guard.chapter.as_mut() {
             let single_page = ch.page_order.len() <= 1;
-            if let Some(page) = ch.active_page_mut() {
-                page.saved_path = Some(saved_str.clone());
-                page.dirty = false;
-            }
-            if single_page || ch.saved_path.is_none() {
-                ch.saved_path = Some(saved_str);
+            for (pid, is_active, saved_path, _) in &saved_results {
+                let saved_str = saved_path.to_string_lossy().to_string();
+                if let Some(page) = ch.pages.get_mut(pid) {
+                    page.saved_path = Some(saved_str.clone());
+                    page.dirty = false;
+                }
+                if *is_active && (single_page || ch.saved_path.is_none()) {
+                    ch.saved_path = Some(saved_str);
+                }
             }
         }
     }
 
     Json(json!({
-        "path": saved.to_string_lossy(),
+        "path": active_saved_path.to_string_lossy(),
         "sha256": sha,
         "bytes": file_bytes.len(),
-        "revision": rev,
+        "revision": active_rev,
         "verified": true,
+        "savedPagesCount": saved_pages_count,
         "state": st.public_state(false, false, false)
     }))
     .into_response()
