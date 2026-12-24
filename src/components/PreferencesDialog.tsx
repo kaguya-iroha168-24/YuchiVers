@@ -79,9 +79,17 @@ export type TranslationSettings = {
 type SupportedProvider = 'gemini' | 'openai' | 'deepseek';
 type OpenPopover = null | 'language' | 'keyMenu' | 'model' | 'prompt' | 'detection' | 'inpainting' | 'uiLanguage' | 'font';
 
-const FALLBACK_APP_VERSION = '1.1.0';
+const FALLBACK_APP_VERSION = '1.2.0';
 
 const APP_CHANGELOG: ReadonlyArray<{ version: string; summary: string; items: string[] }> = [
+  {
+    version: '1.2.0',
+    summary: 'Glosarium per seri & Preset Export Batch',
+    items: [
+      'Glosarium per seri: daftar nama karakter, istilah, & aturan panggilan otomatis disuntikkan ke Translate API dan Manual Bridge.',
+      'Preset Export Batch sekali klik (Rilis Web, Arsip CBZ, Paket Lengkap JPG+CBZ+PSD, atau preset kustom) yang mengikuti rentang halaman.',
+    ],
+  },
   {
     version: '1.1.0',
     summary: 'Fitur harian & keamanan sesi',
@@ -3024,6 +3032,46 @@ function formatExportPageRange(pages: number[]): string {
   return parts.join(', ');
 }
 
+export type ExportBatchFormat = 'folder-jpg' | 'folder-png' | 'cbz-jpg' | 'cbz-png' | 'pdf' | 'zip-png' | 'psd' | 'krita';
+
+interface ExportBatchPreset {
+  id: string;
+  name: string;
+  formats: ExportBatchFormat[];
+  builtin?: boolean;
+}
+
+const EXPORT_PRESET_STORAGE_KEY = 'yuchi-export-batch-presets-v1';
+
+const BUILTIN_EXPORT_PRESETS: ExportBatchPreset[] = [
+  { id: 'web-jpg', name: 'Rilis Web (Folder JPG)', formats: ['folder-jpg'], builtin: true },
+  { id: 'reader-cbz', name: 'Arsip Pembaca (CBZ JPG)', formats: ['cbz-jpg'], builtin: true },
+  { id: 'full-pack', name: 'Paket Lengkap (JPG + CBZ + PSD)', formats: ['folder-jpg', 'cbz-jpg', 'psd'], builtin: true },
+  { id: 'layered-pack', name: 'Edit Lanjutan (Krita + PSD)', formats: ['krita', 'psd'], builtin: true },
+];
+
+const EXPORT_FORMAT_LABELS: Record<ExportBatchFormat, string> = {
+  'folder-jpg': 'Folder JPG',
+  'folder-png': 'Folder PNG',
+  'cbz-jpg': 'CBZ (JPG)',
+  'cbz-png': 'CBZ (PNG)',
+  pdf: 'PDF',
+  'zip-png': 'ZIP (PNG)',
+  psd: 'PSD',
+  krita: 'Krita (.ora)',
+};
+
+function loadCustomExportPresets(): ExportBatchPreset[] {
+  try {
+    const raw = localStorage.getItem(EXPORT_PRESET_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export function QuickExportDialog({
   onClose,
   onExport,
@@ -3039,6 +3087,7 @@ export function QuickExportDialog({
   onExportPdf,
   onExportKrita,
   onExportPsd,
+  onRunExportPreset,
 }: {
   chapterCount?: number;
   currentPageNumber?: number;
@@ -3048,6 +3097,7 @@ export function QuickExportDialog({
   onExportPdf?: (scope: 'page' | 'chapter', range?: string) => void;
   onExportKrita?: (scope: 'page' | 'chapter', range?: string) => void;
   onExportPsd?: (scope: 'page' | 'chapter', range?: string) => void;
+  onRunExportPreset?: (formats: ExportBatchFormat[], range?: string, presetName?: string) => void;
   typographyNotice?: ReactNode;
   onClose: () => void;
   onExport: (kind: 'png' | 'jpeg') => void;
@@ -3058,6 +3108,40 @@ export function QuickExportDialog({
   const totalPages = Math.max(1, chapterCount ?? 1);
   const hasMultiplePages = totalPages > 1;
   const [pageMode, setPageMode] = useState<'all' | 'custom'>('all');
+  const [customPresets, setCustomPresets] = useState<ExportBatchPreset[]>(() => loadCustomExportPresets());
+  const [creatingPreset, setCreatingPreset] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
+  const [newPresetFormats, setNewPresetFormats] = useState<ExportBatchFormat[]>(['folder-jpg', 'cbz-jpg']);
+  const allPresets = useMemo(() => [...BUILTIN_EXPORT_PRESETS, ...customPresets], [customPresets]);
+
+  const togglePresetFormat = (fmt: ExportBatchFormat) => {
+    setNewPresetFormats(prev =>
+      prev.includes(fmt) ? prev.filter(f => f !== fmt) : [...prev, fmt]
+    );
+  };
+
+  const saveCustomPreset = () => {
+    const clean = newPresetName.trim();
+    if (!clean || newPresetFormats.length === 0) return;
+    const next: ExportBatchPreset[] = [
+      ...customPresets,
+      { id: `exp_${Date.now().toString(36)}`, name: clean, formats: newPresetFormats },
+    ];
+    setCustomPresets(next);
+    try {
+      localStorage.setItem(EXPORT_PRESET_STORAGE_KEY, JSON.stringify(next));
+    } catch {}
+    setNewPresetName('');
+    setCreatingPreset(false);
+  };
+
+  const deleteCustomPreset = (id: string) => {
+    const next = customPresets.filter(p => p.id !== id);
+    setCustomPresets(next);
+    try {
+      localStorage.setItem(EXPORT_PRESET_STORAGE_KEY, JSON.stringify(next));
+    } catch {}
+  };
   const [rangeInput, setRangeInput] = useState(() =>
     currentPageNumber && currentPageNumber >= 1 && currentPageNumber <= totalPages
       ? String(currentPageNumber)
@@ -3226,6 +3310,88 @@ export function QuickExportDialog({
                   </span>
                 </div>
               )}
+            </div>
+          )}
+
+          {onRunExportPreset && (
+            <div className="flex flex-col gap-1.5 pt-2.5 border-t border-[#20242F]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
+                  Preset Export Batch (1 Klik)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCreatingPreset(v => !v)}
+                  className="text-[10.5px] text-[#9CA3AF] hover:text-white bg-transparent border-0 cursor-pointer p-0"
+                >
+                  {creatingPreset ? 'Batal' : '+ Buat Preset'}
+                </button>
+              </div>
+              {creatingPreset && (
+                <div className="p-2.5 rounded-lg bg-[#0F1219] border border-[#232734] flex flex-col gap-2">
+                  <input
+                    type="text"
+                    value={newPresetName}
+                    onChange={e => setNewPresetName(e.target.value)}
+                    placeholder="Nama preset (mis. Rilis Web + PDF)"
+                    className="h-7 px-2 rounded-md bg-[#161A24] border border-[#2B3040] text-[11.5px] text-white outline-none focus:border-[var(--accent)]"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {(Object.keys(EXPORT_FORMAT_LABELS) as ExportBatchFormat[]).map(fmt => {
+                      const on = newPresetFormats.includes(fmt);
+                      return (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={() => togglePresetFormat(fmt)}
+                          className={`px-2 h-6 rounded text-[10.5px] border cursor-pointer ${
+                            on
+                              ? 'bg-[var(--accent)]/20 border-[var(--accent)] text-white font-medium'
+                              : 'bg-[#151923] border-[#262B3A] text-[#9CA3AF]'
+                          }`}
+                        >
+                          {EXPORT_FORMAT_LABELS[fmt]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!newPresetName.trim() || newPresetFormats.length === 0}
+                    onClick={saveCustomPreset}
+                    className="h-7 rounded-md bg-[var(--accent)] disabled:opacity-40 text-[var(--on-accent)] text-[11px] font-semibold border-0 cursor-pointer"
+                  >
+                    Simpan Preset
+                  </button>
+                </div>
+              )}
+              <div className="flex flex-col gap-1.5">
+                {allPresets.map(preset => (
+                  <div key={preset.id} className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={batchDisabled}
+                      onClick={() => onRunExportPreset(preset.formats, effectiveRange, preset.name)}
+                      className="flex-1 h-8 px-2.5 rounded-md bg-[#161B26] hover:bg-[#1F2636] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11.5px] font-medium flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="truncate">{preset.name}</span>
+                      <span className="text-[10px] font-mono text-[#8A909E] shrink-0">
+                        {preset.formats.map(f => EXPORT_FORMAT_LABELS[f]).join(' + ')}
+                      </span>
+                    </button>
+                    {!preset.builtin && (
+                      <button
+                        type="button"
+                        aria-label={`Hapus preset ${preset.name}`}
+                        onClick={() => deleteCustomPreset(preset.id)}
+                        className="h-8 w-7 rounded-md grid place-items-center bg-[#161A24] hover:bg-[#2A1D24] border border-[#262B3A] text-[#8A909E] hover:text-[#FB7185] cursor-pointer"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

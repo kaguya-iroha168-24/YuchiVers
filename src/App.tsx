@@ -47,7 +47,8 @@ import { addOrUpdateRecentProject, createThumbnailDataUrl, getProjectOpenTargets
 import { extractDroppedFiles, isExternalFileDrag, naturalSortFiles } from './utils/fileDrop';
 import { loadAtelierSettings } from './utils/settingsStorage';
 import { ContextToolbar, DockResizeHandle, EngineStatusBar, FeatureBadge, InspectorDock, PageNavigator, StudioHeader, ToolRail, type WorkspaceStage } from './components/StudioShell';
-import { PreferencesDialog, QuickExportDialog, type SettingsSectionId, type TranslationSettings } from './components/PreferencesDialog';
+import { PreferencesDialog, QuickExportDialog, type ExportBatchFormat, type SettingsSectionId, type TranslationSettings } from './components/PreferencesDialog';
+import { GlossaryDialog } from './components/GlossaryDialog';
 import { type HealingToolMode } from './components/HealingPanel';
 import { CleanInspector, type CleanAccordion } from './components/CleanInspector';
 import { PageLayersStack } from './components/PageLayersStack';
@@ -294,6 +295,7 @@ export default function App() {
   const [activePresetSlot, setActivePresetSlot] = useState<number | null>(1);
   const [protectBubbleBorder, setProtectBubbleBorder] = useState(true);
   const [manualBridgeOpen, setManualBridgeOpen] = useState(false);
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [manualBridgeToast, setManualBridgeToast] = useState<{ batchId: string; appliedCount: number; skippedExistingCount: number } | null>(null);
   const [showDebugOverlay, setShowDebugOverlay] = useState(false);
   const [debugOverlay, setDebugOverlay] = useState<TypographyDebugOverlay | null>(null);
@@ -840,6 +842,7 @@ export default function App() {
         exportOpen ||
         paletteOpen ||
         manualBridgeOpen ||
+        glossaryOpen ||
         textEditor
     ),
     inWorkspaceWithDoc: activeView === 'workspace' && Boolean(document),
@@ -1422,6 +1425,42 @@ export default function App() {
       setSaveNotice(prefix + receipt.path);
     });
   };
+  const runExportBatchPreset = (formats: ExportBatchFormat[], range?: string, presetName?: string) => {
+    if (!api || !document || !formats.length) return;
+    const scope: 'page' | 'chapter' = state.chapter && state.chapter.pages.length > 1 ? 'chapter' : 'page';
+    void action(async () => {
+      await flushEdits();
+      const doneLabels: string[] = [];
+      for (let i = 0; i < formats.length; i++) {
+        const fmt = formats[i];
+        setOperation(`${presetName || 'Preset'} (${i + 1}/${formats.length}: ${fmt})…`);
+        if (fmt === 'folder-jpg' || fmt === 'folder-png') {
+          const kind = fmt === 'folder-jpg' ? 'jpeg' : 'png';
+          const result = await api.post<{ directory: string; files: unknown[]; errors: Array<{ pageId: string; message: string }>; state: State }>('/v1/pages/export', { kind, ...(range ? { range } : {}) });
+          setState(result.state);
+          doneLabels.push(`${kind.toUpperCase()} folder (${result.files.length})`);
+        } else if (fmt === 'cbz-jpg' || fmt === 'cbz-png') {
+          const kind = fmt === 'cbz-jpg' ? 'jpeg' : 'png';
+          await api.exportCbz(kind, scope, range);
+          doneLabels.push(`CBZ`);
+        } else if (fmt === 'pdf') {
+          await api.exportPdf(scope, range);
+          doneLabels.push('PDF');
+        } else if (fmt === 'zip-png') {
+          await api.exportZip('png', range);
+          doneLabels.push('ZIP');
+        } else if (fmt === 'psd') {
+          await api.exportPsd(scope, range);
+          doneLabels.push('PSD');
+        } else if (fmt === 'krita') {
+          await api.exportKrita(scope, range);
+          doneLabels.push('Krita .ORA');
+        }
+      }
+      setSaveNotice(`Preset "${presetName || 'Batch'}" selesai: ${doneLabels.join(' + ')}${range ? ` (${range})` : ''}.`);
+    }, `Menjalankan preset ${presetName || 'export'}…`);
+  };
+
   const exportChapterFolder = (kind: 'png' | 'jpeg', range?: string) => {
     if (!api || !document) return;
     void action(async () => {
@@ -3326,6 +3365,7 @@ export default function App() {
                       onSelectBubble={id => selectFromScript(id, false)}
                       onSelectTextRegion={selectTextRegion}
                       onOpenSettings={() => setSettings({ section: 'translation' })}
+                      onOpenGlossary={() => setGlossaryOpen(true)}
                       onOpenManualBridge={() => setManualBridgeOpen(true)}
                     />
                   ) : (
@@ -3461,6 +3501,7 @@ export default function App() {
     )}
     {textEditor && <SourceTextDialog session={textEditor} busy={busy} error={textEditorError} onClose={() => { if (!busy) setTextEditor(null); }} onSave={value => void saveEditorText(value)} />}
     {settings && <PreferencesDialog api={api} needsGeminiKey={Boolean(settings.needsGeminiKey)} initialSection={settings.section} onClose={() => setSettings(null)} density={density} onDensity={setDensity} exportFormat={exportFormat} onExportFormat={setExportFormat} provider={provider} onProvider={setProvider} detectionMode={detectionMode} onDetectionMode={mode => { setDetectionMode(mode); setShowBoxes(true); resetSelection(); if (tool.startsWith('mask-')) setTool('select'); }} textMode={composition.text_mode ?? 'clean'} onTextMode={document && api ? mode => changeComposition({text_mode:mode}) : undefined} includeFreeText={includeFreeText} onIncludeFreeText={setIncludeFreeText} busy={busy || jobActive || regionGesture || Boolean(textEditor)} onAtelierSettingsApplied={nextSettings => { setInpaintEngine(nextSettings.inpainting.defaultEngine); setHealingDilation(nextSettings.inpainting.autoDilation); setMethod(nextSettings.inpainting.defaultEngine === 'opencv' ? 'Telea Inpainting' : 'Auto / Recommended'); }} onReset={() => { setDensity('Balanced'); setLeftCollapsed(false); setRightCollapsed(false); setLeftWidth(192); setRightWidth(304); viewport.reset(); }} />}
+    {glossaryOpen && api && <GlossaryDialog api={api} onClose={() => setGlossaryOpen(false)} />}
     {exportOpen && document && api && (
       <QuickExportDialog
         onClose={() => setExportOpen(false)}
@@ -3476,6 +3517,7 @@ export default function App() {
         onExportKrita={(scope, range) => { setExportOpen(false); exportKritaOra(scope, range); }}
         onExportPsd={(scope, range) => { setExportOpen(false); exportLayeredPsd(scope, range); }}
         onExportPages={state.chapter ? (kind, range) => { setExportOpen(false); exportChapterFolder(kind, range); } : undefined}
+        onRunExportPreset={(formats, range, presetName) => { setExportOpen(false); runExportBatchPreset(formats, range, presetName); }}
         typographyNotice={<TypographyExportNotice session={typography} count={document.dialogues.filter(d => d.visible).length} />}
       />
     )}

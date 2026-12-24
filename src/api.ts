@@ -20,6 +20,10 @@ export type SystemCacheInfo = { recentImportsBytes: number; recentImportsCount: 
 export type SystemCacheClearResult = { ok: boolean; freedBytes: number; removedEntries: number; recentImportsBytes: number; autosaveBytes: number; totalBytes: number };
 export type AutosaveStatus = { available: boolean; projectName?: string; sourcePath?: string | null; activePageName?: string | null; totalPages?: number; savedPagesCount?: number; savedAtMs?: number };
 export type AutosaveSnapshotResult = { ok: boolean; saved: boolean; savedPages?: number; savedAtMs?: number };
+export type GlossaryTerm = { source: string; target: string; note: string };
+export type SeriesGlossary = { id: string; name: string; keywords: string[]; pronounsNote: string; terms: GlossaryTerm[] };
+export type GlossaryStore = { activeId: string | null; series: SeriesGlossary[] };
+export type GlossaryResponse = GlossaryStore & { ok?: boolean; matchedSeriesId: string | null; activeChapterName: string | null };
 export type ExportIssue = { dialogueId: string; dialogueLabel: string; bubbleId: string | null; candidateNumber: number | null; reason: string; code: string; requestedFamily: string; requestedWeight: number; requestedSize: number; resolvedFamily: string | null; resolvedWeight: number | null; resolvedSize: number | null };
 export type ExportPreflight = { code: 'typesetting_preflight'; message: string; pageName: string; pageId: string; pageNumber: number; revision: number; issues: ExportIssue[] };
 export type Job = {
@@ -405,6 +409,14 @@ export class Api {
 
   async clearAutosave(): Promise<{ ok: boolean }> {
     return this.post<{ ok: boolean }>('/v1/autosave/clear');
+  }
+
+  async getGlossaries(): Promise<GlossaryResponse> {
+    return this.get<GlossaryResponse>('/v1/translation/glossaries');
+  }
+
+  async saveGlossaries(store: GlossaryStore): Promise<GlossaryResponse> {
+    return this.post<GlossaryResponse>('/v1/translation/glossaries', store);
   }
 }
 

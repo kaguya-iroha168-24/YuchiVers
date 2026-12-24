@@ -99,6 +99,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/translation/models", post(ocr_translate_routes::translation_models))
         .route("/v1/translation/test", post(ocr_translate_routes::translation_test))
         .route("/v1/translation/preview-line", post(ocr_translate_routes::translation_preview_line))
+        .route("/v1/translation/glossaries", get(ocr_translate_routes::get_glossaries).post(ocr_translate_routes::save_glossaries))
         .route("/v1/translation/start", post(ocr_translate_routes::translation_start))
         .route("/v1/translation/manual/export", post(ocr_translate_routes::manual_bridge_export))
         .route("/v1/translation/manual/ocr/start", post(ocr_translate_routes::manual_bridge_ocr_start))
@@ -1842,5 +1843,41 @@ mod tests {
         assert_eq!(after_save["available"].as_bool(), Some(false));
 
         let _ = std::fs::remove_dir_all(&chapter_dir);
+    }
+
+    #[tokio::test]
+    async fn series_glossary_auto_matches_chapter_and_injects_into_manual_bridge_prompt() {
+        let store = ocr_translate_routes::GlossaryStoreDto {
+            active_id: None,
+            series: vec![ocr_translate_routes::SeriesGlossaryDto {
+                id: "gl_shimeji".to_string(),
+                name: "Shimeji Simulation".to_string(),
+                keywords: vec!["exvacation".to_string(), "shimeji".to_string()],
+                pronouns_note: "aku/kamu santai, pertahankan -chan".to_string(),
+                terms: vec![ocr_translate_routes::GlossaryTermDto {
+                    source: "しめじ".to_string(),
+                    target: "Shimeji".to_string(),
+                    note: "nama karakter".to_string(),
+                }],
+            }],
+        };
+        let matched = ocr_translate_routes::match_active_glossary(
+            &store,
+            Some("Vol 4 Ch 38 - Exvacation"),
+        );
+        assert_eq!(matched.map(|s| s.id.as_str()), Some("gl_shimeji"));
+        let block = ocr_translate_routes::format_glossary_prompt_block(matched.unwrap())
+            .expect("glossary prompt block should be generated");
+        assert!(block.contains("GLOSARIUM WAJIB (Shimeji Simulation)"));
+        assert!(block.contains("aku/kamu santai"));
+        assert!(block.contains("\"しめじ\" => \"Shimeji\" (nama karakter)"));
+
+        // Explicit __none__ disables injection even if chapter name matches
+        let mut disabled_store = store.clone();
+        disabled_store.active_id = Some("__none__".to_string());
+        assert!(
+            ocr_translate_routes::match_active_glossary(&disabled_store, Some("Shimeji Ch 1"))
+                .is_none()
+        );
     }
 }

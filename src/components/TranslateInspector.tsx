@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, Check, ChevronRight, FileText, Languages, Settings2, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, BookMarked, Check, ChevronRight, FileText, Languages, Settings2, SlidersHorizontal } from 'lucide-react';
 import type { DocumentState } from '../api';
 import { sourceValue } from '../ui/sourceText';
 import { HfButton, HfDisclosureCard, HfToggle } from './ui/HyperFlowControls';
@@ -22,6 +22,7 @@ export function TranslateInspector({
   onSelectBubble,
   onSelectTextRegion,
   onOpenSettings,
+  onOpenGlossary,
   onOpenManualBridge,
 }: {
   document: DocumentState;
@@ -41,6 +42,7 @@ export function TranslateInspector({
   onSelectBubble: (id: string) => void;
   onSelectTextRegion: (id: string) => void;
   onOpenSettings: () => void;
+  onOpenGlossary?: () => void;
   onOpenManualBridge?: () => void;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -263,6 +265,12 @@ export function TranslateInspector({
             disabled={disabled}
             onChange={onIncludeFreeText}
           />
+          {onOpenGlossary && (
+            <HfButton variant="secondary" onClick={onOpenGlossary} style={{ width: '100%' }}>
+              <BookMarked size={14} strokeWidth={1.5} aria-hidden="true" />
+              <span>Glosarium Seri</span>
+            </HfButton>
+          )}
           <HfButton variant="secondary" onClick={onOpenSettings} style={{ width: '100%' }}>
             <Settings2 size={14} strokeWidth={1.5} aria-hidden="true" />
             <span>API &amp; Glossary Settings</span>

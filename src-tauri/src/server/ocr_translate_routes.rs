@@ -1292,6 +1292,202 @@ pub(crate) async fn translation_preview_line(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GlossaryTermDto {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SeriesGlossaryDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub pronouns_note: String,
+    #[serde(default)]
+    pub terms: Vec<GlossaryTermDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GlossaryStoreDto {
+    #[serde(default)]
+    pub active_id: Option<String>,
+    #[serde(default)]
+    pub series: Vec<SeriesGlossaryDto>,
+}
+
+fn glossaries_file_path() -> PathBuf {
+    crate::backend::writable_data_dir().join("glossaries.json")
+}
+
+pub(crate) fn load_glossary_store() -> GlossaryStoreDto {
+    let path = glossaries_file_path();
+    std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<GlossaryStoreDto>(&b).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_glossary_store(store: &GlossaryStoreDto) -> Result<(), String> {
+    let path = glossaries_file_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Gagal membuat folder glosarium: {e}"))?;
+    }
+    let bytes = serde_json::to_vec_pretty(store)
+        .map_err(|e| format!("Gagal serialisasi glosarium: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("Gagal menulis glosarium: {e}"))?;
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| format!("Gagal menyimpan glosarium: {e}"))?;
+    Ok(())
+}
+
+pub(crate) fn match_active_glossary<'a>(
+    store: &'a GlossaryStoreDto,
+    chapter_hint: Option<&str>,
+) -> Option<&'a SeriesGlossaryDto> {
+    if store.active_id.as_deref() == Some("__none__") {
+        return None;
+    }
+    if let Some(ref aid) = store.active_id {
+        if !aid.trim().is_empty() && aid != "__auto__" {
+            if let Some(found) = store.series.iter().find(|s| s.id == *aid) {
+                return Some(found);
+            }
+        }
+    }
+    let hint = chapter_hint.unwrap_or("").trim().to_ascii_lowercase();
+    if hint.is_empty() {
+        return None;
+    }
+    store.series.iter().find(|s| {
+        let name_low = s.name.trim().to_ascii_lowercase();
+        if name_low.len() >= 2 && hint.contains(&name_low) {
+            return true;
+        }
+        s.keywords.iter().any(|kw| {
+            let k = kw.trim().to_ascii_lowercase();
+            k.len() >= 2 && hint.contains(&k)
+        })
+    })
+}
+
+pub(crate) fn format_glossary_prompt_block(series: &SeriesGlossaryDto) -> Option<String> {
+    let mut lines = Vec::new();
+    let pnote = series.pronouns_note.trim();
+    if !pnote.is_empty() {
+        lines.push(format!("- Aturan panggilan/gaya: {pnote}"));
+    }
+    for t in &series.terms {
+        let src = t.source.trim();
+        let dst = t.target.trim();
+        if src.is_empty() || dst.is_empty() {
+            continue;
+        }
+        let note = t.note.trim();
+        if note.is_empty() {
+            lines.push(format!("- \"{src}\" => \"{dst}\""));
+        } else {
+            lines.push(format!("- \"{src}\" => \"{dst}\" ({note})"));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "GLOSARIUM WAJIB ({}):\n{}",
+        series.name.trim(),
+        lines.join("\n")
+    ))
+}
+
+fn active_chapter_glossary_hint(st: &ServerState) -> (Option<String>, Option<String>) {
+    let guard = st.store.read().unwrap();
+    let Some(ref ch) = guard.chapter else {
+        return (None, None);
+    };
+    let name = ch.project_name.clone().or_else(|| {
+        ch.active_page().map(|p| p.name.clone())
+    });
+    let combined = match (&name, &ch.saved_path) {
+        (Some(n), Some(p)) => Some(format!("{n} {p}")),
+        (Some(n), None) => Some(n.clone()),
+        (None, Some(p)) => Some(p.clone()),
+        (None, None) => None,
+    };
+    (name, combined)
+}
+
+pub(crate) async fn get_glossaries(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let store = load_glossary_store();
+    let (chapter_name, hint) = active_chapter_glossary_hint(&st);
+    let matched_id = match_active_glossary(&store, hint.as_deref()).map(|s| s.id.clone());
+    Json(json!({
+        "activeId": store.active_id,
+        "series": store.series,
+        "matchedSeriesId": matched_id,
+        "activeChapterName": chapter_name
+    }))
+    .into_response()
+}
+
+pub(crate) async fn save_glossaries(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    Json(mut store): Json<GlossaryStoreDto>,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    for s in &mut store.series {
+        if s.id.trim().is_empty() {
+            s.id = format!("gl_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        }
+        s.name = s.name.trim().to_string();
+        s.pronouns_note = s.pronouns_note.trim().to_string();
+        s.keywords = s
+            .keywords
+            .iter()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .collect();
+        s.terms.retain(|t| !t.source.trim().is_empty() || !t.target.trim().is_empty());
+    }
+    if let Err(e) = save_glossary_store(&store) {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    let (chapter_name, hint) = active_chapter_glossary_hint(&st);
+    let matched_id = match_active_glossary(&store, hint.as_deref()).map(|s| s.id.clone());
+    Json(json!({
+        "ok": true,
+        "activeId": store.active_id,
+        "series": store.series,
+        "matchedSeriesId": matched_id,
+        "activeChapterName": chapter_name
+    }))
+    .into_response()
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TranslateStartPayload {
@@ -1507,6 +1703,12 @@ pub(crate) async fn translation_start(
     st.publish_job(Some(initial.clone()));
 
     let st_bg = st.clone();
+    let (_, chapter_hint_for_glossary) = active_chapter_glossary_hint(&st);
+    let active_glossary_block = {
+        let gstore = load_glossary_store();
+        match_active_glossary(&gstore, chapter_hint_for_glossary.as_deref())
+            .and_then(format_glossary_prompt_block)
+    };
     tokio::spawn(async move {
         let mut translated_total = 0usize;
         let mut unreadable_total = 0usize;
@@ -1515,7 +1717,14 @@ pub(crate) async fn translation_start(
         let mut first_error: Option<String> = None;
         let supports_vision = matches!(cfg.provider_name.as_str(), "gemini" | "openai");
         let ocr_lang = infer_source_lang_from_pair(&cfg.lang_pair);
-        let eff_style = cfg.effective_style();
+        let mut eff_style = cfg.effective_style();
+        if let Some(ref gblock) = active_glossary_block {
+            if eff_style.trim().is_empty() {
+                eff_style = gblock.clone();
+            } else {
+                eff_style = format!("{eff_style}\n\n{gblock}");
+            }
+        }
 
         for (p_idx, (pid, page_b64, rows)) in page_targets.into_iter().enumerate() {
             if st_bg.cancel_flag.load(Ordering::SeqCst) {
@@ -2153,6 +2362,13 @@ pub(crate) async fn manual_bridge_export(
             preset_name.trim()
         };
         inst_lines.push(format!("Gaya ({preset_label}): {clean_style}"));
+    }
+    let (_, mb_chapter_hint) = active_chapter_glossary_hint(&st);
+    let mb_gstore = load_glossary_store();
+    if let Some(gblock) = match_active_glossary(&mb_gstore, mb_chapter_hint.as_deref())
+        .and_then(format_glossary_prompt_block)
+    {
+        inst_lines.push(gblock);
     }
     inst_lines.push(
         "ATURAN WAJIB: Pertahankan tag [Pxx-Bxx] di awal setiap baris persis seperti aslinya. \
