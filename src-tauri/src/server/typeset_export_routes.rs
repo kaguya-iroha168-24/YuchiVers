@@ -1641,6 +1641,19 @@ pub(crate) async fn save_project_route(
             .unwrap_or_else(|| crate::backend::writable_data_dir().join("outputs/projects"));
         let _ = std::fs::create_dir_all(&dir);
 
+        let mut stem_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for pid in &ch.page_order {
+            if let Some(p) = ch.pages.get(pid) {
+                let stem_key = Path::new(&p.name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("project")
+                    .to_ascii_lowercase();
+                *stem_counts.entry(stem_key).or_insert(0) += 1;
+            }
+        }
+
         let mut list = Vec::new();
         for pid in &ch.page_order {
             let Some(page) = ch.pages.get(pid) else {
@@ -1654,11 +1667,25 @@ pub(crate) async fn save_project_route(
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("project");
+            let duplicate_stem = stem_counts
+                .get(&stem.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0)
+                > 1;
+            let default_yui_name = if duplicate_stem {
+                let safe_name = Path::new(&page.name)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(stem);
+                format!("{safe_name}.yui")
+            } else {
+                format!("{stem}.yui")
+            };
             let target = page
                 .saved_path
                 .as_ref()
                 .map(PathBuf::from)
-                .unwrap_or_else(|| dir.join(format!("{stem}.yui")));
+                .unwrap_or_else(|| dir.join(default_yui_name));
 
             let manifest = json!({
                 "format": "MangaClean",
@@ -1755,6 +1782,9 @@ pub(crate) async fn save_project_route(
         }
     }
 
+    let recent_imports_root = crate::backend::writable_data_dir().join("recent_imports");
+    let saved_in_cache = active_saved_path.starts_with(&recent_imports_root);
+
     Json(json!({
         "path": active_saved_path.to_string_lossy(),
         "sha256": sha,
@@ -1762,6 +1792,7 @@ pub(crate) async fn save_project_route(
         "revision": active_rev,
         "verified": true,
         "savedPagesCount": saved_pages_count,
+        "savedInCache": saved_in_cache,
         "state": st.public_state(false, false, false)
     }))
     .into_response()

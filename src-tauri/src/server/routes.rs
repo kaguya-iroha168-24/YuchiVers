@@ -525,26 +525,31 @@ fn load_pages_from_disk_path(path: &Path) -> Result<(Vec<PageRecord>, Option<Str
             }
         }
 
-        let mut seen_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut entries: Vec<(String, PathBuf, Option<PathBuf>)> = Vec::new();
-        for img_path in image_files {
+        for img_path in &image_files {
             let fname = img_path
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_string();
+            let fname_key = fname.to_ascii_lowercase();
             let stem_key = img_path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            seen_stems.insert(stem_key.clone());
-            let sibling_yui = yui_by_stem.get(&stem_key).cloned();
-            entries.push((fname, img_path, sibling_yui));
+            // Prefer exact `<filename>.yui` (e.g. `01.jpg.yui` when duplicate stems exist),
+            // then fall back to `<stem>.yui` (`01.yui`).
+            let sibling_yui = yui_by_stem
+                .get(&fname_key)
+                .or_else(|| yui_by_stem.get(&stem_key))
+                .cloned();
+            entries.push((fname, img_path.clone(), sibling_yui));
         }
-        // Include standalone .yui files in the folder that don't have a matching raw image
-        for (stem_key, yui_path) in yui_by_stem {
-            if !seen_stems.contains(&stem_key) {
+        // Only load standalone `.yui` files when the folder contains NO raw image files
+        // (prevents stray `.yui` files from unrelated chapters sneaking into an image chapter).
+        if image_files.is_empty() {
+            for (_, yui_path) in yui_by_stem {
                 let fname = yui_path
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -610,6 +615,96 @@ fn load_pages_from_disk_path(path: &Path) -> Result<(Vec<PageRecord>, Option<Str
     let page = decode_image_file(path)?;
     let project_name = path.file_stem().and_then(|s| s.to_str()).map(String::from);
     Ok((vec![page], project_name))
+}
+
+fn dir_total_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total = total.saturating_add(dir_total_bytes(&p));
+            } else if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+/// Prune old uploaded import batches in `recent_imports` (older than `max_age_days` or
+/// oldest-first once total cache size exceeds `max_total_bytes`) so disk usage stays bounded.
+pub(crate) fn cleanup_recent_imports_dir(
+    root: &Path,
+    max_age_days: u64,
+    max_total_bytes: u64,
+) -> (usize, u64) {
+    if !root.is_dir() {
+        return (0, 0);
+    }
+    let now = std::time::SystemTime::now();
+    let max_age = std::time::Duration::from_secs(max_age_days.saturating_mul(86_400));
+    let mut batches: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
+    let mut removed_count = 0usize;
+    let mut removed_bytes = 0u64;
+
+    if let Ok(rd) = std::fs::read_dir(root) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(now);
+            let bytes = if p.is_dir() {
+                dir_total_bytes(&p)
+            } else {
+                entry.metadata().map(|m| m.len()).unwrap_or(0)
+            };
+            let expired = max_age_days > 0
+                && now.duration_since(modified).map(|age| age > max_age).unwrap_or(false);
+            if expired {
+                let ok = if p.is_dir() {
+                    std::fs::remove_dir_all(&p).is_ok()
+                } else {
+                    std::fs::remove_file(&p).is_ok()
+                };
+                if ok {
+                    removed_count += 1;
+                    removed_bytes = removed_bytes.saturating_add(bytes);
+                }
+            } else {
+                batches.push((p, modified, bytes));
+            }
+        }
+    }
+
+    let mut total_bytes: u64 = batches.iter().map(|(_, _, b)| *b).sum();
+    if total_bytes > max_total_bytes {
+        // Oldest first
+        batches.sort_by_key(|(_, modified, _)| *modified);
+        for (p, _, bytes) in batches {
+            if total_bytes <= max_total_bytes {
+                break;
+            }
+            let ok = if p.is_dir() {
+                std::fs::remove_dir_all(&p).is_ok()
+            } else {
+                std::fs::remove_file(&p).is_ok()
+            };
+            if ok {
+                removed_count += 1;
+                removed_bytes = removed_bytes.saturating_add(bytes);
+                total_bytes = total_bytes.saturating_sub(bytes);
+            }
+        }
+    }
+
+    (removed_count, removed_bytes)
+}
+
+pub(crate) fn cleanup_default_recent_imports_cache() -> (usize, u64) {
+    let root = crate::backend::writable_data_dir().join("recent_imports");
+    cleanup_recent_imports_dir(&root, 30, 512 * 1024 * 1024)
 }
 
 fn sanitize_upload_filename(raw: &str, fallback: &str) -> String {

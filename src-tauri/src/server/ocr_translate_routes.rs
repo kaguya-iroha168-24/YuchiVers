@@ -2112,12 +2112,11 @@ pub(crate) async fn manual_bridge_export(
             .replace('\n', " ")
             .trim()
             .to_string();
-        let line = if clean_text.is_empty() {
-            format!("[{}]{coord}", slot.tag)
-        } else {
-            format!("[{}]{coord} {clean_text}", slot.tag)
-        };
-        formatted_lines.push(line);
+        // Never emit empty/un-OCRed tags into the LLM prompt so Gemini/ChatGPT never hallucinates
+        // fake dialogue for empty bubbles.
+        if !clean_text.is_empty() {
+            formatted_lines.push(format!("[{}]{coord} {clean_text}", slot.tag));
+        }
         items_json.push(json!({
             "tag": slot.tag,
             "pageId": slot.page_id,
@@ -2268,6 +2267,9 @@ pub(crate) async fn manual_bridge_validate(
 
     let mut missing_count = 0usize;
     for slot in &slots {
+        if slot.source_text.trim().is_empty() {
+            continue;
+        }
         if !matched_tags.contains(&slot.tag) {
             missing_count += 1;
             let msg = "Terlewat — belum ada di hasil terjemahan";

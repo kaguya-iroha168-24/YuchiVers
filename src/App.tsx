@@ -818,6 +818,23 @@ export default function App() {
   const openDiskPathsRef = useRef(openDiskPaths);
   openDiskPathsRef.current = openDiskPaths;
   const lastNativeDropAtRef = useRef<number>(0);
+  const dropContextRef = useRef({
+    blocked: false,
+    inWorkspaceWithDoc: false,
+  });
+  dropContextRef.current = {
+    blocked: Boolean(
+      busy ||
+        jobActive ||
+        running ||
+        settings ||
+        exportOpen ||
+        paletteOpen ||
+        manualBridgeOpen ||
+        textEditor
+    ),
+    inWorkspaceWithDoc: activeView === 'workspace' && Boolean(document),
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
@@ -827,10 +844,19 @@ export default function App() {
       try {
         const stop = await getCurrentWebview().onDragDropEvent(event => {
           if (disposed || event.payload.type !== 'drop') return;
+          if (dropContextRef.current.blocked) return;
           const droppedPaths = (event.payload.paths ?? []).map(p => p.trim()).filter(Boolean);
           if (!droppedPaths.length) return;
+          let overStrip = false;
+          if (dropContextRef.current.inWorkspaceWithDoc && event.payload.position) {
+            const dpr = window.devicePixelRatio || 1;
+            const cssX = event.payload.position.x / dpr;
+            const cssY = event.payload.position.y / dpr;
+            const el = window.document.elementFromPoint(cssX, cssY) as HTMLElement | null;
+            overStrip = Boolean(el?.closest?.('.chapter-navigator'));
+          }
           lastNativeDropAtRef.current = Date.now();
-          openDiskPathsRef.current(droppedPaths, { append: false });
+          openDiskPathsRef.current(droppedPaths, { append: overStrip });
         });
         if (disposed) stop();
         else unlisten = stop;
@@ -1320,7 +1346,9 @@ export default function App() {
       const savedCount = receipt.savedPagesCount ?? 1;
       const prefix =
         kind === 'project'
-          ? (savedCount > 1 ? `Saved and verified (${savedCount} pages): ` : 'Saved and verified: ')
+          ? receipt.savedInCache
+            ? 'Saved in app cache (not original file): '
+            : (savedCount > 1 ? `Saved and verified (${savedCount} pages): ` : 'Saved and verified: ')
           : 'Exported and verified: ';
       setSaveNotice(prefix + receipt.path);
     });

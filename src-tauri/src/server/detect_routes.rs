@@ -143,7 +143,7 @@ pub(crate) async fn start_detect(
     st.publish_job(Some(initial_job.clone()));
 
     let st_bg = st.clone();
-    let include_free = payload.include_free_text.unwrap_or(true);
+    let explicit_include_free = payload.include_free_text;
     let requested_provider = payload.provider.unwrap_or_else(|| DETECTOR_NAME.to_string());
     let requested_device = payload.device.unwrap_or_else(|| "cpu".to_string());
 
@@ -170,10 +170,12 @@ pub(crate) async fn start_detect(
             let p = requested_provider.to_ascii_lowercase();
             p.contains("ogkalu") || p.contains("text")
         };
+        let include_free = explicit_include_free.unwrap_or(is_text_only_provider);
+        let recover_small_bubbles = !is_text_only_provider && explicit_include_free.is_none();
         let res = tokio::task::spawn_blocking(move || {
             let dyn_img = DynamicImage::ImageRgb8(source_img.clone());
-            let mut out = detect_text_bubbles_in_image(&dyn_img, include_free || !is_text_only_provider)?;
-            if !is_text_only_provider && !include_free {
+            let mut out = detect_text_bubbles_in_image(&dyn_img, include_free || recover_small_bubbles)?;
+            if recover_small_bubbles {
                 out.boxes.retain(|det| {
                     det.label == 1
                         || is_enclosed_speech_bubble(

@@ -73,15 +73,19 @@ export function deduplicateProjects(list: MangaProject[]): MangaProject[] {
     const normPath = normalizePath(p.folderPath);
     const seriesKey = `${(p.seriesTitle || '').trim().toLowerCase()}__ch_${p.chapterNumber || 1}`;
 
-    if (normPath && seenPaths.has(normPath)) {
+    if (normPath) {
+      if (seenPaths.has(normPath)) continue;
+      seenIds.add(p.id);
+      seenPaths.add(normPath);
+      deduplicated.push(p);
       continue;
     }
+
     if (seriesKey && seenSeries.has(seriesKey)) {
       continue;
     }
 
     seenIds.add(p.id);
-    if (normPath) seenPaths.add(normPath);
     if (seriesKey) seenSeries.add(seriesKey);
     deduplicated.push(p);
   }
@@ -195,14 +199,19 @@ export function addOrUpdateRecentProject(
 
   const existingIndex = current.findIndex(p => {
     if (projectData.id && p.id === projectData.id) return true;
-    if (normFolder && p.folderPath && normalizePath(p.folderPath) === normFolder) return true;
-    if (
-      p.seriesTitle &&
-      projectData.seriesTitle &&
-      p.seriesTitle.trim().toLowerCase() === projectData.seriesTitle.trim().toLowerCase() &&
-      p.chapterNumber === projectData.chapterNumber
-    ) {
-      return true;
+    const pNorm = normalizePath(p.folderPath);
+    if (normFolder && pNorm) {
+      return pNorm === normFolder;
+    }
+    if (!normFolder && !pNorm) {
+      if (
+        p.seriesTitle &&
+        projectData.seriesTitle &&
+        p.seriesTitle.trim().toLowerCase() === projectData.seriesTitle.trim().toLowerCase() &&
+        p.chapterNumber === projectData.chapterNumber
+      ) {
+        return true;
+      }
     }
     return false;
   });

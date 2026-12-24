@@ -1530,4 +1530,167 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&chapter_dir);
     }
+
+    #[tokio::test]
+    async fn duplicate_stems_disambiguate_yui_stray_yui_ignored_cache_pruned_and_manual_bridge_skips_empty() {
+        let token = "batch1_audit_token".to_string();
+        let st = state::ServerState::new(token.clone());
+        let app = build_router(st.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // 1. Folder with duplicate stems (`01.png` and `01.jpg`) PLUS a stray `stray_other_chapter.yui`
+        let chapter_dir =
+            std::env::temp_dir().join(format!("yuchi_batch1_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&chapter_dir).unwrap();
+        let img_a = image::RgbImage::from_pixel(80, 100, image::Rgb([40, 40, 40]));
+        let img_b = image::RgbImage::from_pixel(80, 100, image::Rgb([70, 70, 70]));
+        img_a.save(chapter_dir.join("01.jpg")).unwrap();
+        img_b.save(chapter_dir.join("01.png")).unwrap();
+
+        // Write a valid stray .yui from another chapter into the folder
+        let stray_page = state::PageRecord::from_rgb("other_ch_99.png".to_string(), img_a.clone());
+        let stray_bytes = typeset_export_routes::build_yui_package_bytes(&stray_page).unwrap();
+        std::fs::write(chapter_dir.join("stray_other_chapter.yui"), &stray_bytes).unwrap();
+
+        let opened: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": chapter_dir.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let pages = opened["chapter"]["pages"].as_array().unwrap();
+        assert_eq!(
+            pages.len(),
+            2,
+            "Stray unrelated .yui must NOT sneak into an image folder"
+        );
+
+        // Clean both duplicate-stem pages and save once -> must create 01.jpg.yui and 01.png.yui
+        {
+            let mut g = st.store.write().unwrap();
+            let ch = g.chapter.as_mut().unwrap();
+            for pid in ch.page_order.clone() {
+                if let Some(p) = ch.pages.get_mut(&pid) {
+                    p.working = image::RgbImage::from_pixel(80, 100, image::Rgb([255, 255, 255]));
+                    p.dirty = true;
+                }
+            }
+            // Add 1 filled and 1 empty text_region on active page to test Manual Bridge empty-tag guard
+            if let Some(active) = ch.active_page_mut() {
+                active.text_regions.push(state::TextRegionDto {
+                    id: "tr_1".to_string(),
+                    rect: [10, 10, 30, 20],
+                    text: "こんにちは".to_string(),
+                    bubble_id: None,
+                    origin: Some("ogkalu".to_string()),
+                    source_edited: None,
+                    kind: "Speech Bubble".to_string(),
+                    direction: "vertical".to_string(),
+                    ocr: None,
+                    shape: None,
+                    corner_radius: None,
+                });
+                active.text_regions.push(state::TextRegionDto {
+                    id: "tr_2".to_string(),
+                    rect: [10, 40, 30, 20],
+                    text: String::new(),
+                    bubble_id: None,
+                    origin: Some("ogkalu".to_string()),
+                    source_edited: None,
+                    kind: "Speech Bubble".to_string(),
+                    direction: "vertical".to_string(),
+                    ocr: None,
+                    shape: None,
+                    corner_radius: None,
+                });
+            }
+        }
+
+        // 2. Manual Bridge export omits empty [P01-B02] from prompt, and validate accepts only [P01-B01]
+        let mb_exp: Value = client
+            .post(format!("{base}/v1/translation/manual/export"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "scope": "page" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let full_text = mb_exp["fullText"].as_str().unwrap_or("");
+        assert!(full_text.contains("[P01-B01] こんにちは"), "fullText={full_text}");
+        assert!(
+            !full_text.contains("[P01-B02]"),
+            "Empty OCR bubble must NOT appear in LLM prompt: {full_text}"
+        );
+        assert_eq!(mb_exp["missingOcrCount"].as_u64(), Some(1));
+
+        let mb_val: Value = client
+            .post(format!("{base}/v1/translation/manual/validate"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "scope": "page", "text": "[P01-B01] Halo" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(mb_val["missingCount"].as_u64(), Some(0));
+        assert_eq!(mb_val["allMatched"].as_bool(), Some(true));
+
+        // 3. Save duplicate stems -> creates distinct 01.jpg.yui and 01.png.yui and both restore cleanly
+        let save_res: Value = client
+            .post(format!("{base}/v1/save/project"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(save_res["savedPagesCount"].as_u64(), Some(2));
+        assert!(chapter_dir.join("01.jpg.yui").is_file());
+        assert!(chapter_dir.join("01.png.yui").is_file());
+
+        let reopened: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": chapter_dir.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let rpages = reopened["chapter"]["pages"].as_array().unwrap();
+        assert_eq!(rpages.len(), 2);
+        assert_eq!(rpages[0]["cleaned"].as_bool(), Some(true));
+        assert_eq!(rpages[1]["cleaned"].as_bool(), Some(true));
+
+        // 4. Recent imports cache pruning enforces byte budget oldest-first
+        let cache_dir =
+            std::env::temp_dir().join(format!("yuchi_cache_prune_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(cache_dir.join("old_batch")).unwrap();
+        std::fs::write(cache_dir.join("old_batch/a.bin"), vec![1u8; 2000]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::create_dir_all(cache_dir.join("new_batch")).unwrap();
+        std::fs::write(cache_dir.join("new_batch/b.bin"), vec![2u8; 2000]).unwrap();
+        let (removed, _) = routes::cleanup_recent_imports_dir(&cache_dir, 30, 2500);
+        assert_eq!(removed, 1);
+        assert!(!cache_dir.join("old_batch").exists());
+        assert!(cache_dir.join("new_batch").exists());
+
+        let _ = std::fs::remove_dir_all(&chapter_dir);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
 }

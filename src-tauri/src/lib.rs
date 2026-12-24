@@ -65,6 +65,9 @@ pub fn run() {
             // Pure Rust mode (ADR-003): embedded axum server starts on demand in ~2ms (no Python spawn).
             #[cfg(windows)]
             win32::ensure_yui_file_association(&root);
+            std::thread::spawn(|| {
+                let _ = server::routes::cleanup_default_recent_imports_cache();
+            });
             let config = app.config().app.windows[0].clone();
             if let Err(error) = tauri::WebviewWindowBuilder::from_config(app, &config)
                 .and_then(|builder| builder.data_directory(data.clone()).build())
