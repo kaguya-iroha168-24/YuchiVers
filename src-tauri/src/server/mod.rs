@@ -32,6 +32,12 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/system/telemetry", get(routes::system_telemetry))
         .route("/v1/system/validate_paths", post(routes::validate_paths))
         .route("/v1/system/reveal_path", post(routes::reveal_path_route))
+        .route("/v1/system/cache", get(routes::system_cache_info))
+        .route("/v1/system/cache/clear", post(routes::system_cache_clear))
+        .route("/v1/autosave/snapshot", post(routes::autosave_snapshot))
+        .route("/v1/autosave/status", get(routes::autosave_status))
+        .route("/v1/autosave/restore", post(routes::autosave_restore))
+        .route("/v1/autosave/clear", post(routes::autosave_clear))
         .route("/v1/progress", get(routes::progress_ws))
         .route("/v1/typography/fonts", get(routes::typography_fonts))
         .route("/v1/open", post(routes::open_upload))
@@ -1692,5 +1698,149 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&chapter_dir);
         let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[tokio::test]
+    async fn autosave_snapshot_restore_and_system_cache_routes_work_end_to_end() {
+        let token = "batch2_autosave_token".to_string();
+        let st = state::ServerState::new(token.clone());
+        let app = build_router(st.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // Start clean
+        let _ = client
+            .post(format!("{base}/v1/autosave/clear"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+
+        let chapter_dir =
+            std::env::temp_dir().join(format!("yuchi_autosave_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&chapter_dir).unwrap();
+        let raw1 = image::RgbImage::from_pixel(90, 110, image::Rgb([30, 30, 30]));
+        raw1.save(chapter_dir.join("page_001.png")).unwrap();
+
+        let _ = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": chapter_dir.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap();
+
+        // Make unsaved edit in memory
+        {
+            let mut g = st.store.write().unwrap();
+            let p = g.chapter.as_mut().unwrap().active_page_mut().unwrap();
+            p.working = image::RgbImage::from_pixel(90, 110, image::Rgb([255, 255, 255]));
+            p.dialogues.push(state::DialogueDto {
+                id: "dlg_auto".to_string(),
+                text: "Pulih dari autosave!".to_string(),
+                bubble_id: None,
+                source_region_id: None,
+                x: 10.0,
+                y: 10.0,
+                width: 60.0,
+                height: 40.0,
+                family: "Komika Text Tight".to_string(),
+                size: 20.0,
+                weight: 400,
+                minimum_size: 8.0,
+                color: "#111216".to_string(),
+                alignment: "center".to_string(),
+                visible: true,
+                auto_fit: true,
+                padding: 4.0,
+                style: None,
+                locked: Some(false),
+                manual_box: None,
+            });
+            p.dirty = true;
+        }
+
+        // 1. Trigger autosave snapshot
+        let snap: Value = client
+            .post(format!("{base}/v1/autosave/snapshot"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(snap["saved"].as_bool(), Some(true));
+        assert_eq!(snap["savedPages"].as_u64(), Some(1));
+
+        // 2. Cache info sees non-zero autosave bytes
+        let cache_info: Value = client
+            .get(format!("{base}/v1/system/cache"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(cache_info["autosaveBytes"].as_u64().unwrap_or(0) > 0);
+
+        // 3. Simulate crash (drop in-memory chapter) and check autosave status
+        {
+            let mut g = st.store.write().unwrap();
+            g.chapter = None;
+        }
+        let status: Value = client
+            .get(format!("{base}/v1/autosave/status"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["available"].as_bool(), Some(true));
+        assert_eq!(status["savedPagesCount"].as_u64(), Some(1));
+
+        // 4. Restore from autosave -> cleaned pixels & dialogue are back!
+        let restored: Value = client
+            .post(format!("{base}/v1/autosave/restore"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            restored["document"]["dialogues"][0]["text"].as_str(),
+            Some("Pulih dari autosave!")
+        );
+        assert_eq!(restored["chapter"]["pages"][0]["cleaned"].as_bool(), Some(true));
+
+        // 5. Clean permanent save automatically clears autosave snapshot
+        let _ = client
+            .post(format!("{base}/v1/save/project"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        let after_save: Value = client
+            .get(format!("{base}/v1/autosave/status"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(after_save["available"].as_bool(), Some(false));
+
+        let _ = std::fs::remove_dir_all(&chapter_dir);
     }
 }

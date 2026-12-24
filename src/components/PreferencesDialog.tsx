@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { getVersion } from '@tauri-apps/api/app';
 import {
   AlertTriangle,
   ArrowRight,
@@ -23,7 +24,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { fetchSystemTelemetry, openExternalUrl, pickExportDirectory, type Api, type DetectionMode, type SystemTelemetry } from '../api';
+import { fetchSystemTelemetry, openExternalUrl, pickExportDirectory, type Api, type DetectionMode, type SystemCacheInfo, type SystemTelemetry } from '../api';
 import { MangaCleanLogo } from './YuchiCleanIcons';
 import { PromptEditorDialog } from './PromptEditorDialog';
 import { ShortcutsDialog } from './ShortcutsDialog';
@@ -77,6 +78,58 @@ export type TranslationSettings = {
 
 type SupportedProvider = 'gemini' | 'openai' | 'deepseek';
 type OpenPopover = null | 'language' | 'keyMenu' | 'model' | 'prompt' | 'detection' | 'inpainting' | 'uiLanguage' | 'font';
+
+const FALLBACK_APP_VERSION = '1.1.0';
+
+const APP_CHANGELOG: ReadonlyArray<{ version: string; summary: string; items: string[] }> = [
+  {
+    version: '1.1.0',
+    summary: 'Fitur harian & keamanan sesi',
+    items: [
+      'Autosave otomatis setiap 90 detik & pemulihan sesi jika aplikasi tertutup mendadak.',
+      'Panel info ukuran cache & tombol Bersihkan cache di Pengaturan → Lanjutan.',
+      'Toggle "Hanya kosong / berubah" di Translate untuk hemat kuota API.',
+      'Indikator keyakinan OCR (confidence) pada daftar balon terdeteksi.',
+      'Versi dinamis & daftar changelog langsung di Pengaturan.',
+    ],
+  },
+  {
+    version: '1.0.3',
+    summary: 'Perbaikan inti dari audit menyeluruh',
+    items: [
+      'Menyamakan hasil Detect 1 halaman & Auto-Clean di mode Shima.',
+      'Drag-drop ke strip halaman menambah halaman chapter & terkunci saat sibuk/modal terbuka.',
+      'Pembersihan otomatis cache recent_imports lama saat startup.',
+      'Dukungan stem ganda (01.jpg.yui / 01.png.yui) & abaikan .yui nyasar di folder gambar.',
+      'Manual Bridge melewati tag OCR kosong agar LLM tidak halu.',
+    ],
+  },
+  {
+    version: '1.0.2',
+    summary: 'Perbaikan deteksi & balon Shima',
+    items: [
+      'Balon kecil tertutup (seperti えと…) kembali terdeteksi & terhapus di mode Shima.',
+      'Pelindung ray-cast 4 arah mencegah kotak deteksi menembus dinding balon.',
+      'Label model Bubble Mode dikembalikan menjadi Shima.',
+    ],
+  },
+  {
+    version: '1.0.1',
+    summary: 'Persistensi .yui chapter & riwayat Beranda',
+    items: [
+      'Buka folder chapter otomatis memulihkan berkas .yui hasil hapus/edit sebelumnya.',
+      'Save (Ctrl+S) menyimpan seluruh halaman yang diubah dalam chapter sekaligus.',
+      'Dialog file native Windows & native drag-drop menjaga path asli di Rak Studio.',
+    ],
+  },
+];
+
+function formatCacheBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 const FALLBACK_PRESETS: StylePreset[] = [
   {
@@ -733,6 +786,65 @@ export function PreferencesDialog(props: {
   const [modelsOpen, setModelsOpen] = useState(() => resolvedInitialSection === 'engine');
   const [advancedOpen, setAdvancedOpen] = useState(() => resolvedInitialSection === 'advanced');
   const [activeSubDialog, setActiveSubDialog] = useState<null | 'prompt' | 'shortcuts'>(null);
+  const [appVersion, setAppVersion] = useState<string>(FALLBACK_APP_VERSION);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [cacheInfo, setCacheInfo] = useState<SystemCacheInfo | null>(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
+  const [cacheNotice, setCacheNotice] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void getVersion()
+        .then(v => {
+          if (!cancelled && v && v.trim()) setAppVersion(v.trim());
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!advancedOpen || !props.api) return;
+    let cancelled = false;
+    void props.api
+      .getSystemCache()
+      .then(info => {
+        if (!cancelled) setCacheInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [advancedOpen, props.api]);
+
+  const handleClearCache = async () => {
+    if (!props.api || cacheBusy) return;
+    setCacheBusy(true);
+    setCacheNotice('');
+    try {
+      const res = await props.api.clearSystemCache();
+      setCacheInfo(prev => ({
+        recentImportsBytes: res.recentImportsBytes,
+        recentImportsCount: 0,
+        autosaveBytes: res.autosaveBytes,
+        autosaveCount: res.autosaveBytes > 0 ? 1 : 0,
+        totalBytes: res.totalBytes,
+        cacheDir: prev?.cacheDir ?? '',
+      }));
+      setCacheNotice(
+        res.freedBytes > 0
+          ? `Dibebaskan ${formatCacheBytes(res.freedBytes)} (${res.removedEntries} item)`
+          : 'Cache sudah bersih'
+      );
+    } catch {
+      setCacheNotice('Gagal membersihkan cache');
+    } finally {
+      setCacheBusy(false);
+    }
+  };
 
   const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
@@ -2692,10 +2804,81 @@ export function PreferencesDialog(props: {
                     </button>
                   </div>
 
-                  {/* 3. Tentang YuchiVers */}
-                  <div className="hf-set-adv-row hf-set-adv-about">
-                    <span className="hf-set-row-label">Tentang YuchiVers</span>
-                    <span className="hf-set-about-meta">v2.0.0 · by Bagas · Local-first Tauri + ONNX</span>
+                  {/* 3. Cache & Penyimpanan */}
+                  <div className="hf-set-adv-row">
+                    <div className="hf-set-adv-copy">
+                      <span className="hf-set-row-label">Cache lokal</span>
+                      <span className="hf-set-row-desc">
+                        {cacheInfo
+                          ? `Total ${formatCacheBytes(cacheInfo.totalBytes)} (impor: ${formatCacheBytes(cacheInfo.recentImportsBytes)}, autosave: ${formatCacheBytes(cacheInfo.autosaveBytes)})`
+                          : 'Salinan impor sementara & snapshot autosave'}
+                        {cacheNotice ? ` · ${cacheNotice}` : ''}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="hf-set-btn hf-set-btn-secondary"
+                      disabled={!props.api || cacheBusy}
+                      onClick={() => void handleClearCache()}
+                    >
+                      {cacheBusy ? (
+                        <Loader2 size={13} strokeWidth={1.5} className="hf-set-spin" />
+                      ) : (
+                        <Trash2 size={13} strokeWidth={1.5} />
+                      )}
+                      <span>{cacheBusy ? 'Membersihkan...' : 'Bersihkan cache'}</span>
+                    </button>
+                  </div>
+
+                  {/* 4. Tentang YuchiVers & Changelog */}
+                  <div className="hf-set-adv-row hf-set-adv-about" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                      <div className="hf-set-adv-copy">
+                        <span className="hf-set-row-label">Tentang YuchiVers</span>
+                        <span className="hf-set-about-meta">
+                          v{appVersion} · by Bagas · Local-first Rust + ONNX
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="hf-set-btn hf-set-btn-secondary"
+                        aria-expanded={changelogOpen}
+                        onClick={() => setChangelogOpen(v => !v)}
+                      >
+                        <span>{changelogOpen ? 'Tutup changelog' : 'Lihat changelog'}</span>
+                      </button>
+                    </div>
+                    {changelogOpen && (
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 8,
+                          background: 'var(--bg-canvas)',
+                          border: '1px solid var(--border-subtle)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 10,
+                          maxHeight: 220,
+                          overflowY: 'auto',
+                        }}
+                      >
+                        {APP_CHANGELOG.map(rel => (
+                          <div key={rel.version} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>
+                                v{rel.version}
+                              </span>
+                              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{rel.summary}</span>
+                            </div>
+                            <ul style={{ margin: 0, paddingLeft: 16, fontSize: 11, lineHeight: '16px', color: 'var(--text-muted)' }}>
+                              {rel.items.map(item => (
+                                <li key={item}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

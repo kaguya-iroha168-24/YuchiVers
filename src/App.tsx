@@ -40,7 +40,7 @@ import {
   X,
 } from 'lucide-react';
 import { MangaCleanLogo } from './components/YuchiCleanIcons';
-import { Api, ApiError, type ChapterQaReport, type ChapterState, type DetectionMode, type Dialogue, type ExportPreflight, type Job, type PageComposition, type Preview, type QaOverflowIssue, type State, type TextRegion, type TypographyDebugOverlay, connect, pickExportDirectory, pickOpenFiles } from './api';
+import { Api, ApiError, type AutosaveStatus, type ChapterQaReport, type ChapterState, type DetectionMode, type Dialogue, type ExportPreflight, type Job, type PageComposition, type Preview, type QaOverflowIssue, type State, type TextRegion, type TypographyDebugOverlay, connect, pickExportDirectory, pickOpenFiles } from './api';
 import { ChapterNavigator, type PageRailStat } from './components/ChapterNavigator';
 import { AtelierHomeScreen } from './components/AtelierHomeScreen';
 import { addOrUpdateRecentProject, createThumbnailDataUrl, getProjectOpenTargets, loadRecentProjects, normalizePath, updateProjectInfo } from './utils/recentProjectsStorage';
@@ -257,6 +257,15 @@ export default function App() {
   const [provider, setProvider] = useState('shima_v1');
   const [detectionMode, setDetectionMode] = useState<DetectionMode>(() => initialAtelierSettings.bubbleOcr.detectionModel === 'ogkalu' || localStorage.getItem('yuchi-tauri-detection-mode') === 'text' ? 'text' : 'bubble');
   const [includeFreeText, setIncludeFreeText] = useState<boolean>(() => localStorage.getItem('yuchi-tauri-include-free-text') !== 'false');
+  const [onlyEmptyOrChanged, setOnlyEmptyOrChanged] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('yuchi-translate-only-empty');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [autosaveStatus, setAutosaveStatus] = useState<AutosaveStatus | null>(null);
   const [manualRect, setManualRect] = useState<[number, number, number, number] | null>(null);
   const [text, setText] = useState('');
   const [activeTextId, setActiveTextId] = useState<string | null>(null);
@@ -870,6 +879,65 @@ export default function App() {
     };
   }, []);
 
+  // Persist C4 translate mode preference
+  useEffect(() => {
+    try {
+      localStorage.setItem('yuchi-translate-only-empty', String(onlyEmptyOrChanged));
+    } catch {}
+  }, [onlyEmptyOrChanged]);
+
+  // C2: Check for crash-recovery autosave snapshot when Home Screen is active with no loaded chapter
+  useEffect(() => {
+    if (!api || displayDocument) return;
+    let cancelled = false;
+    void api
+      .getAutosaveStatus()
+      .then(status => {
+        if (!cancelled) setAutosaveStatus(status);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [api, displayDocument, activeView]);
+
+  // C2: Periodic silent background autosave every 90s when chapter has unsaved changes
+  const autosaveStateRef = useRef({ dirty: false, blocked: false });
+  autosaveStateRef.current = {
+    dirty: Boolean(state.chapter?.dirty || displayDocument?.dirty),
+    blocked: Boolean(busy || jobActive || running),
+  };
+  useEffect(() => {
+    if (!api) return;
+    const timer = window.setInterval(() => {
+      if (!autosaveStateRef.current.dirty || autosaveStateRef.current.blocked) return;
+      void api.saveAutosaveSnapshot().catch(() => {});
+    }, 90_000);
+    return () => window.clearInterval(timer);
+  }, [api]);
+
+  const restoreAutosaveSession = () => {
+    if (!api || busy || jobActive) return;
+    void action(async () => {
+      const next = await api.restoreAutosave();
+      frames.clearCache();
+      setAutosaveStatus({ available: false });
+      await refresh(api, true, next, () => {
+        resetSelection();
+        setQueuedPages(new Set());
+        setTool('select');
+        viewport.reset();
+        setActiveView('workspace');
+      });
+      setSaveNotice('Sesi autosave berhasil dipulihkan. Tekan Ctrl+S untuk menyimpan permanen.');
+    }, 'Memulihkan sesi autosave…');
+  };
+
+  const dismissAutosaveSession = () => {
+    setAutosaveStatus({ available: false });
+    if (api) void api.clearAutosave().catch(() => {});
+  };
+
   const choose = () => {
     appendImport.current = false;
     if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
@@ -1086,7 +1154,8 @@ export default function App() {
       await flushEdits(); setPreview(null); setMaskUrl(null);
       const job = await api.post<Job>('/v1/translation/start', { pageId: document.pageId, scope,
         bubbleId: scope === 'bubble' ? active?.id : undefined, regionId: scope === 'text' ? activeText?.id : undefined,
-        textOnly: detectionMode === 'text' && scope !== 'bubble' });
+        textOnly: detectionMode === 'text' && scope !== 'bubble',
+        only_empty_or_changed: onlyEmptyOrChanged });
       setState(previous => ({ ...previous, job }));
     }, 'Preparing translation…');
   };
@@ -2916,6 +2985,9 @@ export default function App() {
           activeSettingsSidebar={settings?.fromSidebar ?? null}
           onOpenSettings={(section, fromSidebar) => setSettings({ section, fromSidebar })}
           onDropFiles={files => onFiles(files, { append: false })}
+          autosaveStatus={autosaveStatus}
+          onRestoreAutosave={restoreAutosaveSession}
+          onDismissAutosave={dismissAutosaveSession}
         />
       </>
     ) : (
@@ -3248,6 +3320,8 @@ export default function App() {
                       disabled={!api || busy || running || Boolean(pendingPageId)}
                       includeFreeText={includeFreeText}
                       onIncludeFreeText={setIncludeFreeText}
+                      onlyEmptyOrChanged={onlyEmptyOrChanged}
+                      onOnlyEmptyOrChanged={setOnlyEmptyOrChanged}
                       onTranslate={translate}
                       onSelectBubble={id => selectFromScript(id, false)}
                       onSelectTextRegion={selectTextRegion}

@@ -1305,6 +1305,8 @@ pub(crate) struct TranslateStartPayload {
     region_id: Option<String>,
     #[serde(default)]
     text_only: Option<bool>,
+    #[serde(default)]
+    only_empty_or_changed: Option<bool>,
 }
 
 struct TranslateTargetRow {
@@ -1335,6 +1337,7 @@ pub(crate) async fn translation_start(
 
     let scope = req.scope.unwrap_or_else(|| "page".to_string());
     let text_only = req.text_only.unwrap_or(false);
+    let only_empty_or_changed = req.only_empty_or_changed.unwrap_or(true);
 
     // Collect pages & target regions across scope ('bubble' | 'text' | 'page' | 'chapter')
     let (page_targets, page_contexts) = {
@@ -1430,7 +1433,8 @@ pub(crate) async fn translation_start(
                         if text_only && r.bubble_id.is_some() {
                             continue;
                         }
-                        if already_translated.contains(&r.id) {
+                        let source_changed = r.source_edited.unwrap_or(false);
+                        if only_empty_or_changed && !source_changed && already_translated.contains(&r.id) {
                             continue;
                         }
                     }
@@ -1751,8 +1755,9 @@ pub(crate) async fn translation_start(
                 {
                     page.push_undo();
                     for (rid, bid, rect, opt_src, translated) in page_updates {
-                        if let Some(src_txt) = opt_src {
-                            if let Some(tr) = page.text_regions.iter_mut().find(|r| r.id == rid) {
+                        if let Some(tr) = page.text_regions.iter_mut().find(|r| r.id == rid) {
+                            tr.source_edited = Some(false);
+                            if let Some(src_txt) = opt_src {
                                 if tr.text.trim().is_empty() {
                                     tr.text = src_txt.clone();
                                 }

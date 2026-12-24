@@ -707,6 +707,433 @@ pub(crate) fn cleanup_default_recent_imports_cache() -> (usize, u64) {
     cleanup_recent_imports_dir(&root, 30, 512 * 1024 * 1024)
 }
 
+fn dir_entry_count(dir: &Path) -> usize {
+    if !dir.is_dir() {
+        return 0;
+    }
+    std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().count())
+        .unwrap_or(0)
+}
+
+pub(crate) async fn system_cache_info(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let data_root = crate::backend::writable_data_dir();
+    let recent_dir = data_root.join("recent_imports");
+    let autosave_dir = data_root.join("autosave");
+    let recent_bytes = dir_total_bytes(&recent_dir);
+    let recent_entries = dir_entry_count(&recent_dir);
+    let autosave_bytes = dir_total_bytes(&autosave_dir);
+    let autosave_entries = dir_entry_count(&autosave_dir);
+    Json(json!({
+        "recentImportsBytes": recent_bytes,
+        "recentImportsCount": recent_entries,
+        "autosaveBytes": autosave_bytes,
+        "autosaveCount": autosave_entries,
+        "totalBytes": recent_bytes.saturating_add(autosave_bytes),
+        "cacheDir": data_root.to_string_lossy()
+    }))
+    .into_response()
+}
+
+pub(crate) async fn system_cache_clear(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let (active_saved_path, any_dirty) = {
+        let guard = st.store.read().unwrap();
+        let sp = guard
+            .chapter
+            .as_ref()
+            .and_then(|c| c.saved_path.clone())
+            .map(PathBuf::from);
+        let dirty = guard
+            .chapter
+            .as_ref()
+            .map(|c| c.any_dirty())
+            .unwrap_or(false);
+        (sp, dirty)
+    };
+
+    let data_root = crate::backend::writable_data_dir();
+    let recent_dir = data_root.join("recent_imports");
+    let autosave_dir = data_root.join("autosave");
+
+    let mut freed_bytes = 0u64;
+    let mut removed_entries = 0usize;
+
+    if recent_dir.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(&recent_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if let Some(ref active) = active_saved_path {
+                    if active == &p || active.starts_with(&p) {
+                        continue;
+                    }
+                }
+                let bytes = if p.is_dir() {
+                    dir_total_bytes(&p)
+                } else {
+                    entry.metadata().map(|m| m.len()).unwrap_or(0)
+                };
+                let ok = if p.is_dir() {
+                    std::fs::remove_dir_all(&p).is_ok()
+                } else {
+                    std::fs::remove_file(&p).is_ok()
+                };
+                if ok {
+                    freed_bytes = freed_bytes.saturating_add(bytes);
+                    removed_entries += 1;
+                }
+            }
+        }
+    }
+
+    if !any_dirty && autosave_dir.is_dir() {
+        let bytes = dir_total_bytes(&autosave_dir);
+        if std::fs::remove_dir_all(&autosave_dir).is_ok() {
+            freed_bytes = freed_bytes.saturating_add(bytes);
+            removed_entries += 1;
+        }
+    }
+
+    let recent_bytes = dir_total_bytes(&recent_dir);
+    let autosave_bytes = dir_total_bytes(&autosave_dir);
+    Json(json!({
+        "ok": true,
+        "freedBytes": freed_bytes,
+        "removedEntries": removed_entries,
+        "recentImportsBytes": recent_bytes,
+        "autosaveBytes": autosave_bytes,
+        "totalBytes": recent_bytes.saturating_add(autosave_bytes)
+    }))
+    .into_response()
+}
+
+pub(crate) fn autosave_latest_dir() -> PathBuf {
+    crate::backend::writable_data_dir()
+        .join("autosave")
+        .join("latest")
+}
+
+pub(crate) fn clear_autosave_snapshot_dir() {
+    let dir = autosave_latest_dir();
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Only clear `autosave/latest` when the permanently saved chapter matches the autosaved
+/// session (prevents saving a different chapter from wiping an unrelated crash-recovery snapshot).
+pub(crate) fn clear_autosave_snapshot_if_matching(
+    source_path: Option<&str>,
+    project_name: Option<&str>,
+) {
+    let dir = autosave_latest_dir();
+    let meta_path = dir.join("meta.json");
+    let Ok(bytes) = std::fs::read(&meta_path) else {
+        return;
+    };
+    let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else {
+        return;
+    };
+    let meta_sp = meta.get("sourcePath").and_then(Value::as_str);
+    let meta_pn = meta.get("projectName").and_then(Value::as_str);
+    let matches_path = match (meta_sp, source_path) {
+        (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
+            let na = a.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
+            let nb = b.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
+            na == nb
+                || nb.starts_with(&format!("{na}/"))
+                || na.starts_with(&format!("{nb}/"))
+        }
+        _ => false,
+    };
+    let matches_name = match (meta_pn, project_name) {
+        (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+    if matches_path || (meta_sp.is_none() && matches_name) {
+        clear_autosave_snapshot_dir();
+    }
+}
+
+pub(crate) async fn autosave_snapshot(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+
+    struct SnapshotPageItem {
+        page_index: usize,
+        name: String,
+        yui_file: String,
+        yui_bytes: Vec<u8>,
+    }
+
+    let payload = {
+        let guard = st.store.read().unwrap();
+        let Some(ref ch) = guard.chapter else {
+            return Json(json!({ "ok": true, "saved": false })).into_response();
+        };
+        if !ch.any_dirty() {
+            return Json(json!({ "ok": true, "saved": false })).into_response();
+        }
+        let active_name = ch
+            .active_page()
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let project_name = ch
+            .project_name
+            .clone()
+            .unwrap_or_else(|| active_name.clone());
+        let source_path = ch.saved_path.clone();
+        let total_pages = ch.page_order.len();
+        let mut items = Vec::new();
+        for (idx, pid) in ch.page_order.iter().enumerate() {
+            let Some(page) = ch.pages.get(pid) else {
+                continue;
+            };
+            if !page.dirty && pid != &ch.active_page_id {
+                continue;
+            }
+            match crate::server::typeset_export_routes::build_yui_package_bytes(page) {
+                Ok(bytes) => {
+                    items.push(SnapshotPageItem {
+                        page_index: idx,
+                        name: page.name.clone(),
+                        yui_file: format!("page_{idx:03}.yui"),
+                        yui_bytes: bytes,
+                    });
+                }
+                Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+            }
+        }
+        (project_name, source_path, active_name, total_pages, items)
+    };
+
+    let (project_name, source_path, active_name, total_pages, items) = payload;
+    let saved_at_ms = crate::server::state::now_epoch_ms();
+    let count = items.len();
+
+    let write_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let dir = autosave_latest_dir();
+        let staging = dir.with_file_name(format!("staging_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&staging)
+            .map_err(|e| format!("Gagal membuat folder autosave: {e}"))?;
+        let mut saved_meta = Vec::with_capacity(items.len());
+        for item in &items {
+            std::fs::write(staging.join(&item.yui_file), &item.yui_bytes)
+                .map_err(|e| format!("Gagal menulis autosave '{}': {e}", item.yui_file))?;
+            saved_meta.push(json!({
+                "pageIndex": item.page_index,
+                "name": item.name,
+                "yuiFile": item.yui_file
+            }));
+        }
+        let meta = json!({
+            "projectName": project_name,
+            "sourcePath": source_path,
+            "activePageName": active_name,
+            "totalPages": total_pages,
+            "savedAtMs": saved_at_ms,
+            "savedPages": saved_meta
+        });
+        let meta_bytes = serde_json::to_vec_pretty(&meta).unwrap_or_default();
+        std::fs::write(staging.join("meta.json"), &meta_bytes)
+            .map_err(|e| format!("Gagal menulis metadata autosave: {e}"))?;
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        std::fs::rename(&staging, &dir)
+            .map_err(|e| format!("Gagal memfinalisasi autosave: {e}"))?;
+        Ok(())
+    })
+    .await;
+
+    match write_res {
+        Ok(Ok(())) => Json(json!({
+            "ok": true,
+            "saved": true,
+            "savedPages": count,
+            "savedAtMs": saved_at_ms
+        }))
+        .into_response(),
+        Ok(Err(msg)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, msg),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Autosave worker failed: {e}")),
+    }
+}
+
+pub(crate) async fn autosave_status(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let dir = autosave_latest_dir();
+    let meta_path = dir.join("meta.json");
+    if !meta_path.is_file() {
+        return Json(json!({ "available": false })).into_response();
+    }
+    let Ok(bytes) = std::fs::read(&meta_path) else {
+        return Json(json!({ "available": false })).into_response();
+    };
+    let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else {
+        return Json(json!({ "available": false })).into_response();
+    };
+    let saved_pages = meta
+        .get("savedPages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let has_valid_yui = saved_pages.iter().any(|entry| {
+        entry
+            .get("yuiFile")
+            .and_then(Value::as_str)
+            .map(|f| dir.join(f).is_file())
+            .unwrap_or(false)
+    });
+    if !has_valid_yui {
+        return Json(json!({ "available": false })).into_response();
+    }
+    Json(json!({
+        "available": true,
+        "projectName": meta.get("projectName").and_then(Value::as_str).unwrap_or("Sesi sebelumnya"),
+        "sourcePath": meta.get("sourcePath").and_then(Value::as_str),
+        "activePageName": meta.get("activePageName").and_then(Value::as_str),
+        "totalPages": meta.get("totalPages").and_then(Value::as_u64).unwrap_or(saved_pages.len() as u64),
+        "savedPagesCount": saved_pages.len(),
+        "savedAtMs": meta.get("savedAtMs").and_then(Value::as_u64).unwrap_or(0)
+    }))
+    .into_response()
+}
+
+pub(crate) async fn autosave_restore(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let restored = tokio::task::spawn_blocking(move || -> Result<(Vec<PageRecord>, Option<String>, Option<String>, Option<String>), String> {
+        let dir = autosave_latest_dir();
+        let meta_bytes = std::fs::read(dir.join("meta.json"))
+            .map_err(|_| "Tidak ada snapshot autosave untuk dipulihkan.".to_string())?;
+        let meta: Value = serde_json::from_slice(&meta_bytes)
+            .map_err(|e| format!("Metadata autosave rusak: {e}"))?;
+        let project_name = meta.get("projectName").and_then(Value::as_str).map(String::from);
+        let source_path = meta.get("sourcePath").and_then(Value::as_str).map(String::from);
+        let active_name = meta.get("activePageName").and_then(Value::as_str).map(String::from);
+        let saved_entries = meta
+            .get("savedPages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut base_pages: Vec<PageRecord> = if let Some(ref sp) = source_path {
+            let p = Path::new(sp);
+            if p.exists() {
+                load_pages_from_disk_path(p).map(|(pages, _)| pages).unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
+        for entry in &saved_entries {
+            let Some(yui_file) = entry.get("yuiFile").and_then(Value::as_str) else {
+                continue;
+            };
+            let yui_path = dir.join(yui_file);
+            let Ok((mut loaded, _)) = load_yui_project_from_disk(&yui_path) else {
+                continue;
+            };
+            let Some(mut page) = loaded.pop() else {
+                continue;
+            };
+            page.saved_path = None;
+            page.dirty = true;
+            let idx_opt = entry.get("pageIndex").and_then(Value::as_u64).map(|v| v as usize);
+            let name_opt = entry.get("name").and_then(Value::as_str);
+            if let Some(target_idx) = idx_opt.filter(|&i| i < base_pages.len()) {
+                let prev_saved = base_pages[target_idx].saved_path.clone();
+                page.saved_path = prev_saved;
+                base_pages[target_idx] = page;
+            } else if let Some(target_name) = name_opt {
+                if let Some(slot) = base_pages.iter_mut().find(|p| p.name == target_name) {
+                    page.saved_path = slot.saved_path.clone();
+                    *slot = page;
+                } else {
+                    base_pages.push(page);
+                }
+            } else {
+                base_pages.push(page);
+            }
+        }
+
+        if base_pages.is_empty() {
+            return Err("Snapshot autosave kosong atau tidak dapat dibaca.".into());
+        }
+        Ok((base_pages, project_name, source_path, active_name))
+    })
+    .await;
+
+    let (pages, project_name, source_path, active_name) = match restored {
+        Ok(Ok(res)) => res,
+        Ok(Err(msg)) => return api_error(StatusCode::BAD_REQUEST, msg),
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Restore worker failed: {e}")),
+    };
+
+    let mut session = ChapterSession::from_pages(pages, project_name, source_path.clone());
+    if let (Some(ref mut ch), Some(ref act_name)) = (&mut session, &active_name) {
+        if let Some(found_id) = ch
+            .page_order
+            .iter()
+            .find(|pid| ch.pages.get(*pid).map(|p| &p.name == act_name).unwrap_or(false))
+            .cloned()
+        {
+            ch.active_page_id = found_id;
+        }
+    }
+    {
+        let mut guard = st.store.write().unwrap();
+        guard.chapter = session;
+        guard.preview = None;
+        if let Some(ref sp) = source_path {
+            let p = Path::new(sp);
+            guard.last_open_dir = if p.is_dir() {
+                Some(p.to_path_buf())
+            } else {
+                p.parent().map(Path::to_path_buf)
+            };
+        }
+    }
+    Json(st.public_state(false, true, true)).into_response()
+}
+
+pub(crate) async fn autosave_clear(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    clear_autosave_snapshot_dir();
+    Json(json!({ "ok": true })).into_response()
+}
+
 fn sanitize_upload_filename(raw: &str, fallback: &str) -> String {
     let base = Path::new(raw)
         .file_name()

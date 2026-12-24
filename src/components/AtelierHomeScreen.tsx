@@ -18,6 +18,7 @@ import {
   pickExportDirectory,
   pickOpenFiles,
   type Api,
+  type AutosaveStatus,
   type DocumentState,
   type State,
   type SystemTelemetry,
@@ -66,6 +67,9 @@ export interface AtelierHomeScreenProps {
   onSelectProjectCard: (project: MangaProject) => void;
   onOpenSettings: (section: SettingsSectionId, fromSidebar?: 'fonts' | 'engine') => void;
   onDropFiles?: (files: File[]) => void;
+  autosaveStatus?: AutosaveStatus | null;
+  onRestoreAutosave?: () => void;
+  onDismissAutosave?: () => void;
 }
 
 type HomeNavSection = 'home' | 'chapters';
@@ -424,6 +428,9 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
   onSelectProjectCard,
   onOpenSettings,
   onDropFiles,
+  autosaveStatus,
+  onRestoreAutosave,
+  onDismissAutosave,
 }) => {
   const [projects, setProjects] = useState<MangaProject[]>(() => loadRecentProjects());
   const [isDragOver, setIsDragOver] = useState(false);
@@ -621,6 +628,42 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
 
         <main className="hf-home-main">
           <div className="hf-home-container">
+            {navSection === 'home' && !hasActiveSession && autosaveStatus?.available && onRestoreAutosave && (
+              <section
+                aria-label="Pemulihan sesi autosave"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  padding: '12px 16px',
+                  borderRadius: 12,
+                  background: 'rgba(245, 158, 11, 0.10)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  marginBottom: 14,
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                  <strong style={{ fontSize: 13, color: 'var(--text-primary)' }}>
+                    Sesi belum tersimpan ditemukan: {autosaveStatus.projectName || 'Proyek terakhir'}
+                  </strong>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {autosaveStatus.savedPagesCount ?? 1} halaman dari autosave siap dipulihkan.
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+                  {onDismissAutosave && (
+                    <HfButton variant="ghost" onClick={onDismissAutosave}>
+                      <span>Abaikan</span>
+                    </HfButton>
+                  )}
+                  <HfButton variant="primary" onClick={onRestoreAutosave}>
+                    <span>Pulihkan sesi</span>
+                  </HfButton>
+                </div>
+              </section>
+            )}
+
             {navSection === 'home' && hasActiveSession && (
               <ResumePanel
                 title={resumeTitle}

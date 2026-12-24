@@ -16,6 +16,10 @@ export type QaPageSummary = { pageId: string; pageIndex: number; pageName: strin
 export type ChapterQaReport = { pages: QaPageSummary[]; totalOverflow: number; issues: QaOverflowIssue[] };
 export type DocumentState = { sourceName: string; projectName: string | null; pageId: string; width: number; height: number; revision: number; dirty: boolean; canUndo: boolean; canRedo: boolean; undoCount?: number; redoCount?: number; historyLimit?: number; savedPath: string | null; bubbles: Bubble[]; textRegions: TextRegion[]; dialogues: Dialogue[]; readingOrder: string[]; detectionRuns: Record<string, unknown>[]; composition?: PageComposition };
 export type SaveReceipt = { path: string; sha256: string; bytes: number; revision: number; verified: boolean; savedPagesCount?: number; savedInCache?: boolean; state: State };
+export type SystemCacheInfo = { recentImportsBytes: number; recentImportsCount: number; autosaveBytes: number; autosaveCount: number; totalBytes: number; cacheDir: string };
+export type SystemCacheClearResult = { ok: boolean; freedBytes: number; removedEntries: number; recentImportsBytes: number; autosaveBytes: number; totalBytes: number };
+export type AutosaveStatus = { available: boolean; projectName?: string; sourcePath?: string | null; activePageName?: string | null; totalPages?: number; savedPagesCount?: number; savedAtMs?: number };
+export type AutosaveSnapshotResult = { ok: boolean; saved: boolean; savedPages?: number; savedAtMs?: number };
 export type ExportIssue = { dialogueId: string; dialogueLabel: string; bubbleId: string | null; candidateNumber: number | null; reason: string; code: string; requestedFamily: string; requestedWeight: number; requestedSize: number; resolvedFamily: string | null; resolvedWeight: number | null; resolvedSize: number | null };
 export type ExportPreflight = { code: 'typesetting_preflight'; message: string; pageName: string; pageId: string; pageNumber: number; revision: number; issues: ExportIssue[] };
 export type Job = {
@@ -377,6 +381,30 @@ export class Api {
   async revealPath(path: string): Promise<boolean> {
     const res = await this.post<{ ok: boolean }>('/v1/system/reveal_path', { path });
     return res.ok;
+  }
+
+  async getSystemCache(): Promise<SystemCacheInfo> {
+    return this.get<SystemCacheInfo>('/v1/system/cache');
+  }
+
+  async clearSystemCache(): Promise<SystemCacheClearResult> {
+    return this.post<SystemCacheClearResult>('/v1/system/cache/clear');
+  }
+
+  async getAutosaveStatus(): Promise<AutosaveStatus> {
+    return this.get<AutosaveStatus>('/v1/autosave/status');
+  }
+
+  async saveAutosaveSnapshot(): Promise<AutosaveSnapshotResult> {
+    return this.post<AutosaveSnapshotResult>('/v1/autosave/snapshot');
+  }
+
+  async restoreAutosave(): Promise<State> {
+    return this.post<State>('/v1/autosave/restore');
+  }
+
+  async clearAutosave(): Promise<{ ok: boolean }> {
+    return this.post<{ ok: boolean }>('/v1/autosave/clear');
   }
 }
 

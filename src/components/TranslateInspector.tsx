@@ -16,6 +16,8 @@ export function TranslateInspector({
   disabled,
   includeFreeText,
   onIncludeFreeText,
+  onlyEmptyOrChanged,
+  onOnlyEmptyOrChanged,
   onTranslate,
   onSelectBubble,
   onSelectTextRegion,
@@ -33,6 +35,8 @@ export function TranslateInspector({
   disabled: boolean;
   includeFreeText: boolean;
   onIncludeFreeText: (next: boolean) => void;
+  onlyEmptyOrChanged: boolean;
+  onOnlyEmptyOrChanged: (next: boolean) => void;
   onTranslate: (scope: 'page' | 'chapter') => void;
   onSelectBubble: (id: string) => void;
   onSelectTextRegion: (id: string) => void;
@@ -57,6 +61,8 @@ export function TranslateInspector({
             num: idx + 1,
             source: region ? sourceValue(region) : '',
             translation: dialogue?.text ?? '',
+            ocrConfidence: region?.ocr?.confidence ?? null,
+            ocrStatus: region?.ocr?.status ?? null,
             active: activeBubbleId === bubble.id,
             hasErr,
             isApproved,
@@ -72,6 +78,8 @@ export function TranslateInspector({
           num: idx + 1,
           source: sourceValue(region),
           translation: dialogue?.text ?? '',
+          ocrConfidence: region.ocr?.confidence ?? null,
+          ocrStatus: region.ocr?.status ?? null,
           active: activeTextId === region.id,
           hasErr,
           isApproved,
@@ -184,6 +192,37 @@ export function TranslateInspector({
                     {item.source}
                   </span>
                 )}
+                {item.ocrConfidence !== null && item.ocrConfidence < 0.85 && (
+                  <span
+                    title={
+                      item.ocrConfidence < 0.65
+                        ? 'Keyakinan OCR rendah — periksa teks sumber sebelum menerjemahkan'
+                        : 'Keyakinan OCR sedang'
+                    }
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      alignSelf: 'flex-start',
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 10,
+                      lineHeight: '14px',
+                      padding: '1px 5px',
+                      borderRadius: 4,
+                      background:
+                        item.ocrConfidence < 0.65
+                          ? 'rgba(245, 158, 11, 0.16)'
+                          : 'rgba(148, 163, 184, 0.14)',
+                      color:
+                        item.ocrConfidence < 0.65
+                          ? 'var(--status-warn)'
+                          : 'var(--text-muted)',
+                    }}
+                  >
+                    OCR {Math.round(item.ocrConfidence * 100)}%
+                    {item.ocrConfidence < 0.65 ? ' · Cek' : ''}
+                  </span>
+                )}
               </div>
               <span style={{ flex: 'none', paddingTop: 2 }}>
                 {item.hasErr ? (
@@ -212,6 +251,12 @@ export function TranslateInspector({
           open={settingsOpen}
           onToggle={() => setSettingsOpen(v => !v)}
         >
+          <HfToggle
+            label="Hanya kosong / berubah"
+            checked={onlyEmptyOrChanged}
+            disabled={disabled}
+            onChange={onOnlyEmptyOrChanged}
+          />
           <HfToggle
             label="Include free-floating text"
             checked={includeFreeText}

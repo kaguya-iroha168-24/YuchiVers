@@ -1779,6 +1779,12 @@ pub(crate) async fn save_project_route(
                     ch.saved_path = Some(saved_str);
                 }
             }
+            if !ch.any_dirty() {
+                crate::server::routes::clear_autosave_snapshot_if_matching(
+                    ch.saved_path.as_deref(),
+                    ch.project_name.as_deref(),
+                );
+            }
         }
     }
 
