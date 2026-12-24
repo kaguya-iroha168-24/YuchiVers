@@ -9,7 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use crate::ai::ogkalu::{detect_text_bubbles_in_image, manga_rtl_sort_key, DETECTOR_NAME};
-use crate::server::bubble_fit::{fit_region_to_bubble_shape, is_non_lexical_symbol_crop};
+use crate::server::bubble_fit::{
+    fit_region_to_bubble_shape, is_enclosed_speech_bubble, is_non_lexical_symbol_crop,
+};
 use crate::server::routes::require_auth;
 use crate::server::state::{BubbleDto, JobDto, PageRecord, ServerState, TextRegionDto};
 
@@ -170,7 +172,21 @@ pub(crate) async fn start_detect(
         };
         let res = tokio::task::spawn_blocking(move || {
             let dyn_img = DynamicImage::ImageRgb8(source_img.clone());
-            let out = detect_text_bubbles_in_image(&dyn_img, include_free)?;
+            let mut out = detect_text_bubbles_in_image(&dyn_img, include_free || !is_text_only_provider)?;
+            if !is_text_only_provider && !include_free {
+                out.boxes.retain(|det| {
+                    det.label == 1
+                        || is_enclosed_speech_bubble(
+                            &source_img,
+                            [
+                                det.rect.x as i32,
+                                det.rect.y as i32,
+                                det.rect.w as i32,
+                                det.rect.h as i32,
+                            ],
+                        )
+                });
+            }
             let (w, h) = source_img.dimensions();
             let mut detect_mask = image::GrayImage::new(w, h);
             let raw_rects: Vec<[i32; 4]> = out
@@ -1423,7 +1439,9 @@ async fn run_pipeline_job(
     st.publish_job(Some(initial_job.clone()));
 
     let st_bg = st.clone();
-    let include_free = payload.include_free_text.unwrap_or(text_only);
+    let explicit_include_free = payload.include_free_text;
+    let include_free = explicit_include_free.unwrap_or(text_only);
+    let recover_small_bubbles = !text_only && explicit_include_free.is_none();
     let requested_provider = payload.provider.unwrap_or_else(|| DETECTOR_NAME.to_string());
     let requested_device = payload.device.unwrap_or_else(|| "cpu".to_string());
     let inpaint_method = payload.inpaint_method.unwrap_or_else(|| "auto".to_string());
@@ -1494,7 +1512,24 @@ async fn run_pipeline_job(
             let step_res = tokio::task::spawn_blocking(move || {
                 let (w, h) = source_img.dimensions();
                 let dyn_img = DynamicImage::ImageRgb8(source_img.clone());
-                let out = detect_text_bubbles_in_image(&dyn_img, include_free)?;
+                let mut out = detect_text_bubbles_in_image(&dyn_img, include_free || recover_small_bubbles)?;
+                if recover_small_bubbles {
+                    // Shima / Bubble Mode: keep all speech bubbles (label 1) PLUS small enclosed
+                    // speech bubbles (e.g. narrow `えと…` ovals) that Ogkalu tagged as label 2,
+                    // while still excluding loose unenclosed SFX outside bubbles.
+                    out.boxes.retain(|det| {
+                        det.label == 1
+                            || is_enclosed_speech_bubble(
+                                &source_img,
+                                [
+                                    det.rect.x as i32,
+                                    det.rect.y as i32,
+                                    det.rect.w as i32,
+                                    det.rect.h as i32,
+                                ],
+                            )
+                    });
+                }
                 let mut cleaned_flags = vec![false; out.boxes.len()];
                 let mut already_flags = vec![false; out.boxes.len()];
                 let mut symbol_flags = vec![false; out.boxes.len()];

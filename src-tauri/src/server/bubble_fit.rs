@@ -758,13 +758,19 @@ pub(crate) fn fit_region_to_bubble_shape(
                 let tk = ((bw_c.min(bh_c) / 4) | 1).clamp(5, 15);
                 let core = morph_open_ellipse(&matched_comp, rw, rh, tk);
                 let (core_labels, core_stats) = connected_components_8(&core, rw, rh);
-                if let Some((best_lbl, &(cx2, cy2, cw2, ch2, carea))) = core_stats
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .max_by_key(|(_, s)| s.4)
-                {
-                    if carea as f32 >= 0.55 * comp_area as f32 {
+                let seed_lbl = core_labels[cy_c * rw + cx_c];
+                let picked_core = if seed_lbl > 0 {
+                    Some((seed_lbl as usize, core_stats[seed_lbl as usize]))
+                } else {
+                    core_stats
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .max_by_key(|(_, s)| s.4)
+                        .map(|(i, &s)| (i, s))
+                };
+                if let Some((best_lbl, (cx2, cy2, cw2, ch2, carea))) = picked_core {
+                    if carea as f32 >= 0.45 * comp_area as f32 {
                         let mut core_ink = 0usize;
                         for yy in cy2..(cy2 + ch2).min(rh) {
                             for xx in cx2..(cx2 + cw2).min(rw) {
@@ -817,13 +823,131 @@ pub(crate) fn fit_region_to_bubble_shape(
             }
 
             // Gently expand to match full bubble interior while respecting sibling text boxes
-            let (exp_x0, exp_y0, exp_x1, exp_y1) = clamp_expansion_against_siblings(
+            let (mut exp_x0, mut exp_y0, mut exp_x1, mut exp_y1) = clamp_expansion_against_siblings(
                 rect,
                 (lim_x0, lim_y0, lim_x1, lim_y1),
                 x0,
                 y0,
                 sibling_rects,
             );
+
+            // Wall-barrier ray-cast guard: if flood-fill leaked through a narrow side/sibling gap
+            // into white panel background behind a real bubble wall, every central ray from the text
+            // box toward that expanded edge will hit `matched_wall` strictly before reaching the edge.
+            // Stop the expansion right at the inner apex of that real bubble wall.
+            let bx_margin = ((rx1.saturating_sub(rx0)) as f32 * 0.25).round() as usize;
+            let band_x0 = (rx0 + bx_margin).min(rx1.saturating_sub(1));
+            let band_x1 = rx1.saturating_sub(bx_margin).max(band_x0 + 1).min(rw);
+            let by_margin = ((ry1.saturating_sub(ry0)) as f32 * 0.25).round() as usize;
+            let band_y0 = (ry0 + by_margin).min(ry1.saturating_sub(1));
+            let band_y1 = ry1.saturating_sub(by_margin).max(band_y0 + 1).min(rh);
+
+            // Top barrier ray-cast (ry0 -> exp_y0)
+            if exp_y0 + 2 < ry0 as i32 && band_x1 > band_x0 {
+                let target_y = exp_y0.max(0) as usize;
+                let mut total_rays = 0usize;
+                let mut blocked_rays = 0usize;
+                let mut highest_wall_y = usize::MAX;
+                for xx in band_x0..band_x1 {
+                    total_rays += 1;
+                    for yy in (target_y..ry0).rev() {
+                        if matched_wall[yy * rw + xx] > 0 {
+                            blocked_rays += 1;
+                            if yy < highest_wall_y {
+                                highest_wall_y = yy;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if total_rays > 0
+                    && (blocked_rays as f32 / total_rays as f32) >= 0.80
+                    && highest_wall_y > target_y + 1
+                    && highest_wall_y < ry0
+                {
+                    exp_y0 = (highest_wall_y as i32 + inset).min(ry0 as i32);
+                }
+            }
+            // Bottom barrier ray-cast (ry1 - 1 -> exp_y1 - 1)
+            if exp_y1 > ry1 as i32 + 2 && band_x1 > band_x0 {
+                let target_y = (exp_y1.min(rh as i32) - 1).max(0) as usize;
+                let mut total_rays = 0usize;
+                let mut blocked_rays = 0usize;
+                let mut lowest_wall_y = 0usize;
+                for xx in band_x0..band_x1 {
+                    total_rays += 1;
+                    for yy in ry1..=target_y {
+                        if matched_wall[yy * rw + xx] > 0 {
+                            blocked_rays += 1;
+                            if yy > lowest_wall_y {
+                                lowest_wall_y = yy;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if total_rays > 0
+                    && (blocked_rays as f32 / total_rays as f32) >= 0.80
+                    && lowest_wall_y + 1 < target_y
+                    && lowest_wall_y >= ry1
+                {
+                    exp_y1 = (lowest_wall_y as i32 - inset + 1).max(ry1 as i32);
+                }
+            }
+            // Left barrier ray-cast (rx0 -> exp_x0)
+            if exp_x0 + 2 < rx0 as i32 && band_y1 > band_y0 {
+                let target_x = exp_x0.max(0) as usize;
+                let mut total_rays = 0usize;
+                let mut blocked_rays = 0usize;
+                let mut leftmost_wall_x = usize::MAX;
+                for yy in band_y0..band_y1 {
+                    total_rays += 1;
+                    let row = yy * rw;
+                    for xx in (target_x..rx0).rev() {
+                        if matched_wall[row + xx] > 0 {
+                            blocked_rays += 1;
+                            if xx < leftmost_wall_x {
+                                leftmost_wall_x = xx;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if total_rays > 0
+                    && (blocked_rays as f32 / total_rays as f32) >= 0.80
+                    && leftmost_wall_x > target_x + 1
+                    && leftmost_wall_x < rx0
+                {
+                    exp_x0 = (leftmost_wall_x as i32 + inset).min(rx0 as i32);
+                }
+            }
+            // Right barrier ray-cast (rx1 - 1 -> exp_x1 - 1)
+            if exp_x1 > rx1 as i32 + 2 && band_y1 > band_y0 {
+                let target_x = (exp_x1.min(rw as i32) - 1).max(0) as usize;
+                let mut total_rays = 0usize;
+                let mut blocked_rays = 0usize;
+                let mut rightmost_wall_x = 0usize;
+                for yy in band_y0..band_y1 {
+                    total_rays += 1;
+                    let row = yy * rw;
+                    for xx in rx1..=target_x {
+                        if matched_wall[row + xx] > 0 {
+                            blocked_rays += 1;
+                            if xx > rightmost_wall_x {
+                                rightmost_wall_x = xx;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if total_rays > 0
+                    && (blocked_rays as f32 / total_rays as f32) >= 0.80
+                    && rightmost_wall_x + 1 < target_x
+                    && rightmost_wall_x >= rx1
+                {
+                    exp_x1 = (rightmost_wall_x as i32 - inset + 1).max(rx1 as i32);
+                }
+            }
             let exp_w = exp_x1 - exp_x0;
             let exp_h = exp_y1 - exp_y0;
             let body_area = (exp_w.max(1) * exp_h.max(1)) as f32;
@@ -1490,6 +1614,11 @@ pub(crate) fn is_non_lexical_symbol_crop(img: &RgbImage, rect: [i32; 4]) -> bool
     }
 
     let mut dot_count = 0usize;
+    let mut dot_area = 0usize;
+    let mut non_dot_area = 0usize;
+    let mut dot_min_y = f32::MAX;
+    let mut dot_max_y = f32::MIN;
+    let mut non_dot_cy = 0.0f32;
     let mut min_cx = f32::MAX;
     let mut max_cx = f32::MIN;
     let mut min_cy = f32::MAX;
@@ -1507,6 +1636,12 @@ pub(crate) fn is_non_lexical_symbol_crop(img: &RgbImage, rect: [i32; 4]) -> bool
         let aspect = cw as f32 / ch.max(1) as f32;
         if cw <= 13 && ch <= 13 && cw >= 2 && ch >= 2 && area <= 115 && fill >= 0.42 && (0.45..=2.2).contains(&aspect) {
             dot_count += 1;
+            dot_area += area;
+            dot_min_y = dot_min_y.min(mid_y);
+            dot_max_y = dot_max_y.max(mid_y);
+        } else {
+            non_dot_area += area;
+            non_dot_cy = mid_y;
         }
     }
 
@@ -1519,8 +1654,139 @@ pub(crate) fn is_non_lexical_symbol_crop(img: &RgbImage, rect: [i32; 4]) -> bool
     }
 
     let non_dots = comps.len().saturating_sub(dot_count);
-    // Pure dots (`⋮⋮⋮⋮`, `........`) OR dots + single trailing `?` / `!` (`......?` has 1 curved stem + dot)
-    dot_count >= 3 && (non_dots == 0 || (col_aligned && non_dots <= 2 && dot_count >= 4))
+    if dot_count < 3 {
+        return false;
+    }
+    if non_dots == 0 {
+        // Pure dots (`⋮⋮⋮⋮`, `........`)
+        return true;
+    }
+    // Dots + single trailing `?` or `!` stem (`......?`, `......!`):
+    // Must be vertically aligned with >= 4 dots, ONLY 1 non-dot stroke, positioned at the
+    // trailing bottom end (NOT real hiragana/kanji characters like `えと…` sitting above `…`),
+    // and the single punctuation stroke must not dwarf the dot ink area.
+    col_aligned
+        && non_dots == 1
+        && dot_count >= 4
+        && non_dot_cy > (dot_min_y + dot_max_y) * 0.5
+        && (non_dot_area as f32) <= (dot_area.max(1) as f32) * 1.45
+}
+
+/// Checks whether a small `label == 2` Ogkalu detection (e.g. a narrow oval `えと…` speech bubble
+/// misclassified as free text) genuinely sits inside a compact, fully enclosed white speech bubble
+/// cavity so Bubble Mode (`Shima`) recovers it without flooding unenclosed background SFX.
+pub(crate) fn is_enclosed_speech_bubble(img: &RgbImage, rect: [i32; 4]) -> bool {
+    let [x, y, w, h] = rect;
+    if w < 8 || h < 8 {
+        return false;
+    }
+    let (img_w, img_h) = img.dimensions();
+    let pad = ((w.max(h) as f32 * 0.85) as i32).clamp(64, 140);
+    let x0 = (x - pad).max(0);
+    let y0 = (y - pad).max(0);
+    let x1 = (x + w + pad).min(img_w as i32);
+    let y1 = (y + h + pad).min(img_h as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return false;
+    }
+    let rw = (x1 - x0) as usize;
+    let rh = (y1 - y0) as usize;
+    let rx0 = (x - x0).max(0) as usize;
+    let ry0 = (y - y0).max(0) as usize;
+    let rx1 = (rx0 + w as usize).min(rw);
+    let ry1 = (ry0 + h as usize).min(rh);
+    let inner_total = ((rx1 - rx0) * (ry1 - ry0)).max(1);
+
+    let mut gray = vec![255u8; rw * rh];
+    let mut bright_inner = 0usize;
+    for yy in 0..rh {
+        for xx in 0..rw {
+            let p = img.get_pixel((x0 as usize + xx) as u32, (y0 as usize + yy) as u32);
+            let l = rgb_luma(p[0], p[1], p[2]);
+            gray[yy * rw + xx] = l;
+            if xx >= rx0 && xx < rx1 && yy >= ry0 && yy < ry1 && l >= 205 {
+                bright_inner += 1;
+            }
+        }
+    }
+    if (bright_inner as f32 / inner_total as f32) < 0.50 {
+        return false;
+    }
+
+    let ink: Vec<u8> = gray.iter().map(|&g| if g < 175 { 255 } else { 0 }).collect();
+    let (labels, stats) = connected_components_8(&ink, rw, rh);
+    let roi_area = (rw * rh) as f32;
+    let mut is_struct = vec![false; stats.len()];
+    for (lbl, &(cx, cy, cw, ch, area)) in stats.iter().enumerate().skip(1) {
+        let touches_outer = cx == 0 || cy == 0 || cx + cw >= rw || cy + ch >= rh;
+        let out_l = rx0.saturating_sub(cx);
+        let out_r = (cx + cw).saturating_sub(rx1);
+        let out_t = ry0.saturating_sub(cy);
+        let out_b = (cy + ch).saturating_sub(ry1);
+        let outside = out_l.max(out_r).max(out_t).max(out_b);
+        let is_long = (cw as f32 >= 0.72 * w as f32) || (ch as f32 >= 0.72 * h as f32);
+        if touches_outer || outside >= 8 || (is_long && outside >= 3) || (area as f32 > 0.35 * roi_area) {
+            is_struct[lbl] = true;
+        }
+    }
+    let struct_mask: Vec<u8> = labels
+        .iter()
+        .map(|&l| if l > 0 && is_struct[l as usize] { 255 } else { 0 })
+        .collect();
+
+    let cy_c = (ry0 + (h as usize) / 2).min(rh - 1);
+    let cx_c = (rx0 + (w as usize) / 2).min(rw - 1);
+    let max_comp_area = ((14.0 * (w as f32) * (h as f32)) as usize).clamp(3_000, 42_000);
+
+    for radius in [1usize, 2usize] {
+        let wall = dilate_square(&struct_mask, rw, rh, radius);
+        let open_space: Vec<u8> = wall.iter().map(|&v| if v == 0 { 255 } else { 0 }).collect();
+        let (clabels, cstats) = connected_components_8(&open_space, rw, rh);
+        let mut center_lbl = clabels[cy_c * rw + cx_c];
+        if center_lbl == 0 {
+            let mut counts: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
+            for yy in ry0..ry1 {
+                for xx in rx0..rx1 {
+                    let l = clabels[yy * rw + xx];
+                    if l > 0 {
+                        *counts.entry(l).or_insert(0) += 1;
+                    }
+                }
+            }
+            if let Some((&best_l, _)) = counts.iter().max_by_key(|(_, &c)| c) {
+                center_lbl = best_l;
+            } else {
+                continue;
+            }
+        }
+        let st = cstats[center_lbl as usize];
+        let comp: Vec<u8> = clabels
+            .iter()
+            .map(|&l| if l == center_lbl { 255 } else { 0 })
+            .collect();
+        let touch_top = (0..rw).any(|xx| comp[xx] > 0) as usize;
+        let touch_bot = (0..rw).any(|xx| comp[(rh - 1) * rw + xx] > 0) as usize;
+        let touch_left = (0..rh).any(|yy| comp[yy * rw] > 0) as usize;
+        let touch_right = (0..rh).any(|yy| comp[yy * rw + (rw - 1)] > 0) as usize;
+        if touch_top + touch_bot + touch_left + touch_right == 0
+            && st.4 <= max_comp_area
+            && st.2 >= 14
+            && st.3 >= 14
+        {
+            let mut covered = 0usize;
+            for yy in ry0..ry1 {
+                for xx in rx0..rx1 {
+                    if comp[yy * rw + xx] > 0 {
+                        covered += 1;
+                    }
+                }
+            }
+            if covered as f32 >= 0.55 * inner_total as f32 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Returns true for pure punctuation / ellipsis / musical-note non-translatable text.
@@ -1599,6 +1865,162 @@ mod tests {
             }
         }
         assert!(!is_non_lexical_symbol_crop(&text_img, [4, 4, 112, 72]));
+
+        // Vertical hiragana + ellipsis (`えと…`): top dot of `え` + 2 hiragana strokes + 3 ellipsis dots.
+        // MUST return false so real dialogue like `えと…` is NEVER skipped from cleaning!
+        let mut eto_img = RgbImage::from_pixel(56, 160, Rgb([255, 255, 255]));
+        // Small top stroke of `え` (dot-like)
+        for dy in 0..4u32 {
+            for dx in 0..6u32 {
+                eto_img.put_pixel(25 + dx, 14 + dy, Rgb([15, 15, 15]));
+            }
+        }
+        // Main body of `え` (non-dot stroke ~18x18)
+        for y in 22..40u32 {
+            eto_img.put_pixel(28, y, Rgb([15, 15, 15]));
+            eto_img.put_pixel(29, y, Rgb([15, 15, 15]));
+        }
+        for x in 19..38u32 {
+            eto_img.put_pixel(x, 23, Rgb([15, 15, 15]));
+            eto_img.put_pixel(x, 38, Rgb([15, 15, 15]));
+        }
+        // Character `と` (non-dot stroke ~16x18)
+        for y in 52..70u32 {
+            eto_img.put_pixel(26, y, Rgb([15, 15, 15]));
+            eto_img.put_pixel(27, y, Rgb([15, 15, 15]));
+        }
+        for x in 22..36u32 {
+            eto_img.put_pixel(x, 68, Rgb([15, 15, 15]));
+            eto_img.put_pixel(x, 69, Rgb([15, 15, 15]));
+        }
+        // 3 vertical ellipsis dots (`…`) below `えと`
+        for i in 0..3u32 {
+            let cy = 92 + i * 16;
+            for dy in 0..5u32 {
+                for dx in 0..5u32 {
+                    eto_img.put_pixel(26 + dx, cy + dy, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        assert!(
+            !is_non_lexical_symbol_crop(&eto_img, [4, 4, 48, 152]),
+            "Vertical Japanese dialogue `えと…` must NOT be mistaken for pure ellipsis dots"
+        );
+
+        // Genuine `......?` (5 vertical dots + compact `?` stem at bottom) MUST still be preserved
+        let mut qdots_img = RgbImage::from_pixel(56, 170, Rgb([255, 255, 255]));
+        for i in 0..5u32 {
+            let cy = 16 + i * 18;
+            for dy in 0..5u32 {
+                for dx in 0..5u32 {
+                    qdots_img.put_pixel(26 + dx, cy + dy, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        // Compact `?` upper curve at bottom (1 non-dot component, below the dots)
+        for x in 24..33u32 {
+            qdots_img.put_pixel(x, 114, Rgb([15, 15, 15]));
+            qdots_img.put_pixel(x, 115, Rgb([15, 15, 15]));
+        }
+        for y in 115..128u32 {
+            qdots_img.put_pixel(31, y, Rgb([15, 15, 15]));
+            qdots_img.put_pixel(32, y, Rgb([15, 15, 15]));
+        }
+        // Bottom dot of `?`
+        for dy in 0..5u32 {
+            for dx in 0..5u32 {
+                qdots_img.put_pixel(29 + dx, 134 + dy, Rgb([15, 15, 15]));
+            }
+        }
+        assert!(
+            is_non_lexical_symbol_crop(&qdots_img, [4, 4, 48, 162]),
+            "Genuine vertical `......?` should still be preserved"
+        );
+    }
+
+    #[test]
+    fn bubble_fit_never_leaks_past_top_wall_through_side_gap_into_white_panel() {
+        // Reproduces Screenshot 4 (boxes 05 & 12): an enclosed white panel region sits above
+        // an oval speech bubble, connected via a small side gap where an adjacent bubble joins.
+        let mut img = RgbImage::from_pixel(320, 340, Rgb([255, 255, 255]));
+        // Outer panel border box (x=20..300, y=20..320)
+        for x in 20..=300u32 {
+            img.put_pixel(x, 20, Rgb([15, 15, 15]));
+            img.put_pixel(x, 21, Rgb([15, 15, 15]));
+            img.put_pixel(x, 319, Rgb([15, 15, 15]));
+            img.put_pixel(x, 320, Rgb([15, 15, 15]));
+        }
+        for y in 20..=320u32 {
+            img.put_pixel(20, y, Rgb([15, 15, 15]));
+            img.put_pixel(21, y, Rgb([15, 15, 15]));
+            img.put_pixel(299, y, Rgb([15, 15, 15]));
+            img.put_pixel(300, y, Rgb([15, 15, 15]));
+        }
+        // Speech bubble centered at (140, 200), rx=68, ry=88 (top wall apex at y=112)
+        // Leave a 10px open gap on the upper-right side (around x=195..210, y=135..152) where
+        // a sibling bubble attaches so flood-fill leaks upward into the white panel space (y=22..111).
+        for y in 95..305i32 {
+            for x in 55..225i32 {
+                let dx = (x - 140) as f32 / 68.0;
+                let dy = (y - 200) as f32 / 88.0;
+                let d = dx * dx + dy * dy;
+                let side_gap = x > 190 && y > 132 && y < 158;
+                if (0.91..=1.07).contains(&d) && !side_gap {
+                    img.put_pixel(x as u32, y as u32, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        // Text inside bubble center
+        for y in 155..245u32 {
+            for x in 105..175u32 {
+                if (x % 9 == 0) && (y % 11 < 6) {
+                    img.put_pixel(x, y, Rgb([20, 20, 20]));
+                }
+            }
+        }
+
+        let tight = [100, 150, 80, 100];
+        let (fitted, _, _) = fit_region_to_bubble_shape(&img, tight, &[]);
+        assert!(
+            fitted[1] >= 108,
+            "Fitted box must NOT leak past bubble top wall (y≈112) into white panel above, got fitted={fitted:?}"
+        );
+    }
+
+    #[test]
+    fn small_enclosed_bubble_is_recognized_while_loose_sfx_is_rejected() {
+        // 1. Small enclosed vertical oval bubble (`えと…`-sized)
+        let mut enclosed = RgbImage::from_pixel(220, 240, Rgb([255, 255, 255]));
+        for y in 40..200i32 {
+            for x in 60..160i32 {
+                let dx = (x - 110) as f32 / 24.0;
+                let dy = (y - 120) as f32 / 52.0;
+                let d = dx * dx + dy * dy;
+                if (0.86..=1.14).contains(&d) {
+                    enclosed.put_pixel(x as u32, y as u32, Rgb([15, 15, 15]));
+                }
+            }
+        }
+        // Vertical glyph inside
+        for y in 95..145u32 {
+            enclosed.put_pixel(110, y, Rgb([20, 20, 20]));
+            enclosed.put_pixel(111, y, Rgb([20, 20, 20]));
+        }
+        assert!(
+            is_enclosed_speech_bubble(&enclosed, [98, 90, 24, 60]),
+            "Small enclosed speech bubble must be recognized in Shima/Bubble Mode"
+        );
+
+        // 2. Open unenclosed SFX floating on plain white page (no surrounding oval wall)
+        let mut open_sfx = RgbImage::from_pixel(300, 300, Rgb([255, 255, 255]));
+        for y in 120..170u32 {
+            open_sfx.put_pixel(150, y, Rgb([20, 20, 20]));
+            open_sfx.put_pixel(151, y, Rgb([20, 20, 20]));
+        }
+        assert!(
+            !is_enclosed_speech_bubble(&open_sfx, [138, 118, 26, 56]),
+            "Loose unenclosed SFX must NOT be treated as an enclosed speech bubble"
+        );
     }
 
     #[test]

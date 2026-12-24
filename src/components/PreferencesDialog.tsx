@@ -223,9 +223,9 @@ const FONT_PREVIEW_ID = 'Saking kagetnya semua, turun hujan deras.';
 const DETECTION_ENGINES = [
   {
     id: 'yolo_shima' as const,
-    label: 'Bubble Mode (Ogkalu + Fit)',
+    label: 'Shima',
     status: 'Terpasang' as const,
-    meta: 'Balon penuh · 11 MB · Rust ONNX',
+    meta: 'Bubble Mode · Balon penuh · 11 MB · Rust ONNX',
     sizeLabel: '11 MB',
   },
   {
