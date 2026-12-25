@@ -144,6 +144,7 @@ pub fn inspect_project_file(path: &Path) -> Result<ProjectPackageInspection, Str
     .collect();
     if version == 4 {
         allowed.insert("composition");
+        allowed.insert("qaApproved");
     }
     if obj.keys().any(|k| !allowed.contains(k.as_str())) {
         return Err("Unknown project metadata; refusing a potentially lossy migration.".into());

@@ -472,6 +472,10 @@ pub(crate) fn load_yui_project_from_disk(path: &Path) -> Result<(Vec<PageRecord>
             page.detection_runs = runs;
         }
     }
+    page.qa_approved = manifest
+        .get("qaApproved")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if page.working.as_raw() != page.source.as_raw()
         || !page.bubbles.is_empty()
         || !page.dialogues.is_empty()

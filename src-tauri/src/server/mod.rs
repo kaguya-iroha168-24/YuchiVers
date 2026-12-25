@@ -115,6 +115,8 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/typography/preview", post(typeset_export_routes::typography_preview))
         .route("/v1/typography/debug-overlay", get(typeset_export_routes::typography_debug_overlay))
         .route("/v1/qa/overflow", get(typeset_export_routes::qa_overflow_report))
+        .route("/v1/qa/scan-leftover", post(typeset_export_routes::qa_scan_leftover))
+        .route("/v1/qa/approve", post(typeset_export_routes::qa_set_approved))
         .route("/v1/dialogues", post(typeset_export_routes::create_dialogue))
         .route("/v1/dialogues/auto-fit-batch", post(typeset_export_routes::auto_fit_dialogues_batch))
         .route("/v1/dialogues/{identifier}", post(typeset_export_routes::update_dialogue))
@@ -2018,5 +2020,124 @@ mod tests {
         assert_eq!(routes::find_parent_volume_cover(&ch_multi), None);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn qa_checklist_reports_untranslated_missing_fonts_and_persists_siap_rilis() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let token = "qa-checklist-token".to_string();
+        let state = ServerState::new(token.clone());
+        let router = build_router(state);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{port}");
+        let work_dir = std::env::temp_dir().join(format!("yuchi_qa_c7_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let p1 = work_dir.join("01.png");
+        RgbImage::from_pixel(300, 420, Rgb([250, 250, 250])).save(&p1).unwrap();
+
+        let opened: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": p1.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let page_id = opened["document"]["pageId"].as_str().unwrap().to_string();
+
+        // Add 2 manual bubbles, only translate 1 with a nonexistent font family
+        let b1: Value = client
+            .post(format!("{base}/v1/bubbles/manual"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "rect": [30, 30, 100, 80] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let bid1 = b1["document"]["bubbles"][0]["id"].as_str().unwrap().to_string();
+        let _ = client
+            .post(format!("{base}/v1/bubbles/manual"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "rect": [150, 180, 100, 80] }))
+            .send()
+            .await
+            .unwrap();
+        let _ = client
+            .post(format!("{base}/v1/dialogues"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "text": "Halo!",
+                "bubble_id": bid1,
+                "x": 30, "y": 30, "width": 100, "height": 80,
+                "family": "NonExistentMangaFontXYZ"
+            }))
+            .send()
+            .await
+            .unwrap();
+
+        // 1. Checklist reports 1 untranslated bubble + 1 missing font
+        let report: Value = client
+            .get(format!("{base}/v1/qa/overflow"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(report["totalUntranslated"].as_u64(), Some(1));
+        assert_eq!(report["totalMissingFonts"].as_u64(), Some(1));
+        assert_eq!(report["approvedPages"].as_u64(), Some(0));
+        assert_eq!(report["pages"][0]["missingFonts"][0].as_str(), Some("NonExistentMangaFontXYZ"));
+
+        // 2. Toggle Siap Rilis on page 1 -> approvedPages becomes 1
+        let approved_res: Value = client
+            .post(format!("{base}/v1/qa/approve"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "pageId": page_id, "approved": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(approved_res["ok"].as_bool(), Some(true));
+        assert_eq!(approved_res["report"]["approvedPages"].as_u64(), Some(1));
+        assert_eq!(approved_res["state"]["chapter"]["pages"][0]["approved"].as_bool(), Some(true));
+
+        // 3. Save .yui and reopen -> qaApproved persists cleanly
+        let saved: Value = client
+            .post(format!("{base}/v1/save/project"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let saved_yui = saved["path"].as_str().unwrap().to_string();
+
+        let reopened: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": saved_yui, "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reopened["chapter"]["pages"][0]["approved"].as_bool(), Some(true));
+
+        let _ = std::fs::remove_dir_all(&work_dir);
     }
 }

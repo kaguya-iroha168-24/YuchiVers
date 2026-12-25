@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Download,
   ImagePlus,
   LayoutGrid,
+  Loader2,
   Maximize2,
   Pencil,
+  ScanSearch,
+  SplitSquareHorizontal,
+  Type,
   X,
   ZoomIn,
   ZoomOut,
@@ -19,20 +25,30 @@ import {
   type ChapterPage,
   type ChapterQaReport,
   type QaOverflowIssue,
+  type QaPageSummary,
+  type State,
 } from '../api';
 import type { PageRailStat } from './ChapterNavigator';
 import { HfButton, HfSegmented } from './ui/HyperFlowControls';
 
 type QAFilter = 'all' | 'approved' | 'check' | 'error';
 type QAViewMode = 'final' | 'working' | 'original';
+type QAInspectMode = 'compare' | 'final' | 'working' | 'original';
 type QADensity = 'large' | 'medium' | 'compact';
 
-function classifyPage(page: ChapterPage, stat?: PageRailStat): 'approved' | 'check' | 'error' {
-  const errors = stat?.errors ?? 0;
-  if (errors > 0) return 'error';
-  const total = stat ? stat.total : page.bubbles;
-  const done = stat ? stat.done : (page.translated ? total : 0);
-  if ((total > 0 && done >= total) || (Boolean(page.translated) && total === 0)) {
+function classifyPage(
+  page: ChapterPage,
+  stat?: PageRailStat,
+  summary?: QaPageSummary,
+): 'approved' | 'check' | 'error' {
+  const overflowErr = summary ? summary.overflowCount : (stat?.errors ?? 0);
+  const fontErr = summary?.missingFontCount ?? 0;
+  const leftoverErr = summary?.leftoverTextCount ?? 0;
+  if (overflowErr > 0 || fontErr > 0 || leftoverErr > 0) return 'error';
+  if (summary?.approved || page.approved) return 'approved';
+  const total = summary ? summary.totalBubbles : (stat ? stat.total : page.bubbles);
+  const untranslated = summary?.untranslatedCount ?? Math.max(0, total - (stat ? stat.done : (page.translated ? total : 0)));
+  if (total > 0 && untranslated === 0) {
     return 'approved';
   }
   return 'check';
@@ -47,6 +63,7 @@ export function QALightbox({
   disabled,
   onOpenPage,
   onJumpIssue,
+  onQaReportChange,
   onExportChapter,
 }: {
   api?: Api | null;
@@ -57,6 +74,7 @@ export function QALightbox({
   disabled?: boolean;
   onOpenPage: (pageId: string) => void;
   onJumpIssue?: (issue: QaOverflowIssue) => void;
+  onQaReportChange?: (next: ChapterQaReport, nextState?: State) => void;
   onExportChapter: () => void;
 }) {
   const [filter, setFilter] = useState<QAFilter>('all');
@@ -65,36 +83,92 @@ export function QALightbox({
   const [hdUrls, setHdUrls] = useState<Record<string, string>>({});
   const hdUrlsRef = useRef<Record<string, string>>({});
 
-  // Full-resolution 1:1 Lightbox Inspector Modal state
+  // C7 Checklist interactive states
+  const [scanningLeftover, setScanningLeftover] = useState(false);
+  const [approvingBusy, setApprovingBusy] = useState(false);
+  const [qaNotice, setQaNotice] = useState<string | null>(null);
+
+  // Full-resolution 1:1 Lightbox Inspector & C8 Before/After Curtain Slider state
   const [inspectPageId, setInspectPageId] = useState<string | null>(null);
-  const [inspectMode, setInspectMode] = useState<QAViewMode>('final');
+  const [inspectMode, setInspectMode] = useState<QAInspectMode>('compare');
+  const [compareTarget, setCompareTarget] = useState<'final' | 'working'>('final');
+  const [splitPct, setSplitPct] = useState<number>(50);
   const [inspectZoomFull, setInspectZoomFull] = useState(false);
   const [inspectUrl, setInspectUrl] = useState<string | null>(null);
+  const [compareBeforeUrl, setCompareBeforeUrl] = useState<string | null>(null);
+  const [compareAfterUrl, setCompareAfterUrl] = useState<string | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
+  const compareStageRef = useRef<HTMLDivElement | null>(null);
+  const draggingSplitRef = useRef(false);
+
+  const summaryByPageId = useMemo(() => {
+    const map: Record<string, QaPageSummary> = {};
+    for (const item of qaReport?.pages ?? []) {
+      map[item.pageId] = item;
+    }
+    return map;
+  }, [qaReport]);
 
   const counts = useMemo(() => {
     let approved = 0;
     let check = 0;
     let error = 0;
     for (const p of pages) {
-      const status = classifyPage(p, pageStats?.[p.id]);
+      const status = classifyPage(p, pageStats?.[p.id], summaryByPageId[p.id]);
       if (status === 'approved') approved += 1;
       else if (status === 'error') error += 1;
       else check += 1;
     }
     return { all: pages.length, approved, check, error };
-  }, [pages, pageStats]);
+  }, [pages, pageStats, summaryByPageId]);
+
+  const checklistTotals = useMemo(() => {
+    const reportPages = qaReport?.pages ?? [];
+    const overflow = qaReport?.totalOverflow ?? 0;
+    const untranslated =
+      qaReport?.totalUntranslated ??
+      reportPages.reduce((acc, p) => acc + (p.untranslatedCount ?? 0), 0);
+    const missingFontsCount =
+      qaReport?.totalMissingFonts ??
+      reportPages.reduce((acc, p) => acc + (p.missingFontCount ?? 0), 0);
+    const missingFontNames = Array.from(
+      new Set(reportPages.flatMap(p => p.missingFonts ?? [])),
+    );
+    const leftoverText =
+      qaReport?.totalLeftoverText ??
+      reportPages.reduce((acc, p) => acc + (p.leftoverTextCount ?? 0), 0);
+    const scannedPages =
+      qaReport?.leftoverScannedPages ??
+      reportPages.filter(p => p.leftoverTextScanned).length;
+    const approvedPages =
+      qaReport?.approvedPages ??
+      pages.filter(p => Boolean(summaryByPageId[p.id]?.approved || p.approved)).length;
+    const allApproved = pages.length > 0 && approvedPages >= pages.length;
+    const hasBlockers = overflow > 0 || untranslated > 0 || missingFontsCount > 0 || leftoverText > 0;
+    return {
+      overflow,
+      untranslated,
+      missingFontsCount,
+      missingFontNames,
+      leftoverText,
+      scannedPages,
+      approvedPages,
+      allApproved,
+      hasBlockers,
+    };
+  }, [qaReport, pages, summaryByPageId]);
 
   const visible = useMemo(() => {
     return pages
       .map((page, index) => ({
         page,
         index,
-        status: classifyPage(page, pageStats?.[page.id]),
+        summary: summaryByPageId[page.id],
+        status: classifyPage(page, pageStats?.[page.id], summaryByPageId[page.id]),
         stat: pageStats?.[page.id],
       }))
       .filter(entry => filter === 'all' || entry.status === filter);
-  }, [pages, pageStats, filter]);
+  }, [pages, pageStats, summaryByPageId, filter]);
 
   const pageSig = useMemo(
     () => pages.map(p => `${p.id}:${p.revision}`).join('|'),
@@ -153,58 +227,145 @@ export function QALightbox({
     };
   }, [api, viewMode, pageSig]);
 
+  // C7 Actions: Scan leftover text on cleaned images & toggle "Siap Rilis"
+  const handleScanLeftover = useCallback(
+    async (pageId?: string, force = false) => {
+      if (!api || scanningLeftover || pages.length === 0) return;
+      setScanningLeftover(true);
+      setQaNotice(null);
+      try {
+        const nextReport = await api.scanQaLeftover(pageId, force);
+        onQaReportChange?.(nextReport);
+        const found = nextReport.totalLeftoverText ?? 0;
+        setQaNotice(
+          found > 0
+            ? `Ditemukan ${found} area sisa teks yang belum terhapus pada gambar Clean.`
+            : 'Pemindaian selesai: tidak ada sisa teks mentah terdeteksi pada gambar Clean.',
+        );
+      } catch (err) {
+        setQaNotice(err instanceof Error ? err.message : 'Gagal memindai sisa teks.');
+      } finally {
+        setScanningLeftover(false);
+      }
+    },
+    [api, scanningLeftover, pages.length, onQaReportChange],
+  );
+
+  const handleToggleApprove = useCallback(
+    async (opts: { pageId?: string; approveAll?: boolean; approved: boolean }) => {
+      if (!api || approvingBusy || pages.length === 0) return;
+      setApprovingBusy(true);
+      setQaNotice(null);
+      try {
+        const res = await api.setQaApproved(opts);
+        onQaReportChange?.(res.report, res.state);
+        if (opts.approveAll && opts.approved) {
+          setQaNotice(
+            checklistTotals.hasBlockers
+              ? 'Semua halaman ditandai Siap Rilis (masih ada catatan checklist untuk ditinjau).'
+              : 'Seluruh chapter ditandai Siap Rilis — siap di-export!',
+          );
+        }
+      } catch (err) {
+        setQaNotice(err instanceof Error ? err.message : 'Gagal memperbarui status Siap Rilis.');
+      } finally {
+        setApprovingBusy(false);
+      }
+    },
+    [api, approvingBusy, pages.length, onQaReportChange, checklistTotals.hasBlockers],
+  );
+
   const inspectedIndex = useMemo(
     () => (inspectPageId ? pages.findIndex(p => p.id === inspectPageId) : -1),
     [pages, inspectPageId],
   );
   const inspectedPage = inspectedIndex >= 0 ? pages[inspectedIndex] : null;
+  const inspectedSummary = inspectedPage ? summaryByPageId[inspectedPage.id] : undefined;
 
   const openInspector = useCallback(
-    (pageId: string) => {
-      setInspectMode(viewMode);
+    (pageId: string, mode: QAInspectMode) => {
+      setInspectMode(mode);
       setInspectZoomFull(false);
+      setSplitPct(50);
       setInspectPageId(pageId);
     },
-    [viewMode],
+    [],
   );
 
-  // Load full native 1:1 PNG image when Lightbox Inspector Modal is open
+  // Load full native 1:1 PNG image(s) when Lightbox Inspector Modal is open
   useEffect(() => {
     if (!api || !inspectedPage) {
       setInspectUrl(null);
+      setCompareBeforeUrl(null);
+      setCompareAfterUrl(null);
       return;
     }
     const controller = new AbortController();
     let cancelled = false;
-    let objUrl: string | null = null;
+    const allocated: string[] = [];
     setInspectLoading(true);
-    void api
-      .fetchPageImageUrl(inspectedPage.id, inspectMode, {
-        fmt: 'png',
-        revision: inspectedPage.revision,
-        signal: controller.signal,
-      })
-      .then(url => {
-        if (cancelled) {
-          URL.revokeObjectURL(url);
-          return;
-        }
-        objUrl = url;
-        setInspectUrl(url);
-      })
-      .catch(() => {
-        if (!cancelled) setInspectUrl(null);
-      })
-      .finally(() => {
-        if (!cancelled) setInspectLoading(false);
-      });
+
+    if (inspectMode === 'compare') {
+      void Promise.all([
+        api.fetchPageImageUrl(inspectedPage.id, 'original', {
+          fmt: 'png',
+          revision: inspectedPage.revision,
+          signal: controller.signal,
+        }),
+        api.fetchPageImageUrl(inspectedPage.id, compareTarget, {
+          fmt: 'png',
+          revision: inspectedPage.revision,
+          signal: controller.signal,
+        }),
+      ])
+        .then(([beforeUrl, afterUrl]) => {
+          if (cancelled) {
+            URL.revokeObjectURL(beforeUrl);
+            URL.revokeObjectURL(afterUrl);
+            return;
+          }
+          allocated.push(beforeUrl, afterUrl);
+          setCompareBeforeUrl(beforeUrl);
+          setCompareAfterUrl(afterUrl);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setCompareBeforeUrl(null);
+            setCompareAfterUrl(null);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setInspectLoading(false);
+        });
+    } else {
+      void api
+        .fetchPageImageUrl(inspectedPage.id, inspectMode, {
+          fmt: 'png',
+          revision: inspectedPage.revision,
+          signal: controller.signal,
+        })
+        .then(url => {
+          if (cancelled) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+          allocated.push(url);
+          setInspectUrl(url);
+        })
+        .catch(() => {
+          if (!cancelled) setInspectUrl(null);
+        })
+        .finally(() => {
+          if (!cancelled) setInspectLoading(false);
+        });
+    }
 
     return () => {
       cancelled = true;
       controller.abort();
-      if (objUrl) URL.revokeObjectURL(objUrl);
+      for (const u of allocated) URL.revokeObjectURL(u);
     };
-  }, [api, inspectedPage?.id, inspectedPage?.revision, inspectMode]);
+  }, [api, inspectedPage?.id, inspectedPage?.revision, inspectMode, compareTarget]);
 
   // Keyboard navigation in Full-Resolution Inspector Modal
   useEffect(() => {
@@ -222,14 +383,29 @@ export function QALightbox({
       } else if (event.key === 'z' || event.key === 'Z') {
         event.preventDefault();
         setInspectZoomFull(z => !z);
+      } else if (inspectMode === 'compare' && event.key === '[') {
+        event.preventDefault();
+        setSplitPct(v => Math.max(0, v - 5));
+      } else if (inspectMode === 'compare' && event.key === ']') {
+        event.preventDefault();
+        setSplitPct(v => Math.min(100, v + 5));
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [inspectedPage, inspectedIndex, pages]);
+  }, [inspectedPage, inspectedIndex, pages, inspectMode]);
+
+  const updateSplitFromClientX = useCallback((clientX: number) => {
+    const box = compareStageRef.current?.getBoundingClientRect();
+    if (!box || box.width <= 0) return;
+    const pct = ((clientX - box.left) / box.width) * 100;
+    setSplitPct(Math.max(0, Math.min(100, pct)));
+  }, []);
 
   const gridDensityClass =
     density === 'large' ? 'is-large' : density === 'compact' ? 'is-compact' : 'is-medium';
+
+  const inspectedApproved = Boolean(inspectedSummary?.approved || inspectedPage?.approved);
 
   return (
     <section className="hf-qa-lightbox" aria-label="QA Lightbox">
@@ -296,6 +472,110 @@ export function QALightbox({
         </div>
       </div>
 
+      {/* C7: Chapter QA Checklist Bar + 1-Click "Siap Rilis" */}
+      <div className="hf-qa-checklist-bar" role="region" aria-label="Checklist QA Chapter">
+        <div className="hf-qa-checklist-items">
+          <span
+            className={`hf-qa-check-pill ${checklistTotals.overflow === 0 ? 'is-ok' : 'is-err'}`}
+            title="Cek teks keluar batas aman balon/kotak lintas seluruh halaman"
+          >
+            {checklistTotals.overflow === 0 ? <Check size={12} strokeWidth={2.2} /> : <AlertTriangle size={12} strokeWidth={2} />}
+            <span>Overflow: {checklistTotals.overflow === 0 ? 'Aman' : `${checklistTotals.overflow} balon`}</span>
+          </span>
+
+          <span
+            className={`hf-qa-check-pill ${checklistTotals.untranslated === 0 ? 'is-ok' : 'is-warn'}`}
+            title="Balon aktif yang belum memiliki teks terjemahan"
+          >
+            {checklistTotals.untranslated === 0 ? <Check size={12} strokeWidth={2.2} /> : <AlertTriangle size={12} strokeWidth={2} />}
+            <span>
+              Terjemahan: {checklistTotals.untranslated === 0 ? 'Lengkap' : `${checklistTotals.untranslated} belum diisi`}
+            </span>
+          </span>
+
+          <span
+            className={`hf-qa-check-pill ${checklistTotals.missingFontsCount === 0 ? 'is-ok' : 'is-err'}`}
+            title={
+              checklistTotals.missingFontNames.length > 0
+                ? `Font hilang / fallback: ${checklistTotals.missingFontNames.join(', ')}`
+                : 'Semua font yang dipakai tersedia di perangkat ini'
+            }
+          >
+            {checklistTotals.missingFontsCount === 0 ? <Check size={12} strokeWidth={2.2} /> : <Type size={12} strokeWidth={2} />}
+            <span>
+              Font: {checklistTotals.missingFontsCount === 0 ? 'Tersedia' : `${checklistTotals.missingFontsCount} fallback`}
+            </span>
+          </span>
+
+          <button
+            type="button"
+            disabled={disabled || !api || scanningLeftover || pages.length === 0}
+            onClick={() => void handleScanLeftover(undefined, checklistTotals.scannedPages >= pages.length)}
+            className={`hf-qa-check-btn ${
+              checklistTotals.scannedPages === 0
+                ? ''
+                : checklistTotals.leftoverText === 0
+                  ? 'is-ok'
+                  : 'is-err'
+            }`}
+            title="Jalankan deteksi Ogkalu pada gambar Clean untuk memastikan tidak ada sisa teks Jepang/raw yang tertinggal"
+          >
+            {scanningLeftover ? (
+              <Loader2 size={12} className="hf-set-spin" aria-hidden="true" />
+            ) : (
+              <ScanSearch size={12} strokeWidth={2} aria-hidden="true" />
+            )}
+            <span>
+              {scanningLeftover
+                ? 'Memindai sisa teks…'
+                : checklistTotals.scannedPages === 0
+                  ? 'Scan Sisa Teks (Clean)'
+                  : checklistTotals.leftoverText === 0
+                    ? `Sisa Teks: Bersih (${checklistTotals.scannedPages}/${pages.length})`
+                    : `Sisa Teks: ${checklistTotals.leftoverText} area · Scan ulang`}
+            </span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          disabled={disabled || !api || approvingBusy || pages.length === 0}
+          onClick={() =>
+            void handleToggleApprove({
+              approveAll: true,
+              approved: !checklistTotals.allApproved,
+            })
+          }
+          className={`hf-qa-release-btn ${checklistTotals.allApproved ? 'is-ready' : ''}`}
+          title={
+            checklistTotals.allApproved
+              ? 'Klik untuk batalkan tanda Siap Rilis seluruh halaman'
+              : 'Tandai seluruh halaman di chapter ini sebagai Siap Rilis'
+          }
+        >
+          <CheckCircle2 size={14} strokeWidth={2} aria-hidden="true" />
+          <span>
+            {checklistTotals.allApproved
+              ? `Siap Rilis (${checklistTotals.approvedPages}/${pages.length})`
+              : `Tandai Siap Rilis (${checklistTotals.approvedPages}/${pages.length})`}
+          </span>
+        </button>
+      </div>
+
+      {qaNotice && (
+        <div className="hf-qa-notice-row" role="status">
+          <span>{qaNotice}</span>
+          <button
+            type="button"
+            className="hf-qa-notice-close"
+            aria-label="Tutup pemberitahuan"
+            onClick={() => setQaNotice(null)}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
       {qaReport && qaReport.issues.length > 0 && (
         <div
           role="region"
@@ -327,13 +607,18 @@ export function QALightbox({
       )}
 
       <div className={`hf-qa-grid ${gridDensityClass}`}>
-        {visible.map(({ page, index, status, stat }) => {
+        {visible.map(({ page, index, summary, status, stat }) => {
           const isCurrent = page.id === activePageId;
-          const total = stat ? stat.total : page.bubbles;
-          const done = stat ? stat.done : (page.translated ? total : 0);
+          const total = summary ? summary.totalBubbles : (stat ? stat.total : page.bubbles);
+          const done = summary ? summary.translatedCount : (stat ? stat.done : (page.translated ? total : 0));
           const hdKey = `${page.id}:${viewMode}:${page.revision}`;
           const imgSrc = hdUrls[hdKey] ?? thumbDataUrl(page.thumbnail);
           const pageNum = String(index + 1).padStart(2, '0');
+          const isApproved = Boolean(summary?.approved || page.approved);
+          const ovCount = summary?.overflowCount ?? (stat?.errors ?? 0);
+          const untransCount = summary?.untranslatedCount ?? 0;
+          const fontMiss = summary?.missingFontCount ?? 0;
+          const leftoverCount = summary?.leftoverTextCount ?? 0;
 
           return (
             <article
@@ -371,24 +656,48 @@ export function QALightbox({
                     {pageNum}
                   </span>
 
-                  <button
-                    type="button"
-                    className="hf-qa-zoom-btn"
-                    aria-label={`Perbesar Halaman ${pageNum} resolusi penuh`}
-                    title="Perbesar resolusi penuh (1:1)"
-                    onClick={event => {
-                      event.stopPropagation();
-                      openInspector(page.id);
-                    }}
-                  >
-                    <Maximize2 size={13} strokeWidth={1.75} aria-hidden="true" />
-                  </button>
+                  <div className="hf-qa-card-quick-btns">
+                    <button
+                      type="button"
+                      className="hf-qa-zoom-btn"
+                      aria-label={`Bandingkan Sebelum/Sesudah Halaman ${pageNum}`}
+                      title="Bandingkan Sebelum/Sesudah (Slider)"
+                      onClick={event => {
+                        event.stopPropagation();
+                        openInspector(page.id, 'compare');
+                      }}
+                    >
+                      <SplitSquareHorizontal size={13} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="hf-qa-zoom-btn"
+                      aria-label={`Perbesar Halaman ${pageNum} resolusi penuh`}
+                      title="Perbesar resolusi penuh (1:1)"
+                      onClick={event => {
+                        event.stopPropagation();
+                        openInspector(page.id, viewMode);
+                      }}
+                    >
+                      <Maximize2 size={13} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                  </div>
 
                   <div className="hf-qa-hover-meta">
                     <span>{page.width} × {page.height}</span>
                     <span>{done}/{total} balon</span>
                   </div>
                 </div>
+
+                {/* Per-page mini checklist badges when issues exist */}
+                {(ovCount > 0 || fontMiss > 0 || leftoverCount > 0 || untransCount > 0) && (
+                  <div className="hf-qa-card-issues">
+                    {ovCount > 0 && <span className="hf-qa-mini-tag is-err">Overflow {ovCount}</span>}
+                    {leftoverCount > 0 && <span className="hf-qa-mini-tag is-err">Sisa teks {leftoverCount}</span>}
+                    {fontMiss > 0 && <span className="hf-qa-mini-tag is-err">Font {fontMiss}</span>}
+                    {untransCount > 0 && <span className="hf-qa-mini-tag is-warn">Belum TL {untransCount}</span>}
+                  </div>
+                )}
 
                 <div className="hf-qa-card-foot">
                   <div className="hf-qa-card-meta">
@@ -398,21 +707,36 @@ export function QALightbox({
                     </span>
                   </div>
 
-                  {status === 'approved' ? (
-                    <span className="hf-qa-status-pill is-approved" aria-label="Siap">
-                      <Check size={11} strokeWidth={2.25} aria-hidden="true" />
-                      <span>Siap</span>
-                    </span>
-                  ) : status === 'error' ? (
-                    <span className="hf-qa-status-pill is-error" aria-label="Overflow">
-                      <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
-                      <span>{stat?.errors ?? 1}</span>
-                    </span>
-                  ) : (
-                    <span className="hf-qa-status-pill is-check" aria-label="Perlu cek">
+                  <button
+                    type="button"
+                    disabled={disabled || !api || approvingBusy}
+                    onClick={event => {
+                      event.stopPropagation();
+                      void handleToggleApprove({ pageId: page.id, approved: !isApproved });
+                    }}
+                    title={isApproved ? 'Batalkan Siap Rilis halaman ini' : 'Tandai halaman ini Siap Rilis'}
+                    className={`hf-qa-status-pill is-clickable ${
+                      isApproved
+                        ? 'is-approved'
+                        : status === 'error'
+                          ? 'is-error'
+                          : 'is-check'
+                    }`}
+                  >
+                    {isApproved ? (
+                      <>
+                        <Check size={11} strokeWidth={2.25} aria-hidden="true" />
+                        <span>Siap</span>
+                      </>
+                    ) : status === 'error' ? (
+                      <>
+                        <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+                        <span>{ovCount + fontMiss + leftoverCount}</span>
+                      </>
+                    ) : (
                       <span>Cek</span>
-                    </span>
-                  )}
+                    )}
+                  </button>
                 </div>
               </div>
             </article>
@@ -420,7 +744,7 @@ export function QALightbox({
         })}
       </div>
 
-      {/* Full-Resolution 1:1 QA Inspector Modal */}
+      {/* Full-Resolution 1:1 QA Inspector & C8 Before/After Curtain Slider Modal */}
       {inspectedPage && (
         <div
           className="hf-qa-inspect-backdrop"
@@ -443,17 +767,31 @@ export function QALightbox({
               </div>
 
               <div className="hf-qa-inspect-actions">
-                <HfSegmented<QAViewMode>
+                <HfSegmented<QAInspectMode>
                   value={inspectMode}
-                  ariaLabel="Bandingkan lapisan halaman"
+                  ariaLabel="Mode inspeksi halaman"
                   compact
                   options={[
+                    { value: 'compare', label: 'Bandingkan', title: 'Slider Sebelum / Sesudah (Raw vs Final/Clean)' },
                     { value: 'final', label: 'Final' },
                     { value: 'working', label: 'Clean' },
                     { value: 'original', label: 'Raw' },
                   ]}
                   onChange={setInspectMode}
                 />
+
+                {inspectMode === 'compare' && (
+                  <HfSegmented<'final' | 'working'>
+                    value={compareTarget}
+                    ariaLabel="Target perbandingan kanan"
+                    compact
+                    options={[
+                      { value: 'final', label: 'Raw ↔ Final' },
+                      { value: 'working', label: 'Raw ↔ Clean' },
+                    ]}
+                    onChange={setCompareTarget}
+                  />
+                )}
 
                 <button
                   type="button"
@@ -463,6 +801,21 @@ export function QALightbox({
                 >
                   {inspectZoomFull ? <ZoomOut size={14} /> : <ZoomIn size={14} />}
                   <span>{inspectZoomFull ? 'Pas Layar' : '100% Asli'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={disabled || !api || approvingBusy}
+                  className={`hf-qa-inspect-btn ${inspectedApproved ? 'is-approved' : ''}`}
+                  onClick={() =>
+                    void handleToggleApprove({
+                      pageId: inspectedPage.id,
+                      approved: !inspectedApproved,
+                    })
+                  }
+                >
+                  <CheckCircle2 size={14} />
+                  <span>{inspectedApproved ? 'Siap Rilis ✓' : 'Siap Rilis'}</span>
                 </button>
 
                 <button
@@ -489,6 +842,52 @@ export function QALightbox({
               </div>
             </header>
 
+            {/* Per-Page QA Checklist Strip inside Inspector */}
+            <div className="hf-qa-inspect-checklist">
+              <span className={`hf-qa-check-pill ${(inspectedSummary?.overflowCount ?? 0) === 0 ? 'is-ok' : 'is-err'}`}>
+                {(inspectedSummary?.overflowCount ?? 0) === 0 ? <Check size={11} /> : <AlertTriangle size={11} />}
+                <span>Overflow: {inspectedSummary?.overflowCount ?? 0}</span>
+              </span>
+              <span className={`hf-qa-check-pill ${(inspectedSummary?.untranslatedCount ?? 0) === 0 ? 'is-ok' : 'is-warn'}`}>
+                {(inspectedSummary?.untranslatedCount ?? 0) === 0 ? <Check size={11} /> : <AlertTriangle size={11} />}
+                <span>Belum TL: {inspectedSummary?.untranslatedCount ?? 0}</span>
+              </span>
+              <span className={`hf-qa-check-pill ${(inspectedSummary?.missingFontCount ?? 0) === 0 ? 'is-ok' : 'is-err'}`}>
+                {(inspectedSummary?.missingFontCount ?? 0) === 0 ? <Check size={11} /> : <Type size={11} />}
+                <span>
+                  Font: {(inspectedSummary?.missingFontCount ?? 0) === 0
+                    ? 'Aman'
+                    : inspectedSummary?.missingFonts?.join(', ') || `${inspectedSummary?.missingFontCount} hilang`}
+                </span>
+              </span>
+              <button
+                type="button"
+                disabled={disabled || !api || scanningLeftover}
+                onClick={() => void handleScanLeftover(inspectedPage.id, true)}
+                className={`hf-qa-check-btn ${
+                  !inspectedSummary?.leftoverTextScanned
+                    ? ''
+                    : (inspectedSummary?.leftoverTextCount ?? 0) === 0
+                      ? 'is-ok'
+                      : 'is-err'
+                }`}
+              >
+                {scanningLeftover ? <Loader2 size={11} className="hf-set-spin" /> : <ScanSearch size={11} />}
+                <span>
+                  {!inspectedSummary?.leftoverTextScanned
+                    ? 'Scan sisa teks hal. ini'
+                    : (inspectedSummary?.leftoverTextCount ?? 0) === 0
+                      ? 'Sisa teks: Bersih'
+                      : `Sisa teks: ${inspectedSummary?.leftoverTextCount} area`}
+                </span>
+              </button>
+              {inspectMode === 'compare' && (
+                <span className="hf-qa-inspect-hint">
+                  Geser garis tengah (atau tombol [ / ]) untuk membandingkan Raw vs {compareTarget === 'final' ? 'Final' : 'Clean'}
+                </span>
+              )}
+            </div>
+
             <div className={`hf-qa-inspect-stage ${inspectZoomFull ? 'is-zoom-full' : ''}`}>
               {inspectedIndex > 0 && (
                 <button
@@ -502,23 +901,97 @@ export function QALightbox({
               )}
 
               <div className="hf-qa-inspect-scroll">
-                {inspectUrl ? (
-                  <img
-                    src={inspectUrl}
-                    alt={`Halaman ${inspectedIndex + 1} (${inspectMode})`}
-                    className={`hf-qa-inspect-img ${inspectZoomFull ? 'is-full' : 'is-fit'}`}
-                    onClick={() => setInspectZoomFull(z => !z)}
-                  />
+                {inspectMode === 'compare' ? (
+                  <div
+                    ref={compareStageRef}
+                    className={`hf-qa-compare-box ${inspectZoomFull ? 'is-full' : 'is-fit'}`}
+                    onPointerDown={event => {
+                      draggingSplitRef.current = true;
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                      updateSplitFromClientX(event.clientX);
+                    }}
+                    onPointerMove={event => {
+                      if (!draggingSplitRef.current) return;
+                      updateSplitFromClientX(event.clientX);
+                    }}
+                    onPointerUp={event => {
+                      draggingSplitRef.current = false;
+                      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                        event.currentTarget.releasePointerCapture(event.pointerId);
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      draggingSplitRef.current = false;
+                    }}
+                  >
+                    <img
+                      src={
+                        compareAfterUrl ??
+                        hdUrls[`${inspectedPage.id}:${compareTarget}:${inspectedPage.revision}`] ??
+                        thumbDataUrl(inspectedPage.thumbnail) ??
+                        ''
+                      }
+                      alt={`Sesudah (${compareTarget})`}
+                      draggable={false}
+                      className={`hf-qa-compare-base ${inspectZoomFull ? 'is-full' : 'is-fit'} ${inspectLoading && !compareAfterUrl ? 'is-loading' : ''}`}
+                    />
+                    {compareBeforeUrl && (
+                      <img
+                        src={compareBeforeUrl}
+                        alt="Sebelum (Raw)"
+                        draggable={false}
+                        className="hf-qa-compare-before"
+                        style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+                      />
+                    )}
+                    <span className="hf-qa-compare-badge is-left">SEBELUM · Raw</span>
+                    <span className="hf-qa-compare-badge is-right">
+                      SESUDAH · {compareTarget === 'final' ? 'Final' : 'Clean'}
+                    </span>
+                    <div
+                      className="hf-qa-compare-divider"
+                      style={{ left: `${splitPct}%` }}
+                      aria-hidden="true"
+                    >
+                      <span className="hf-qa-compare-knob">
+                        <ArrowLeftRight size={14} strokeWidth={2} />
+                      </span>
+                    </div>
+                  </div>
                 ) : (
-                  <img
-                    src={
-                      hdUrls[`${inspectedPage.id}:${inspectMode}:${inspectedPage.revision}`] ??
-                      thumbDataUrl(inspectedPage.thumbnail) ??
-                      ''
-                    }
-                    alt={`Memuat halaman ${inspectedIndex + 1}`}
-                    className={`hf-qa-inspect-img is-fit ${inspectLoading ? 'is-loading' : ''}`}
-                  />
+                  <div className="hf-qa-single-wrap">
+                    <img
+                      src={
+                        inspectUrl ??
+                        hdUrls[`${inspectedPage.id}:${inspectMode}:${inspectedPage.revision}`] ??
+                        thumbDataUrl(inspectedPage.thumbnail) ??
+                        ''
+                      }
+                      alt={`Halaman ${inspectedIndex + 1} (${inspectMode})`}
+                      className={`hf-qa-inspect-img ${inspectZoomFull ? 'is-full' : 'is-fit'} ${inspectLoading && !inspectUrl ? 'is-loading' : ''}`}
+                      onClick={() => setInspectZoomFull(z => !z)}
+                    />
+                    {/* Highlight leftover uncleaned raw text boxes when detected on Clean/Final */}
+                    {inspectMode !== 'original' &&
+                      (inspectedSummary?.leftoverTextRects?.length ?? 0) > 0 &&
+                      inspectedPage.width > 0 &&
+                      inspectedPage.height > 0 && (
+                        <div className="hf-qa-leftover-overlay" aria-hidden="true">
+                          {inspectedSummary!.leftoverTextRects!.map((r, i) => (
+                            <span
+                              key={i}
+                              className="hf-qa-leftover-box"
+                              style={{
+                                left: `${(r[0] / inspectedPage.width) * 100}%`,
+                                top: `${(r[1] / inspectedPage.height) * 100}%`,
+                                width: `${(r[2] / inspectedPage.width) * 100}%`,
+                                height: `${(r[3] / inspectedPage.height) * 100}%`,
+                              }}
+                            />
+                          ))}
+                        </div>
+                      )}
+                  </div>
                 )}
               </div>
 

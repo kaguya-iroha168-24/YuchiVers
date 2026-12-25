@@ -226,6 +226,7 @@ pub struct ChapterPageDto {
     pub bubbles: usize,
     pub cleaned: bool,
     pub translated: bool,
+    pub approved: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
 }
@@ -351,7 +352,19 @@ pub struct QaPageSummaryDto {
     pub revision: u64,
     pub total_bubbles: usize,
     pub translated_count: usize,
+    pub untranslated_count: usize,
     pub overflow_count: usize,
+    pub missing_font_count: usize,
+    #[serde(default)]
+    pub missing_fonts: Vec<String>,
+    #[serde(default)]
+    pub leftover_text_scanned: bool,
+    #[serde(default)]
+    pub leftover_text_count: usize,
+    #[serde(default)]
+    pub leftover_text_rects: Vec<[i32; 4]>,
+    #[serde(default)]
+    pub approved: bool,
     pub issues: Vec<QaOverflowIssueDto>,
 }
 
@@ -372,6 +385,8 @@ pub struct PageRecord {
     pub composition: PageCompositionDto,
     pub thumbnail: Option<String>,
     pub bubble_masks: HashMap<String, crate::server::bubble_fit::BubbleMaskData>,
+    pub qa_approved: bool,
+    pub qa_leftover_cache: Option<(u64, Vec<[i32; 4]>)>,
     pub qa_cache: Option<(u64, QaPageSummaryDto)>,
     pub undo_stack: Vec<PageSnapshot>,
     pub redo_stack: Vec<PageSnapshot>,
@@ -398,6 +413,8 @@ impl PageRecord {
             composition: PageCompositionDto::default(),
             thumbnail,
             bubble_masks: HashMap::new(),
+            qa_approved: false,
+            qa_leftover_cache: None,
             qa_cache: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -527,6 +544,7 @@ impl PageRecord {
             bubbles: self.bubbles.len(),
             cleaned,
             translated,
+            approved: self.qa_approved,
             thumbnail: if omit_thumbnail { None } else { self.thumbnail.clone() },
         }
     }

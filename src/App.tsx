@@ -3147,6 +3147,10 @@ export default function App() {
                 handleStageChange('typeset');
               }}
               onJumpIssue={jumpToQaIssue}
+              onQaReportChange={(nextReport, nextState) => {
+                setQaReport(nextReport);
+                if (nextState) setState(nextState);
+              }}
               onExportChapter={() => { void flushEdits().then(() => setExportOpen(true), reportError); }}
             />
           </main>

@@ -79,9 +79,17 @@ export type TranslationSettings = {
 type SupportedProvider = 'gemini' | 'openai' | 'deepseek';
 type OpenPopover = null | 'language' | 'keyMenu' | 'model' | 'prompt' | 'detection' | 'inpainting' | 'uiLanguage' | 'font';
 
-const FALLBACK_APP_VERSION = '1.3.2';
+const FALLBACK_APP_VERSION = '1.4.0';
 
 const APP_CHANGELOG: ReadonlyArray<{ version: string; summary: string; items: string[] }> = [
+  {
+    version: '1.4.0',
+    summary: 'Checklist QA per halaman, scan sisa teks, tombol Siap Rilis, & slider Before/After di QA',
+    items: [
+      'Checklist QA otomatis lintas halaman (C7): memeriksa overflow, balon belum diterjemahkan, font hilang/fallback, pemindaian sisa teks mentah di gambar Clean (Ogkalu), serta tombol "Siap Rilis" per halaman maupun seluruh chapter (tersimpan di .yui).',
+      'Perbandingan Sebelum/Sesudah dengan slider interaktif (C8) di modal Inspeksi QA 1:1 (Raw ↔ Final & Raw ↔ Clean) untuk mengecek kualitas inpainting secara instan.',
+    ],
+  },
   {
     version: '1.3.2',
     summary: 'Deteksi otomatis cover volume di Rak Studio',

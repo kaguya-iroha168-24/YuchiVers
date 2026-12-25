@@ -114,34 +114,52 @@ pub(crate) fn resolve_font_bytes(
     let dir = PathBuf::from(windir).join("Fonts");
     let fam_low = family.trim().to_ascii_lowercase();
     let bold = weight >= 600;
-    let preferred = match fam_low.as_str() {
-        "arial" => match (bold, italic) {
-            (true, true) => "arialbi.ttf",
-            (true, false) => "arialbd.ttf",
-            (false, true) => "ariali.ttf",
-            (false, false) => "arial.ttf",
-        },
-        "times new roman" => match (bold, italic) {
-            (true, true) => "timesbi.ttf",
-            (true, false) => "timesbd.ttf",
-            (false, true) => "timesi.ttf",
-            (false, false) => "times.ttf",
-        },
-        "yu gothic" => "YuGothM.ttc",
-        "ms gothic" => "msgothic.ttc",
-        "malgun gothic" => "malgun.ttf",
-        "microsoft yahei" => "msyh.ttc",
-        _ => match (bold, italic) {
-            (true, true) => "segoeuiz.ttf",
-            (true, false) => "segoeuib.ttf",
-            (false, true) => "segoeuii.ttf",
-            (false, false) => "segoeui.ttf",
-        },
+    let (preferred, matched_known) = match fam_low.as_str() {
+        "arial" => (
+            match (bold, italic) {
+                (true, true) => "arialbi.ttf",
+                (true, false) => "arialbd.ttf",
+                (false, true) => "ariali.ttf",
+                (false, false) => "arial.ttf",
+            },
+            true,
+        ),
+        "times new roman" => (
+            match (bold, italic) {
+                (true, true) => "timesbi.ttf",
+                (true, false) => "timesbd.ttf",
+                (false, true) => "timesi.ttf",
+                (false, false) => "times.ttf",
+            },
+            true,
+        ),
+        "yu gothic" => ("YuGothM.ttc", true),
+        "ms gothic" => ("msgothic.ttc", true),
+        "malgun gothic" => ("malgun.ttf", true),
+        "microsoft yahei" => ("msyh.ttc", true),
+        "segoe ui" => (
+            match (bold, italic) {
+                (true, true) => "segoeuiz.ttf",
+                (true, false) => "segoeuib.ttf",
+                (false, true) => "segoeuii.ttf",
+                (false, false) => "segoeui.ttf",
+            },
+            true,
+        ),
+        _ => (
+            match (bold, italic) {
+                (true, true) => "segoeuiz.ttf",
+                (true, false) => "segoeuib.ttf",
+                (false, true) => "segoeuii.ttf",
+                (false, false) => "segoeui.ttf",
+            },
+            false,
+        ),
     };
     for cand in [preferred, "segoeui.ttf", "arial.ttf", "times.ttf"] {
         let p = dir.join(cand);
         if let Ok(bytes) = std::fs::read(&p) {
-            let resolved_fam = if cand == preferred && !family.trim().is_empty() {
+            let resolved_fam = if matched_known && cand == preferred && !family.trim().is_empty() {
                 family.to_string()
             } else {
                 "Segoe UI".to_string()
@@ -843,16 +861,77 @@ pub(crate) fn evaluate_page_qa(page: &mut PageRecord, page_index: usize) -> QaPa
     }
 
     let (pw, ph) = page.source.dimensions();
-    let total_bubbles = page
+    let active_bubbles: Vec<&crate::server::state::BubbleDto> = page
         .bubbles
         .iter()
         .filter(|b| !b.excluded.unwrap_or(false))
-        .count();
-    let translated_count = page
+        .collect();
+    let total_bubbles = if !active_bubbles.is_empty() {
+        active_bubbles.len()
+    } else {
+        page.text_regions.len()
+    };
+    let visible_dialogues: Vec<&DialogueDto> = page
         .dialogues
         .iter()
         .filter(|d| d.visible && !d.text.trim().is_empty())
-        .count();
+        .collect();
+    let translated_count = visible_dialogues.len();
+
+    // Count untranslated active bubbles (or text regions if bubble mode wasn't used)
+    let untranslated_count = if !active_bubbles.is_empty() {
+        active_bubbles
+            .iter()
+            .filter(|b| {
+                !visible_dialogues.iter().any(|d| {
+                    d.bubble_id.as_deref() == Some(b.id.as_str())
+                        || d.source_region_id
+                            .as_deref()
+                            .and_then(|rid| page.text_regions.iter().find(|r| r.id == rid))
+                            .and_then(|r| r.bubble_id.as_deref())
+                            == Some(b.id.as_str())
+                })
+            })
+            .count()
+    } else if !page.text_regions.is_empty() {
+        page.text_regions
+            .iter()
+            .filter(|r| {
+                !visible_dialogues
+                    .iter()
+                    .any(|d| d.source_region_id.as_deref() == Some(r.id.as_str()))
+            })
+            .count()
+    } else {
+        0
+    };
+
+    let (leftover_text_scanned, leftover_text_rects) = match page.qa_leftover_cache {
+        Some((rev, ref rects)) if rev == page.revision => (true, rects.clone()),
+        _ => (false, Vec::new()),
+    };
+    let leftover_text_count = leftover_text_rects.len();
+
+    // Check missing / fallback fonts on all visible non-empty dialogues
+    let mut missing_fonts: Vec<String> = Vec::new();
+    let mut missing_font_count = 0usize;
+    for dlg in &visible_dialogues {
+        let req_fam = dlg.family.trim();
+        if req_fam.is_empty() {
+            continue;
+        }
+        let italic = dlg.style.as_ref().and_then(|s| s.italic).unwrap_or(false);
+        let missing = match resolve_font_bytes(req_fam, dlg.weight, italic) {
+            Some((_, _, _, resolved_fam, _, _)) => !resolved_fam.eq_ignore_ascii_case(req_fam),
+            None => true,
+        };
+        if missing {
+            missing_font_count += 1;
+            if !missing_fonts.iter().any(|f| f.eq_ignore_ascii_case(req_fam)) {
+                missing_fonts.push(req_fam.to_string());
+            }
+        }
+    }
 
     if translated_count == 0 {
         let summary = QaPageSummaryDto {
@@ -862,7 +941,14 @@ pub(crate) fn evaluate_page_qa(page: &mut PageRecord, page_index: usize) -> QaPa
             revision: page.revision,
             total_bubbles,
             translated_count: 0,
+            untranslated_count,
             overflow_count: 0,
+            missing_font_count: 0,
+            missing_fonts: Vec::new(),
+            leftover_text_scanned,
+            leftover_text_count,
+            leftover_text_rects,
+            approved: page.qa_approved,
             issues: Vec::new(),
         };
         page.qa_cache = Some((page.revision, summary.clone()));
@@ -1019,15 +1105,70 @@ pub(crate) fn evaluate_page_qa(page: &mut PageRecord, page_index: usize) -> QaPa
         revision: page.revision,
         total_bubbles,
         translated_count,
+        untranslated_count,
         overflow_count: issues.len(),
+        missing_font_count,
+        missing_fonts,
+        leftover_text_scanned,
+        leftover_text_count,
+        leftover_text_rects,
+        approved: page.qa_approved,
         issues,
     };
     page.qa_cache = Some((page.revision, summary.clone()));
     summary
 }
 
-/// Cross-page QA overflow report (`GET /v1/qa/overflow`): evaluates EVERY page in the chapter
-/// (not just the active page) using the exact same Rust layout engine as preview & export.
+fn build_chapter_qa_report_json(ch: &mut crate::server::state::ChapterSession) -> Value {
+    let order = ch.page_order.clone();
+    let mut page_summaries = Vec::with_capacity(order.len());
+    let mut issues = Vec::new();
+    let mut total_untranslated = 0usize;
+    let mut total_missing_fonts = 0usize;
+    let mut total_leftover_text = 0usize;
+    let mut leftover_scanned_pages = 0usize;
+    let mut approved_pages = 0usize;
+
+    for (idx, pid) in order.iter().enumerate() {
+        if let Some(page) = ch.pages.get_mut(pid) {
+            let sum = evaluate_page_qa(page, idx);
+            total_untranslated += sum.untranslated_count;
+            total_missing_fonts += sum.missing_font_count;
+            total_leftover_text += sum.leftover_text_count;
+            if sum.leftover_text_scanned {
+                leftover_scanned_pages += 1;
+            }
+            if sum.approved {
+                approved_pages += 1;
+            }
+            issues.extend(sum.issues.clone());
+            page_summaries.push(sum);
+        }
+    }
+
+    let total_pages = page_summaries.len();
+    let ready_for_release = total_pages > 0
+        && issues.is_empty()
+        && total_untranslated == 0
+        && total_missing_fonts == 0
+        && total_leftover_text == 0
+        && approved_pages == total_pages;
+
+    json!({
+        "pages": page_summaries,
+        "totalOverflow": issues.len(),
+        "totalUntranslated": total_untranslated,
+        "totalMissingFonts": total_missing_fonts,
+        "totalLeftoverText": total_leftover_text,
+        "leftoverScannedPages": leftover_scanned_pages,
+        "approvedPages": approved_pages,
+        "readyForRelease": ready_for_release,
+        "issues": issues
+    })
+}
+
+/// Cross-page QA checklist & overflow report (`GET /v1/qa/overflow`): evaluates EVERY page in the
+/// chapter using the exact same Rust layout engine as preview & export.
 pub(crate) async fn qa_overflow_report(
     State(st): State<ServerState>,
     headers: HeaderMap,
@@ -1035,33 +1176,230 @@ pub(crate) async fn qa_overflow_report(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let (pages, all_issues) = {
+    let body = {
         let mut guard = st.store.write().unwrap();
         let Some(ref mut ch) = guard.chapter else {
             return Json(json!({
                 "pages": [],
                 "totalOverflow": 0,
+                "totalUntranslated": 0,
+                "totalMissingFonts": 0,
+                "totalLeftoverText": 0,
+                "leftoverScannedPages": 0,
+                "approvedPages": 0,
+                "readyForRelease": false,
                 "issues": []
             }))
             .into_response();
         };
-        let order = ch.page_order.clone();
-        let mut page_summaries = Vec::with_capacity(order.len());
-        let mut issues = Vec::new();
-        for (idx, pid) in order.iter().enumerate() {
-            if let Some(page) = ch.pages.get_mut(pid) {
-                let sum = evaluate_page_qa(page, idx);
-                issues.extend(sum.issues.clone());
-                page_summaries.push(sum);
+        build_chapter_qa_report_json(ch)
+    };
+    Json(body).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QaScanLeftoverPayload {
+    #[serde(default)]
+    page_id: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+fn crop_has_visible_dark_ink(img: &RgbImage, r: [i32; 4]) -> bool {
+    let (w, h) = img.dimensions();
+    let x0 = r[0].max(0).min(w as i32) as u32;
+    let y0 = r[1].max(0).min(h as i32) as u32;
+    let x1 = (r[0] + r[2]).max(0).min(w as i32) as u32;
+    let y1 = (r[1] + r[3]).max(0).min(h as i32) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return false;
+    }
+    let mut dark = 0usize;
+    let mut bright = 0usize;
+    let total = ((x1 - x0) as usize) * ((y1 - y0) as usize);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = img.get_pixel(x, y).0;
+            let lum = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
+            if lum < 95 {
+                dark += 1;
+            } else if lum > 180 {
+                bright += 1;
             }
         }
-        (page_summaries, issues)
+    }
+    let dark_ratio = dark as f32 / total.max(1) as f32;
+    let bright_ratio = bright as f32 / total.max(1) as f32;
+    // Leftover text on a cleaned bubble or panel shows high-contrast dark strokes on lighter area
+    dark_ratio >= 0.015 && dark_ratio <= 0.72 && bright_ratio >= 0.12
+}
+
+/// Detect leftover uncleaned raw/Japanese text on the cleaned (`working`) image across 1 or all pages.
+pub(crate) async fn qa_scan_leftover(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<QaScanLeftoverPayload>,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+
+    struct ScanTarget {
+        page_id: String,
+        revision: u64,
+        working: RgbImage,
+        excluded_rects: Vec<[i32; 4]>,
+    }
+
+    let targets: Vec<ScanTarget> = {
+        let guard = st.store.read().unwrap();
+        let Some(ref ch) = guard.chapter else {
+            return api_error(StatusCode::NOT_FOUND, "Tidak ada chapter aktif.");
+        };
+        let ids: Vec<String> = match payload.page_id.as_deref() {
+            Some(pid) if !pid.trim().is_empty() => vec![pid.trim().to_string()],
+            _ => ch.page_order.clone(),
+        };
+        let mut out = Vec::new();
+        for pid in ids {
+            let Some(page) = ch.pages.get(&pid) else {
+                continue;
+            };
+            if !payload.force {
+                if let Some((rev, _)) = page.qa_leftover_cache {
+                    if rev == page.revision {
+                        continue;
+                    }
+                }
+            }
+            let excluded_rects: Vec<[i32; 4]> = page
+                .bubbles
+                .iter()
+                .filter(|b| b.excluded.unwrap_or(false))
+                .map(|b| b.rect)
+                .collect();
+            out.push(ScanTarget {
+                page_id: pid,
+                revision: page.revision,
+                working: page.working.clone(),
+                excluded_rects,
+            });
+        }
+        out
     };
 
+    let scanned = tokio::task::spawn_blocking(move || -> Result<Vec<(String, u64, Vec<[i32; 4]>)>, String> {
+        let mut results = Vec::with_capacity(targets.len());
+        for t in targets {
+            let dyn_img = DynamicImage::ImageRgb8(t.working.clone());
+            let det = crate::ai::ogkalu::detect_text_bubbles_in_image(&dyn_img, false)?;
+            let mut rects = Vec::new();
+            for b in det.boxes {
+                if b.score < 0.30 || b.rect.w < 14 || b.rect.h < 14 || (b.rect.w * b.rect.h) < 220 {
+                    continue;
+                }
+                let arr = [b.rect.x as i32, b.rect.y as i32, b.rect.w as i32, b.rect.h as i32];
+                let cx = arr[0] + arr[2] / 2;
+                let cy = arr[1] + arr[3] / 2;
+                let in_excluded = t.excluded_rects.iter().any(|er| {
+                    cx >= er[0] && cx <= er[0] + er[2] && cy >= er[1] && cy <= er[1] + er[3]
+                });
+                if in_excluded {
+                    continue;
+                }
+                if !crop_has_visible_dark_ink(&t.working, arr) {
+                    continue;
+                }
+                rects.push(arr);
+            }
+            results.push((t.page_id, t.revision, rects));
+        }
+        Ok(results)
+    })
+    .await;
+
+    let pairs = match scanned {
+        Ok(Ok(p)) => p,
+        Ok(Err(msg)) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, msg),
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("QA scan worker failed: {e}")),
+    };
+
+    let body = {
+        let mut guard = st.store.write().unwrap();
+        let Some(ref mut ch) = guard.chapter else {
+            return api_error(StatusCode::NOT_FOUND, "Tidak ada chapter aktif.");
+        };
+        for (pid, rev, rects) in pairs {
+            if let Some(page) = ch.pages.get_mut(&pid) {
+                if page.revision == rev {
+                    page.qa_leftover_cache = Some((rev, rects));
+                    page.qa_cache = None;
+                }
+            }
+        }
+        build_chapter_qa_report_json(ch)
+    };
+    Json(body).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QaApprovePayload {
+    #[serde(default)]
+    page_id: Option<String>,
+    #[serde(default)]
+    approve_all: bool,
+    approved: bool,
+}
+
+/// Toggle "Siap Rilis" (approved) status for a single page or all pages in the chapter.
+pub(crate) async fn qa_set_approved(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<QaApprovePayload>,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let report = {
+        let mut guard = st.store.write().unwrap();
+        let Some(ref mut ch) = guard.chapter else {
+            return api_error(StatusCode::NOT_FOUND, "Tidak ada chapter aktif.");
+        };
+        if payload.approve_all {
+            for pid in ch.page_order.clone() {
+                if let Some(page) = ch.pages.get_mut(&pid) {
+                    if page.qa_approved != payload.approved {
+                        page.qa_approved = payload.approved;
+                        page.dirty = true;
+                        page.qa_cache = None;
+                    }
+                }
+            }
+        } else {
+            let target_id = payload
+                .page_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| ch.active_page_id.clone());
+            let Some(page) = ch.pages.get_mut(&target_id) else {
+                return api_error(StatusCode::NOT_FOUND, "Halaman tidak ditemukan.");
+            };
+            if page.qa_approved != payload.approved {
+                page.qa_approved = payload.approved;
+                page.dirty = true;
+                page.qa_cache = None;
+            }
+        }
+        build_chapter_qa_report_json(ch)
+    };
     Json(json!({
-        "pages": pages,
-        "totalOverflow": all_issues.len(),
-        "issues": all_issues
+        "ok": true,
+        "report": report,
+        "state": st.public_state(true, false, false)
     }))
     .into_response()
 }
@@ -1538,7 +1876,8 @@ pub(crate) fn build_yui_package_bytes(page: &PageRecord) -> Result<Vec<u8>, Stri
             "text_regions": page.text_regions,
             "reading_order": page.reading_order
         },
-        "composition": page.composition
+        "composition": page.composition,
+        "qaApproved": page.qa_approved
     });
     let m_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     let o_png = encode_rgb_png(&page.source)?;
@@ -1723,7 +2062,8 @@ pub(crate) async fn save_project_route(
                     "text_regions": page.text_regions,
                     "reading_order": page.reading_order
                 },
-                "composition": page.composition
+                "composition": page.composition,
+                "qaApproved": page.qa_approved
             });
             let m_bytes = serde_json::to_vec_pretty(&manifest).unwrap_or_default();
             let o_png = match encode_rgb_png(&page.source) {

@@ -12,8 +12,34 @@ export type TypographyRender = { png: string; width: number; height: number; ble
 export type TypographyDebugItem = { id: string; bubbleId: string | null; rect: [number, number, number, number]; mode: 'mask' | 'manual_box'; maskSource: string; effectiveSize: number; gapPx: number; overflow: boolean; pixelCheckPassed: boolean; usedHyphenation?: boolean; opticalCenter: [number, number]; category: string; ratio: number | null };
 export type TypographyDebugOverlay = { png: string; width: number; height: number; items: TypographyDebugItem[] };
 export type QaOverflowIssue = { pageId: string; pageIndex: number; pageName: string; dialogueId: string; bubbleId: string | null; label: string; text: string; effectiveSize: number; requestedSize: number; maskSource: string; usedHyphenation: boolean; reason: string };
-export type QaPageSummary = { pageId: string; pageIndex: number; pageName: string; revision: number; totalBubbles: number; translatedCount: number; overflowCount: number; issues: QaOverflowIssue[] };
-export type ChapterQaReport = { pages: QaPageSummary[]; totalOverflow: number; issues: QaOverflowIssue[] };
+export type QaPageSummary = {
+  pageId: string;
+  pageIndex: number;
+  pageName: string;
+  revision: number;
+  totalBubbles: number;
+  translatedCount: number;
+  untranslatedCount?: number;
+  overflowCount: number;
+  missingFontCount?: number;
+  missingFonts?: string[];
+  leftoverTextScanned?: boolean;
+  leftoverTextCount?: number;
+  leftoverTextRects?: [number, number, number, number][];
+  approved?: boolean;
+  issues: QaOverflowIssue[];
+};
+export type ChapterQaReport = {
+  pages: QaPageSummary[];
+  totalOverflow: number;
+  totalUntranslated?: number;
+  totalMissingFonts?: number;
+  totalLeftoverText?: number;
+  leftoverScannedPages?: number;
+  approvedPages?: number;
+  readyForRelease?: boolean;
+  issues: QaOverflowIssue[];
+};
 export type DocumentState = { sourceName: string; projectName: string | null; pageId: string; width: number; height: number; revision: number; dirty: boolean; canUndo: boolean; canRedo: boolean; undoCount?: number; redoCount?: number; historyLimit?: number; savedPath: string | null; bubbles: Bubble[]; textRegions: TextRegion[]; dialogues: Dialogue[]; readingOrder: string[]; detectionRuns: Record<string, unknown>[]; composition?: PageComposition };
 export type SaveReceipt = { path: string; sha256: string; bytes: number; revision: number; verified: boolean; savedPagesCount?: number; savedInCache?: boolean; state: State };
 export type SystemCacheInfo = { recentImportsBytes: number; recentImportsCount: number; autosaveBytes: number; autosaveCount: number; totalBytes: number; cacheDir: string };
@@ -50,7 +76,7 @@ export type Job = {
 };
 export type State = { schema: number; document: DocumentState | null; job: Job | null; chapter?: ChapterState | null; imagesChanged?: boolean; sourceChanged?: boolean };
 export type Preview = { id: string; revision: number; maskPixels: number; analysis: Record<string, unknown>; bubbleId: string | null; textRegionId?: string | null };
-export type ChapterPage = { id: string; name: string; width: number; height: number; revision: number; dirty: boolean; saved?: boolean; bubbles: number; cleaned?: boolean; translated?: boolean; thumbnail?: string };
+export type ChapterPage = { id: string; name: string; width: number; height: number; revision: number; dirty: boolean; saved?: boolean; bubbles: number; cleaned?: boolean; translated?: boolean; approved?: boolean; thumbnail?: string };
 export type PagePreviewMeta = { pageId: string; revision: number; width: number; height: number; bubbles: Bubble[]; textRegions: TextRegion[]; readingOrder: string[]; dialogues: Dialogue[]; workingDiffers: boolean };
 export type ChapterState = { id: string; activePageId: string; dirty: boolean; savedPath: string | null; pages: ChapterPage[] };
 
@@ -191,6 +217,7 @@ export class Api {
       clean === '/v1/translation/test' ||
       clean === '/v1/translation/settings' ||
       clean === '/v1/translation/models' ||
+      clean === '/v1/qa/scan-leftover' ||
       clean.startsWith('/v1/export/') ||
       clean.startsWith('/v1/save/')
     ) {
@@ -477,6 +504,21 @@ export class Api {
 
   async saveGlossaries(store: GlossaryStore): Promise<GlossaryResponse> {
     return this.post<GlossaryResponse>('/v1/translation/glossaries', store);
+  }
+
+  async scanQaLeftover(pageId?: string, force = false): Promise<ChapterQaReport> {
+    return this.post<ChapterQaReport>('/v1/qa/scan-leftover', {
+      ...(pageId ? { pageId } : {}),
+      force,
+    });
+  }
+
+  async setQaApproved(payload: {
+    pageId?: string;
+    approveAll?: boolean;
+    approved: boolean;
+  }): Promise<{ ok: boolean; report: ChapterQaReport; state: State }> {
+    return this.post<{ ok: boolean; report: ChapterQaReport; state: State }>('/v1/qa/approve', payload);
   }
 }
 
