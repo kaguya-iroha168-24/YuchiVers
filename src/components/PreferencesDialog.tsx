@@ -79,9 +79,18 @@ export type TranslationSettings = {
 type SupportedProvider = 'gemini' | 'openai' | 'deepseek';
 type OpenPopover = null | 'language' | 'keyMenu' | 'model' | 'prompt' | 'detection' | 'inpainting' | 'uiLanguage' | 'font';
 
-const FALLBACK_APP_VERSION = '1.2.0';
+const FALLBACK_APP_VERSION = '1.3.0';
 
 const APP_CHANGELOG: ReadonlyArray<{ version: string; summary: string; items: string[] }> = [
+  {
+    version: '1.3.0',
+    summary: 'Tategaki vertikal, akselerasi GPU DirectML, & paket .yuipack',
+    items: [
+      'Teks vertikal asli (Tategaki) di Typeset → Advanced: huruf tegak tersusun atas-bawah, kolom kanan-ke-kiri, dan rotasi otomatis tanda baca vertikal (…, —, 「」).',
+      'Akselerasi GPU DirectML (DirectX 12) opsional untuk LaMa, Ogkalu, & PP-OCRv4 dengan fallback otomatis ke CPU + toggle di Pengaturan → Engine.',
+      'Paket proyek chapter tunggal (.yuipack): kemas semua halaman .yui dalam 1 berkas dan buka langsung lewat File Picker atau Drag & Drop.',
+    ],
+  },
   {
     version: '1.2.0',
     summary: 'Glosarium per seri & Preset Export Batch',
@@ -1123,7 +1132,14 @@ export function PreferencesDialog(props: {
     };
   }, [props.api]);
 
-  // Hydrate system hardware telemetry for Engine GPU chip
+  // Hydrate system hardware telemetry for Engine GPU chip & DirectML preference
+  const [enginePrefs, setEnginePrefs] = useState<{
+    executionProvider: 'auto' | 'cpu';
+    directmlAvailable: boolean;
+    activeProvider: string;
+  }>({ executionProvider: 'auto', directmlAvailable: true, activeProvider: 'Auto (DirectML siap)' });
+  const [enginePrefsBusy, setEnginePrefsBusy] = useState(false);
+
   useEffect(() => {
     let alive = true;
     void fetchSystemTelemetry(props.api)
@@ -1131,10 +1147,31 @@ export function PreferencesDialog(props: {
         if (alive) setTelemetry(data);
       })
       .catch(() => {});
+    if (props.api) {
+      void props.api
+        .getEnginePrefs()
+        .then(info => {
+          if (alive) setEnginePrefs(info);
+        })
+        .catch(() => {});
+    }
     return () => {
       alive = false;
     };
   }, [props.api]);
+
+  const handleSetExecutionProvider = async (next: 'auto' | 'cpu') => {
+    if (!props.api || enginePrefsBusy || enginePrefs.executionProvider === next) return;
+    setEnginePrefsBusy(true);
+    try {
+      const updated = await props.api.setEnginePrefs(next);
+      setEnginePrefs(updated);
+    } catch {
+      // ignore
+    } finally {
+      setEnginePrefsBusy(false);
+    }
+  };
 
   // Close open popovers on outside click or Escape
   useEffect(() => {
@@ -2352,6 +2389,37 @@ export function PreferencesDialog(props: {
               </div>
             </div>
 
+            {/* DirectML GPU / CPU acceleration toggle (C10) */}
+            <div className="hf-set-field" style={{ marginTop: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+                <span className="hf-set-label" style={{ marginBottom: 0 }}>Akselerasi ONNX (LaMa, Ogkalu, PP-OCR)</span>
+                <span className="hf-set-neutral-chip" title="Execution provider ONNX Runtime yang sedang aktif">
+                  {enginePrefs.activeProvider}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={`hf-set-btn ${enginePrefs.executionProvider === 'auto' ? 'hf-set-btn-primary' : 'hf-set-btn-secondary'}`}
+                  disabled={enginePrefsBusy || !props.api}
+                  onClick={() => void handleSetExecutionProvider('auto')}
+                >
+                  Auto GPU (DirectML)
+                </button>
+                <button
+                  type="button"
+                  className={`hf-set-btn ${enginePrefs.executionProvider === 'cpu' ? 'hf-set-btn-primary' : 'hf-set-btn-secondary'}`}
+                  disabled={enginePrefsBusy || !props.api}
+                  onClick={() => void handleSetExecutionProvider('cpu')}
+                >
+                  CPU saja
+                </button>
+              </div>
+              <span className="hf-set-engine-meta" style={{ marginTop: 4 }}>
+                Auto GPU memakai DirectX 12 (NVIDIA / AMD / Intel) dan otomatis kembali ke CPU bila driver tidak mendukung.
+              </span>
+            </div>
+
             {/* Accordion: Kelola model (deteksi, OCR, inpainting) */}
             <div className="hf-set-models-accordion">
               <button
@@ -3032,7 +3100,7 @@ function formatExportPageRange(pages: number[]): string {
   return parts.join(', ');
 }
 
-export type ExportBatchFormat = 'folder-jpg' | 'folder-png' | 'cbz-jpg' | 'cbz-png' | 'pdf' | 'zip-png' | 'psd' | 'krita';
+export type ExportBatchFormat = 'folder-jpg' | 'folder-png' | 'cbz-jpg' | 'cbz-png' | 'pdf' | 'zip-png' | 'psd' | 'krita' | 'yuipack';
 
 interface ExportBatchPreset {
   id: string;
@@ -3059,6 +3127,7 @@ const EXPORT_FORMAT_LABELS: Record<ExportBatchFormat, string> = {
   'zip-png': 'ZIP (PNG)',
   psd: 'PSD',
   krita: 'Krita (.ora)',
+  yuipack: 'Paket (.yuipack)',
 };
 
 function loadCustomExportPresets(): ExportBatchPreset[] {
@@ -3087,6 +3156,7 @@ export function QuickExportDialog({
   onExportPdf,
   onExportKrita,
   onExportPsd,
+  onExportYuiPack,
   onRunExportPreset,
 }: {
   chapterCount?: number;
@@ -3097,6 +3167,7 @@ export function QuickExportDialog({
   onExportPdf?: (scope: 'page' | 'chapter', range?: string) => void;
   onExportKrita?: (scope: 'page' | 'chapter', range?: string) => void;
   onExportPsd?: (scope: 'page' | 'chapter', range?: string) => void;
+  onExportYuiPack?: (range?: string) => void;
   onRunExportPreset?: (formats: ExportBatchFormat[], range?: string, presetName?: string) => void;
   typographyNotice?: ReactNode;
   onClose: () => void;
@@ -3498,6 +3569,17 @@ export function QuickExportDialog({
                   </button>
                 )}
               </div>
+              {onExportYuiPack && (
+                <button
+                  type="button"
+                  disabled={batchDisabled}
+                  onClick={() => onExportYuiPack(effectiveRange)}
+                  title="Simpan seluruh halaman proyek (gambar asli, clean, mask, teks, typesetting) dalam 1 berkas .yuipack agar mudah dipindah atau dibagikan"
+                  className="h-8 mt-1 rounded-md bg-[#161B26] hover:bg-[#1F2636] disabled:opacity-50 border border-[var(--accent)]/40 text-[#E5E7EB] text-[11.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <FileArchive size={13} className="text-[var(--accent)]" /> Paket Proyek Chapter (.yuipack)
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -8,8 +8,9 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
+use crate::ai::build_ort_session;
 use crate::backend::workspace;
 
 pub const DETECTOR_NAME: &str = "ogkalu_v4_s_int8";
@@ -43,7 +44,13 @@ pub struct OgkaluDetectionOutput {
     pub boxes: Vec<DetectedBox>,
 }
 
-static OGKALU_SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
+static OGKALU_SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+pub(crate) fn reset_session() {
+    if let Ok(mut guard) = OGKALU_SESSION.lock() {
+        *guard = None;
+    }
+}
 
 pub fn model_path() -> Result<PathBuf, String> {
     Ok(workspace()?.join("resources/models/ogkalu/detector-v4-s_int8.onnx"))
@@ -70,9 +77,12 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String>
     Ok(())
 }
 
-fn get_or_init_session() -> Result<&'static Mutex<Session>, String> {
-    if let Some(existing) = OGKALU_SESSION.get() {
-        return Ok(existing);
+fn lock_or_init_session() -> Result<std::sync::MutexGuard<'static, Option<Session>>, String> {
+    let mut guard = OGKALU_SESSION
+        .lock()
+        .map_err(|_| "Ogkalu ONNX session lock poisoned.".to_string())?;
+    if guard.is_some() {
+        return Ok(guard);
     }
     let path = model_path()?;
     if !path.is_file() {
@@ -84,22 +94,11 @@ fn get_or_init_session() -> Result<&'static Mutex<Session>, String> {
         .map(|n| (n.get() / 2).clamp(4, 8))
         .unwrap_or(4);
 
-    let env = crate::ai::ort_environment()?;
-    let session = Session::builder(env)
-        .map_err(|e| format!("Failed creating ONNX session builder: {e}"))?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
-        .map_err(|e| format!("Failed setting ONNX optimization level: {e}"))?
-        .with_intra_threads(cpu_threads)
-        .map_err(|e| format!("Failed setting ONNX intra threads: {e}"))?
-        .with_inter_threads(1)
-        .map_err(|e| format!("Failed setting ONNX inter threads: {e}"))?
-        .commit_from_file(&path)
-        .map_err(|e| format!("Failed loading Ogkalu ONNX model: {e}"))?;
+    let (session, _provider) =
+        build_ort_session(&path, GraphOptimizationLevel::Level3, cpu_threads, true, "Ogkalu")?;
 
-    let _ = OGKALU_SESSION.set(Mutex::new(session));
-    OGKALU_SESSION
-        .get()
-        .ok_or_else(|| "Failed to initialize Ogkalu session singleton.".to_string())
+    *guard = Some(session);
+    Ok(guard)
 }
 
 pub fn box_iou(a: Rect, b: Rect) -> f32 {
@@ -250,10 +249,10 @@ pub fn detect_text_bubbles_in_image(
 ) -> Result<OgkaluDetectionOutput, String> {
     let rgb = img.to_rgb8();
     let (width, height) = rgb.dimensions();
-    let session_mutex = get_or_init_session()?;
-    let mut session = session_mutex
-        .lock()
-        .map_err(|_| "Ogkalu ONNX session lock poisoned.".to_string())?;
+    let mut session_guard = lock_or_init_session()?;
+    let session = session_guard
+        .as_mut()
+        .ok_or_else(|| "Ogkalu ONNX session failed to initialize.".to_string())?;
 
     let mut raw_candidates = Vec::new();
     if height > ((width as f64) * 1.85) as u32 && height >= 1400 {
@@ -275,10 +274,10 @@ pub fn detect_text_bubbles_in_image(
         for y0 in y_starts {
             let h = tile_h.min(height - y0);
             let tile = rgb.view(0, y0, width, h).to_image();
-            raw_candidates.extend(run_tile(&mut session, &tile, include_free_text, y0)?);
+            raw_candidates.extend(run_tile(session, &tile, include_free_text, y0)?);
         }
     } else {
-        raw_candidates.extend(run_tile(&mut session, &rgb, include_free_text, 0)?);
+        raw_candidates.extend(run_tile(session, &rgb, include_free_text, 0)?);
     }
 
     let deduped = nms_candidates(raw_candidates, 0.55);

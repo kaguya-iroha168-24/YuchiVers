@@ -1,6 +1,6 @@
 [package]
 name = "yuchivers"
-version = "1.2.0"
+version = "1.3.0"
 description = "YuchiVers desktop shell"
 authors = ["Bagas"]
 edition = "2021"
@@ -38,3 +38,6 @@ axum = { version = "0.8", features = ["ws", "multipart"] }
 tower-http = { version = "0.6", features = ["cors"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "time", "macros"] }
 base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+ort = { version = "2.0.0-rc.10", features = ["directml"] }

@@ -317,10 +317,10 @@ pub(crate) fn pick_open_files_modern_win32(
         }
         let _ = set_options_fn(dlg_raw, next_opts);
 
-        let f1_name: Vec<u16> = "Manga & Proyek (*.png;*.jpg;*.webp;*.yui;*.cbz;*.zip)\0"
+        let f1_name: Vec<u16> = "Manga & Proyek (*.png;*.jpg;*.webp;*.yui;*.yuipack;*.cbz;*.zip)\0"
             .encode_utf16()
             .collect();
-        let f1_spec: Vec<u16> = "*.png;*.jpg;*.jpeg;*.webp;*.yui;*.yuchiclean;*.mangaclean;*.cbz;*.zip\0"
+        let f1_spec: Vec<u16> = "*.png;*.jpg;*.jpeg;*.webp;*.yui;*.yuipack;*.yuchiclean;*.mangaclean;*.cbz;*.zip\0"
             .encode_utf16()
             .collect();
         let f2_name: Vec<u16> = "Semua Berkas (*.*)\0".encode_utf16().collect();

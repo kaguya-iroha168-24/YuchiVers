@@ -1455,6 +1455,9 @@ export default function App() {
         } else if (fmt === 'krita') {
           await api.exportKrita(scope, range);
           doneLabels.push('Krita .ORA');
+        } else if (fmt === 'yuipack') {
+          await api.exportYuiPack(range);
+          doneLabels.push('Paket .yuipack');
         }
       }
       setSaveNotice(`Preset "${presetName || 'Batch'}" selesai: ${doneLabels.join(' + ')}${range ? ` (${range})` : ''}.`);
@@ -1481,6 +1484,14 @@ export default function App() {
       await api.exportZip(kind, range);
       setSaveNotice(`Exported verified ${kind.toUpperCase()} archive (.zip)${range ? ` (${range})` : ''}.`);
     }, 'Preparing ZIP archive…');
+  };
+  const exportChapterYuiPack = (range?: string) => {
+    if (!api || !document) return;
+    void action(async () => {
+      await flushEdits();
+      await api.exportYuiPack(range);
+      setSaveNotice(`Berhasil mengemas paket proyek chapter (.yuipack)${range ? ` (${range})` : ''}.`);
+    }, 'Mengemas .yuipack…');
   };
   const exportChapterCbz = (kind: 'png' | 'jpeg', range?: string) => {
     if (!api || !document) return;
@@ -2899,7 +2910,7 @@ export default function App() {
       });
     }}
   >
-    <input ref={fileInput} className="visually-hidden" type="file" accept=".png,.jpg,.jpeg,.webp,.yui,.yuchiclean,.mangaclean,.cbz,.zip,.pdf" multiple onChange={event => { onFiles([...event.target.files ?? []]); event.target.value = ''; }} />
+    <input ref={fileInput} className="visually-hidden" type="file" accept=".png,.jpg,.jpeg,.webp,.yui,.yuipack,.yuchiclean,.mangaclean,.cbz,.zip,.pdf" multiple onChange={event => { onFiles([...event.target.files ?? []]); event.target.value = ''; }} />
     <input ref={folderInput} className="visually-hidden" type="file" multiple {...{webkitdirectory:''}} onChange={event=>{const images=[...event.target.files ?? []].filter(file=>/\.(png|jpe?g|webp)$/i.test(file.name)); if (images.length) onFiles(images); else setError('No PNG, JPEG, or WEBP images were found in that folder.'); event.target.value='';}} />
     {activeView === 'home' ? (
       <>
@@ -3516,6 +3527,7 @@ export default function App() {
         onExportPdf={(scope, range) => { setExportOpen(false); exportChapterPdf(scope, range); }}
         onExportKrita={(scope, range) => { setExportOpen(false); exportKritaOra(scope, range); }}
         onExportPsd={(scope, range) => { setExportOpen(false); exportLayeredPsd(scope, range); }}
+        onExportYuiPack={range => { setExportOpen(false); exportChapterYuiPack(range); }}
         onExportPages={state.chapter ? (kind, range) => { setExportOpen(false); exportChapterFolder(kind, range); } : undefined}
         onRunExportPreset={(formats, range, presetName) => { setExportOpen(false); runExportBatchPreset(formats, range, presetName); }}
         typographyNotice={<TypographyExportNotice session={typography} count={document.dialogues.filter(d => d.visible).length} />}

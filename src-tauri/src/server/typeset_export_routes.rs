@@ -336,6 +336,11 @@ fn render_dialogue_layer_rgba(page: &PageRecord) -> RgbaImage {
             respect_requested_cap: respect_cap,
             gap_ratio,
             allow_hyphenation: true,
+            vertical_text: dlg
+                .style
+                .as_ref()
+                .and_then(|s| s.vertical_text)
+                .unwrap_or(false),
         };
         let _ = render_typeset_ex(
             &mut layer,
@@ -486,6 +491,7 @@ pub(crate) async fn typography_preview(
             auto_width: Some(false),
             stroke_width: Some(0.0),
             stroke_color: Some("#ffffff".to_string()),
+            vertical_text: Some(false),
         };
         dlg.style = Some(st_patch.clone());
         preset_patch = Some(json!({
@@ -566,6 +572,11 @@ pub(crate) async fn typography_preview(
         respect_requested_cap: respect_cap,
         gap_ratio: page_gap_ratio,
         allow_hyphenation: true,
+        vertical_text: dlg
+            .style
+            .as_ref()
+            .and_then(|s| s.vertical_text)
+            .unwrap_or(false),
     };
 
     let mut canvas = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
@@ -737,6 +748,11 @@ pub(crate) async fn typography_debug_overlay(
                 respect_requested_cap: respect_cap,
                 gap_ratio,
                 allow_hyphenation: true,
+                vertical_text: dlg
+                    .style
+                    .as_ref()
+                    .and_then(|s| s.vertical_text)
+                    .unwrap_or(false),
             };
             let Ok(metrics) = render_typeset_ex(
                 &mut scratch,
@@ -934,6 +950,11 @@ pub(crate) fn evaluate_page_qa(page: &mut PageRecord, page_index: usize) -> QaPa
             respect_requested_cap: respect_cap,
             gap_ratio,
             allow_hyphenation: true,
+            vertical_text: dlg
+                .style
+                .as_ref()
+                .and_then(|s| s.vertical_text)
+                .unwrap_or(false),
         };
         let Ok(metrics) = render_typeset_ex(
             &mut scratch,
@@ -2237,6 +2258,139 @@ pub(crate) async fn export_zip(
         Ok(bytes) => binary_download("application/zip", "yuchivers-export.zip", bytes),
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+pub(crate) async fn export_yuipack(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<ExportQuery>,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let range_opt = q.range.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    struct PackPage {
+        index: usize,
+        name: String,
+        yui_file: String,
+        yui_bytes: Vec<u8>,
+    }
+
+    let (project_name, active_page_index, pack_pages) = {
+        let guard = st.store.read().unwrap();
+        let Some(ref ch) = guard.chapter else {
+            return api_error(StatusCode::NOT_FOUND, "Tidak ada chapter aktif.");
+        };
+        let selected_ids: Vec<String> = if let Some(expr) = range_opt {
+            let idxs = parse_range_indices(expr, ch.page_order.len());
+            if idxs.is_empty() {
+                ch.page_order.clone()
+            } else {
+                idxs.into_iter().map(|i| ch.page_order[i].clone()).collect()
+            }
+        } else {
+            ch.page_order.clone()
+        };
+        let proj = ch
+            .project_name
+            .clone()
+            .unwrap_or_else(|| "yuchivers-chapter".to_string());
+        let active_idx = selected_ids
+            .iter()
+            .position(|id| id == &ch.active_page_id)
+            .unwrap_or(0);
+        let mut items = Vec::with_capacity(selected_ids.len());
+        for (idx, pid) in selected_ids.iter().enumerate() {
+            let Some(page) = ch.pages.get(pid) else {
+                continue;
+            };
+            match build_yui_package_bytes(page) {
+                Ok(bytes) => items.push(PackPage {
+                    index: idx,
+                    name: page.name.clone(),
+                    yui_file: format!("pages/page_{idx:03}.yui"),
+                    yui_bytes: bytes,
+                }),
+                Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+            }
+        }
+        (proj, active_idx, items)
+    };
+
+    if pack_pages.is_empty() {
+        return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman untuk dikemas.");
+    }
+
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zw = ZipWriter::new(&mut cursor);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        let page_entries: Vec<Value> = pack_pages
+            .iter()
+            .map(|p| {
+                json!({
+                    "index": p.index,
+                    "name": p.name,
+                    "yuiFile": p.yui_file
+                })
+            })
+            .collect();
+        let chapter_manifest = json!({
+            "format": "YuchiPack",
+            "version": 1,
+            "projectName": project_name,
+            "activePageIndex": active_page_index,
+            "pageCount": pack_pages.len(),
+            "pages": page_entries
+        });
+        let manifest_bytes = serde_json::to_vec_pretty(&chapter_manifest).unwrap_or_default();
+        if let Err(e) = zw
+            .start_file("chapter.json", deflated)
+            .and_then(|_| zw.write_all(&manifest_bytes).map_err(zip::result::ZipError::Io))
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Gagal menulis chapter.json ke .yuipack: {e}"),
+            );
+        }
+        for p in &pack_pages {
+            if let Err(e) = zw
+                .start_file(&p.yui_file, stored)
+                .and_then(|_| zw.write_all(&p.yui_bytes).map_err(zip::result::ZipError::Io))
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Gagal mengemas '{}' ke .yuipack: {e}", p.name),
+                );
+            }
+        }
+        if let Err(e) = zw.finish() {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Gagal menyelesaikan arsip .yuipack: {e}"),
+            );
+        }
+    }
+
+    let safe_stem: String = project_name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let filename = if safe_stem.is_empty() {
+        "yuchivers-chapter.yuipack".to_string()
+    } else {
+        format!("{safe_stem}.yuipack")
+    };
+    binary_download("application/octet-stream", &filename, cursor.into_inner())
 }
 
 pub(crate) async fn export_cbz(

@@ -4,7 +4,7 @@ export type Bubble = { id: string; rect: number[]; excluded?: boolean; manualReg
 export type OCRProposal = { status: string; raw_text: string; edited_text: string; confidence: number | null; provider: string; model_id: string; device: string; warnings?: string[] };
 export type TextRegion = { id: string; rect: number[]; text: string; bubbleId: string | null; origin?: string | null; sourceEdited?: boolean; kind: string; direction: 'unspecified' | 'ltr' | 'rtl' | 'vertical'; ocr: OCRProposal | null; shape?: 'rect' | 'rounded'; cornerRadius?: number };
 export type DetectionMode = 'bubble' | 'text';
-export type DialogueStyle = { italic?: boolean; line_height?: number; letter_spacing?: number; vertical_offset?: number; rotation?: number; auto_width?: boolean; stroke_width?: number; stroke_color?: string };
+export type DialogueStyle = { italic?: boolean; line_height?: number; letter_spacing?: number; vertical_offset?: number; rotation?: number; auto_width?: boolean; stroke_width?: number; stroke_color?: string; vertical_text?: boolean };
 export type PageComposition = { artwork?: 'working' | 'original' | 'hidden'; artwork_locked?: boolean; brightness?: number; contrast?: number; text_mode?: 'clean' | 'overlay'; standard_font_size?: number | null; mask_gap_ratio?: number | null };
 export type LayerPatch = { locked?: boolean; visible?: boolean; move?: 'up' | 'down' };
 export type Dialogue = { id: string; text: string; bubble_id: string | null; source_region_id: string | null; x: number; y: number; width: number; height: number; family: string; size: number; weight: number; minimum_size: number; color: string; alignment: 'left' | 'center' | 'right'; visible: boolean; auto_fit: boolean; padding: number; style?: DialogueStyle; locked?: boolean; manual_box?: boolean };
@@ -82,6 +82,14 @@ export interface EngineTelemetry {
   yolo: 'ready' | 'loading' | 'standby' | 'offline';
   ogkalu: 'ready' | 'loading' | 'standby' | 'offline';
   inpainter: 'ready' | 'loading' | 'standby' | 'offline';
+  onnxProvider?: string;
+  executionProvider?: 'auto' | 'cpu';
+}
+
+export interface EnginePrefsInfo {
+  executionProvider: 'auto' | 'cpu';
+  directmlAvailable: boolean;
+  activeProvider: string;
 }
 
 export interface SystemTelemetry {
@@ -316,6 +324,16 @@ export class Api {
     );
   }
 
+  async exportYuiPack(range?: string): Promise<void> {
+    const q = new URLSearchParams();
+    if (range?.trim()) q.set('range', range.trim());
+    const qs = q.toString();
+    await this.downloadFromPath(
+      `/v1/export/yuipack${qs ? `?${qs}` : ''}`,
+      'yuchivers-chapter.yuipack',
+    );
+  }
+
   async reorderPages(ids: string[]): Promise<State> {
     return this.post<State>('/v1/pages/reorder', { ids });
   }
@@ -393,6 +411,14 @@ export class Api {
 
   async clearSystemCache(): Promise<SystemCacheClearResult> {
     return this.post<SystemCacheClearResult>('/v1/system/cache/clear');
+  }
+
+  async getEnginePrefs(): Promise<EnginePrefsInfo> {
+    return this.get<EnginePrefsInfo>('/v1/system/engine-prefs');
+  }
+
+  async setEnginePrefs(executionProvider: 'auto' | 'cpu'): Promise<EnginePrefsInfo> {
+    return this.post<EnginePrefsInfo>('/v1/system/engine-prefs', { executionProvider });
   }
 
   async getAutosaveStatus(): Promise<AutosaveStatus> {

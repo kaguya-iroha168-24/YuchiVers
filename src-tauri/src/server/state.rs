@@ -89,6 +89,8 @@ pub struct DialogueStyleDto {
     pub stroke_width: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stroke_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vertical_text: Option<bool>,
 }
 
 fn default_true_bool() -> bool {

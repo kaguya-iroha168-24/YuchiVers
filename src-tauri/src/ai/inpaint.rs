@@ -4,10 +4,10 @@ use ort::session::Session;
 use ort::value::Tensor;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Instant;
 
-use crate::ai::ort_environment;
+use crate::ai::build_ort_session;
 use crate::backend::workspace;
 
 const LAMA_TILE: usize = 512;
@@ -29,9 +29,18 @@ struct LamaEngine {
     img_input_name: String,
     mask_input_name: String,
     output_is_unit: Option<bool>,
+    is_gpu: bool,
+    model_path: PathBuf,
+    cpu_threads: usize,
 }
 
-static LAMA_ENGINE: OnceLock<Mutex<LamaEngine>> = OnceLock::new();
+static LAMA_ENGINE: Mutex<Option<LamaEngine>> = Mutex::new(None);
+
+pub(crate) fn reset_session() {
+    if let Ok(mut guard) = LAMA_ENGINE.lock() {
+        *guard = None;
+    }
+}
 
 pub fn find_lama_model_path() -> Result<PathBuf, String> {
     if let Ok(env_path) = std::env::var("YUCHI_LAMA_MODEL") {
@@ -80,37 +89,32 @@ fn resolve_input_names(session: &Session) -> (String, String) {
     (img_name, mask_name)
 }
 
-fn get_or_init_engine() -> Result<&'static Mutex<LamaEngine>, String> {
-    if let Some(existing) = LAMA_ENGINE.get() {
-        return Ok(existing);
+fn lock_or_init_engine() -> Result<std::sync::MutexGuard<'static, Option<LamaEngine>>, String> {
+    let mut guard = LAMA_ENGINE
+        .lock()
+        .map_err(|_| "LaMa engine lock poisoned.".to_string())?;
+    if guard.is_some() {
+        return Ok(guard);
     }
     let path = find_lama_model_path()?;
-    let env = ort_environment()?;
     let cpu_threads = std::thread::available_parallelism()
         .map(|n| (n.get() / 2).clamp(4, 8))
         .unwrap_or(4);
 
-    let session = Session::builder(env)
-        .map_err(|e| format!("Failed creating LaMa session builder: {e}"))?
-        .with_optimization_level(GraphOptimizationLevel::Level1)
-        .map_err(|e| format!("Failed setting LaMa optimization level: {e}"))?
-        .with_intra_threads(cpu_threads)
-        .map_err(|e| format!("Failed setting LaMa intra threads: {e}"))?
-        .with_inter_threads(1)
-        .map_err(|e| format!("Failed setting LaMa inter threads: {e}"))?
-        .commit_from_file(&path)
-        .map_err(|e| format!("Failed loading LaMa ONNX model: {e}"))?;
+    let (session, provider) =
+        build_ort_session(&path, GraphOptimizationLevel::Level1, cpu_threads, true, "LaMa")?;
 
     let (img_input_name, mask_input_name) = resolve_input_names(&session);
-    let _ = LAMA_ENGINE.set(Mutex::new(LamaEngine {
+    *guard = Some(LamaEngine {
         session,
         img_input_name,
         mask_input_name,
         output_is_unit: None,
-    }));
-    LAMA_ENGINE
-        .get()
-        .ok_or_else(|| "Failed storing LaMa engine singleton.".to_string())
+        is_gpu: provider == "DirectML (GPU)",
+        model_path: path,
+        cpu_threads,
+    });
+    Ok(guard)
 }
 
 /// Binary circular dilation matching `mask_processor.dilate_mask`.
@@ -370,10 +374,10 @@ pub fn inpaint_lama(image: &RgbImage, mask: &GrayImage) -> Result<(RgbImage, usi
     let y_starts = tile_starts(min_y, max_y + 1, hu, LAMA_TILE, LAMA_STRIDE);
     let x_starts = tile_starts(min_x, max_x + 1, wu, LAMA_TILE, LAMA_STRIDE);
 
-    let engine_mutex = get_or_init_engine()?;
-    let mut engine = engine_mutex
-        .lock()
-        .map_err(|_| "LaMa engine lock poisoned.".to_string())?;
+    let mut engine_guard = lock_or_init_engine()?;
+    let engine = engine_guard
+        .as_mut()
+        .ok_or_else(|| "LaMa engine failed to initialize.".to_string())?;
 
     let mut acc = vec![0.0f32; wu * hu * 3];
     let mut wgt = vec![0.0f32; wu * hu];
@@ -400,7 +404,29 @@ pub fn inpaint_lama(image: &RgbImage, mask: &GrayImage) -> Result<(RgbImage, usi
                 }
             }
 
-            let out_patch = run_lama_patch(&mut engine, &patch_img, &patch_mask)?;
+            let out_patch = match run_lama_patch(engine, &patch_img, &patch_mask) {
+                Ok(p) => p,
+                Err(err) if engine.is_gpu => {
+                    eprintln!(
+                        "[YuchiVers] LaMa DirectML runtime op unsupported ({err}); switching LaMa cleanly to CPU."
+                    );
+                    let (cpu_session, _) = build_ort_session(
+                        &engine.model_path,
+                        GraphOptimizationLevel::Level1,
+                        engine.cpu_threads,
+                        false,
+                        "LaMa",
+                    )?;
+                    let (img_n, mask_n) = resolve_input_names(&cpu_session);
+                    engine.session = cpu_session;
+                    engine.img_input_name = img_n;
+                    engine.mask_input_name = mask_n;
+                    engine.output_is_unit = None;
+                    engine.is_gpu = false;
+                    run_lama_patch(engine, &patch_img, &patch_mask)?
+                }
+                Err(err) => return Err(err),
+            };
             for py in 0..th {
                 let ry = ramp[py];
                 let dst_row = (ty0 + py) * wu + tx0;

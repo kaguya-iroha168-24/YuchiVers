@@ -34,6 +34,10 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/system/reveal_path", post(routes::reveal_path_route))
         .route("/v1/system/cache", get(routes::system_cache_info))
         .route("/v1/system/cache/clear", post(routes::system_cache_clear))
+        .route(
+            "/v1/system/engine-prefs",
+            get(routes::system_engine_prefs_get).post(routes::system_engine_prefs_set),
+        )
         .route("/v1/autosave/snapshot", post(routes::autosave_snapshot))
         .route("/v1/autosave/status", get(routes::autosave_status))
         .route("/v1/autosave/restore", post(routes::autosave_restore))
@@ -120,6 +124,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/save/{kind}", post(typeset_export_routes::save_project_route))
         .route("/v1/export/zip", get(typeset_export_routes::export_zip))
         .route("/v1/export/cbz", get(typeset_export_routes::export_cbz))
+        .route("/v1/export/yuipack", get(typeset_export_routes::export_yuipack))
         .route("/v1/export/pdf", get(typeset_export_routes::export_pdf))
         .route("/v1/export/krita", get(typeset_export_routes::export_krita))
         .route("/v1/export/psd", get(typeset_export_routes::export_psd))
@@ -953,6 +958,7 @@ mod tests {
                 auto_width: Some(false),
                 stroke_width: Some(0.0),
                 stroke_color: Some("#FFFFFF".to_string()),
+                vertical_text: Some(false),
             }),
             locked: Some(false),
             manual_box: None,
@@ -1879,5 +1885,99 @@ mod tests {
             ocr_translate_routes::match_active_glossary(&disabled_store, Some("Shimeji Ch 1"))
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn yuipack_export_and_reopen_restores_all_chapter_pages_and_edits() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let token = "yuipack-test-token".to_string();
+        let state = ServerState::new(token.clone());
+        let router = build_router(state);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{port}");
+
+        // 1. Create a 2-page chapter on disk
+        let work_dir = std::env::temp_dir().join(format!("yuchipack_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let p1 = work_dir.join("01.png");
+        let p2 = work_dir.join("02.png");
+        RgbImage::from_pixel(120, 160, Rgb([245, 245, 245])).save(&p1).unwrap();
+        RgbImage::from_pixel(120, 160, Rgb([235, 235, 235])).save(&p2).unwrap();
+
+        let opened: Value = client
+            .post(format!("{base}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": work_dir.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(opened["chapter"]["pages"].as_array().unwrap().len(), 2);
+
+        // 2. Add a vertical Tategaki dialogue on page 1
+        let created: Value = client
+            .post(format!("{base}/v1/dialogues"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "text": "BRAK!",
+                "x": 20, "y": 20, "width": 60, "height": 110,
+                "style": { "vertical_text": true }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created["document"]["dialogues"].as_array().unwrap().len(), 1);
+
+        // 3. Export entire chapter as single-file .yuipack
+        let resp = client
+            .get(format!("{base}/v1/export/yuipack"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let pack_bytes = resp.bytes().await.unwrap();
+        let pack_path = work_dir.join("chapter_bundle.yuipack");
+        std::fs::write(&pack_path, &pack_bytes).unwrap();
+
+        // 4. Reopen .yuipack in a fresh server instance and verify all 2 pages + dialogue + vertical_text
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let router2 = build_router(ServerState::new(token.clone()));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener2, router2).await;
+        });
+        let base2 = format!("http://127.0.0.1:{port2}");
+
+        let reopened: Value = client
+            .post(format!("{base2}/v1/open-path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": pack_path.to_string_lossy(), "discard": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let pages = reopened["chapter"]["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0]["name"].as_str(), Some("01.png"));
+        assert_eq!(pages[1]["name"].as_str(), Some("02.png"));
+        let dlgs = reopened["document"]["dialogues"].as_array().unwrap();
+        assert_eq!(dlgs.len(), 1);
+        assert_eq!(dlgs[0]["text"].as_str(), Some("BRAK!"));
+        assert_eq!(dlgs[0]["style"]["vertical_text"].as_bool(), Some(true));
+
+        let _ = std::fs::remove_dir_all(&work_dir);
     }
 }

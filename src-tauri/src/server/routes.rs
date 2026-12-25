@@ -156,7 +156,9 @@ pub(crate) fn collect_native_telemetry() -> Value {
                 "yolo": status_of(ogkalu_ready),
                 "ogkalu": status_of(ogkalu_ready),
                 "ppocr": status_of(ppocr_ready),
-                "inpainter": status_of(lama_ready)
+                "inpainter": status_of(lama_ready),
+                "onnxProvider": crate::ai::active_execution_provider(),
+                "executionProvider": crate::ai::load_engine_prefs().execution_provider
             }
         })
     }
@@ -179,7 +181,9 @@ pub(crate) fn collect_native_telemetry() -> Value {
                 "yolo": status_of(ogkalu_ready),
                 "ogkalu": status_of(ogkalu_ready),
                 "ppocr": status_of(ppocr_ready),
-                "inpainter": status_of(lama_ready)
+                "inpainter": status_of(lama_ready),
+                "onnxProvider": crate::ai::active_execution_provider(),
+                "executionProvider": crate::ai::load_engine_prefs().execution_provider
             }
         })
     }
@@ -492,6 +496,72 @@ fn is_yui_project_path(p: &Path) -> bool {
     )
 }
 
+fn load_yuipack_from_disk(path: &Path) -> Result<(Vec<PageRecord>, Option<String>), String> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("Gagal membuka berkas .yuipack '{}': {e}", path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Berkas .yuipack rusak atau bukan arsip ZIP valid: {e}"))?;
+
+    let mut manifest_bytes = Vec::new();
+    {
+        let mut mf = archive
+            .by_name("chapter.json")
+            .map_err(|_| "Berkas .yuipack tidak memiliki chapter.json.".to_string())?;
+        std::io::Read::read_to_end(&mut mf, &mut manifest_bytes)
+            .map_err(|e| format!("Gagal membaca chapter.json: {e}"))?;
+    }
+    let manifest: Value = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| format!("chapter.json tidak valid: {e}"))?;
+    let project_name = manifest
+        .get("projectName")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(String::from));
+
+    let page_entries = manifest
+        .get("pages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Daftar halaman di chapter.json kosong atau tidak valid.".to_string())?;
+
+    let mut pages = Vec::with_capacity(page_entries.len().min(MAX_ARCHIVE_PAGES));
+    let tmp_dir = std::env::temp_dir().join(format!("yuchipack_open_{}", uuid::Uuid::new_v4().simple()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+
+    for (idx, item) in page_entries.iter().take(MAX_ARCHIVE_PAGES).enumerate() {
+        let Some(yui_entry) = item.get("yuiFile").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut yui_bytes = Vec::new();
+        {
+            let mut zf = archive.by_name(yui_entry).map_err(|_| {
+                format!("Halaman '{yui_entry}' tidak ditemukan di dalam .yuipack.")
+            })?;
+            std::io::Read::read_to_end(&mut zf, &mut yui_bytes)
+                .map_err(|e| format!("Gagal mengekstrak '{yui_entry}': {e}"))?;
+        }
+        let tmp_yui = tmp_dir.join(format!("page_{idx:03}.yui"));
+        std::fs::write(&tmp_yui, &yui_bytes)
+            .map_err(|e| format!("Gagal menyiapkan halaman sementara: {e}"))?;
+        let (mut restored, _) = load_yui_project_from_disk(&tmp_yui)?;
+        if let Some(mut page) = restored.pop() {
+            if let Some(orig_name) = item.get("name").and_then(Value::as_str) {
+                if !orig_name.trim().is_empty() {
+                    page.name = orig_name.to_string();
+                }
+            }
+            page.dirty = false;
+            pages.push(page);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    if pages.is_empty() {
+        return Err("Tidak ada halaman valid di dalam berkas .yuipack.".into());
+    }
+    Ok((pages, project_name))
+}
+
 fn load_pages_from_disk_path(path: &Path) -> Result<(Vec<PageRecord>, Option<String>), String> {
     if !path.exists() {
         return Err(format!("Path tidak ditemukan: {}", path.display()));
@@ -593,6 +663,9 @@ fn load_pages_from_disk_path(path: &Path) -> Result<(Vec<PageRecord>, Option<Str
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if ext == "yuipack" {
+        return load_yuipack_from_disk(path);
+    }
     if ext == "yui" || ext == "yuchiclean" || ext == "mangaclean" {
         return load_yui_project_from_disk(path);
     }
@@ -1903,4 +1976,48 @@ pub(crate) async fn export_default_dir(State(st): State<ServerState>, headers: H
     };
     let dir_str = dir.to_string_lossy().to_string();
     Json(json!({ "directory": dir_str, "path": dir_str })).into_response()
+}
+
+pub(crate) async fn system_engine_prefs_get(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let prefs = crate::ai::load_engine_prefs();
+    Json(json!({
+        "executionProvider": prefs.execution_provider,
+        "directmlAvailable": crate::ai::directml_compiled(),
+        "activeProvider": crate::ai::active_execution_provider(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EnginePrefsPayload {
+    execution_provider: String,
+}
+
+pub(crate) async fn system_engine_prefs_set(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<EnginePrefsPayload>,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let desired = crate::ai::EnginePrefs {
+        execution_provider: payload.execution_provider,
+    };
+    match crate::ai::save_engine_prefs(&desired) {
+        Ok(saved) => Json(json!({
+            "executionProvider": saved.execution_provider,
+            "directmlAvailable": crate::ai::directml_compiled(),
+            "activeProvider": crate::ai::active_execution_provider(),
+        }))
+        .into_response(),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }

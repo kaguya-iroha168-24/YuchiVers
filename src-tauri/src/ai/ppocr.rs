@@ -6,11 +6,11 @@ use ort::value::Tensor;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Instant;
 
+use crate::ai::build_ort_session;
 use crate::ai::ogkalu::Rect;
-use crate::ai::ort_environment;
 use crate::backend::workspace;
 
 const DET_MODEL_NAME: &str = "ch_PP-OCRv4_det_infer.onnx";
@@ -46,7 +46,13 @@ struct PpOcrEngine {
     vocab: Vec<String>,
 }
 
-static PPOCR_ENGINE: OnceLock<Mutex<PpOcrEngine>> = OnceLock::new();
+static PPOCR_ENGINE: Mutex<Option<PpOcrEngine>> = Mutex::new(None);
+
+pub(crate) fn reset_session() {
+    if let Ok(mut guard) = PPOCR_ENGINE.lock() {
+        *guard = None;
+    }
+}
 
 pub fn model_dir() -> Result<PathBuf, String> {
     Ok(workspace()?.join("resources/models/ppocr_v4_en"))
@@ -67,9 +73,12 @@ pub fn load_vocab(dict_path: &Path, num_classes: usize) -> Result<Vec<String>, S
     Ok(chars)
 }
 
-fn get_or_init_engine() -> Result<&'static Mutex<PpOcrEngine>, String> {
-    if let Some(existing) = PPOCR_ENGINE.get() {
-        return Ok(existing);
+fn lock_or_init_engine() -> Result<std::sync::MutexGuard<'static, Option<PpOcrEngine>>, String> {
+    let mut guard = PPOCR_ENGINE
+        .lock()
+        .map_err(|_| "PP-OCRv4 engine lock poisoned.".to_string())?;
+    if guard.is_some() {
+        return Ok(guard);
     }
     let dir = model_dir()?;
     let det_path = dir.join(DET_MODEL_NAME);
@@ -82,28 +91,10 @@ fn get_or_init_engine() -> Result<&'static Mutex<PpOcrEngine>, String> {
         ));
     }
 
-    let env = ort_environment()?;
-    let det = Session::builder(env)
-        .map_err(|e| format!("Failed creating PP-OCR det builder: {e}"))?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
-        .map_err(|e| format!("Failed setting PP-OCR det opt level: {e}"))?
-        .with_intra_threads(2)
-        .map_err(|e| format!("Failed setting PP-OCR det threads: {e}"))?
-        .with_inter_threads(1)
-        .map_err(|e| format!("Failed setting PP-OCR det inter threads: {e}"))?
-        .commit_from_file(&det_path)
-        .map_err(|e| format!("Failed loading PP-OCR det model: {e}"))?;
-
-    let rec = Session::builder(env)
-        .map_err(|e| format!("Failed creating PP-OCR rec builder: {e}"))?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
-        .map_err(|e| format!("Failed setting PP-OCR rec opt level: {e}"))?
-        .with_intra_threads(2)
-        .map_err(|e| format!("Failed setting PP-OCR rec threads: {e}"))?
-        .with_inter_threads(1)
-        .map_err(|e| format!("Failed setting PP-OCR rec inter threads: {e}"))?
-        .commit_from_file(&rec_path)
-        .map_err(|e| format!("Failed loading PP-OCR rec model: {e}"))?;
+    let (det, _det_ep) =
+        build_ort_session(&det_path, GraphOptimizationLevel::Level3, 2, true, "PP-OCR det")?;
+    let (rec, _rec_ep) =
+        build_ort_session(&rec_path, GraphOptimizationLevel::Level3, 2, true, "PP-OCR rec")?;
 
     let det_input_name = det
         .inputs()
@@ -117,16 +108,14 @@ fn get_or_init_engine() -> Result<&'static Mutex<PpOcrEngine>, String> {
         .unwrap_or_else(|| "x".to_string());
 
     let vocab = load_vocab(&dict_path, 97)?;
-    let _ = PPOCR_ENGINE.set(Mutex::new(PpOcrEngine {
+    *guard = Some(PpOcrEngine {
         det,
         rec,
         det_input_name,
         rec_input_name,
         vocab,
-    }));
-    PPOCR_ENGINE
-        .get()
-        .ok_or_else(|| "Failed storing PP-OCRv4 engine singleton.".to_string())
+    });
+    Ok(guard)
 }
 
 // --- 1:1 Python OCR crop preprocessing & normalization (YuchiClean/services/ocr.py) ---
@@ -758,10 +747,10 @@ pub fn recognize_image(img: &DynamicImage) -> Result<OcrOutput, String> {
     let rgb = preprocess_ocr_crop(&raw_rgb, 14, 64, true);
     let (w, h) = rgb.dimensions();
 
-    let engine_mutex = get_or_init_engine()?;
-    let mut engine = engine_mutex
-        .lock()
-        .map_err(|_| "PP-OCRv4 engine lock poisoned.".to_string())?;
+    let mut engine_guard = lock_or_init_engine()?;
+    let engine = engine_guard
+        .as_mut()
+        .ok_or_else(|| "PP-OCRv4 engine failed to initialize.".to_string())?;
 
     let PpOcrEngine {
         det,

@@ -740,6 +740,18 @@ export function TypographyControls({
                 onCommit={commit}
               />
 
+              <HfToggle
+                label="Teks vertikal (Tategaki)"
+                checked={Boolean(style.vertical_text)}
+                disabled={disabled}
+                onChange={checked =>
+                  changeStyle(
+                    checked ? { vertical_text: true, rotation: 0 } : { vertical_text: false },
+                    true,
+                  )
+                }
+              />
+
               <div className="hf-style-inline-pair">
                 <span className="hf-section-label">Rotasi</span>
                 <div className="hf-style-inline-btns" role="group" aria-label="Text rotation presets">

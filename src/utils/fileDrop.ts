@@ -1,6 +1,6 @@
 export const PAGE_DRAG_MIME = 'application/x-yuchi-page-id';
-export const SUPPORTED_IMPORT_RE = /\.(png|jpe?g|webp|yui|yuchiclean|mangaclean|cbz|zip|pdf)$/i;
-export const CONTAINER_IMPORT_RE = /\.(yui|yuchiclean|mangaclean|cbz|zip|pdf)$/i;
+export const SUPPORTED_IMPORT_RE = /\.(png|jpe?g|webp|yui|yuipack|yuchiclean|mangaclean|cbz|zip|pdf)$/i;
+export const CONTAINER_IMPORT_RE = /\.(yui|yuipack|yuchiclean|mangaclean|cbz|zip|pdf)$/i;
 
 export function naturalSortFiles(files: File[]): File[] {
   return [...files].sort((a, b) => {

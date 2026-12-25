@@ -75,6 +75,7 @@ fn make_speech_dialogue(
             auto_width: Some(false),
             stroke_width: Some(0.0),
             stroke_color: Some("#FFFFFF".to_string()),
+            vertical_text: Some(false),
         }),
         locked: Some(false),
         manual_box: None,

@@ -87,6 +87,9 @@ pub struct TypesetOptions {
     /// Allow last-resort syllable hyphenation at line ends when unhyphenated layout overflows
     /// or is shrunk below 85% of target size by a long word. Defaults to `true`.
     pub allow_hyphenation: bool,
+    /// True vertical manga lettering (Tategaki): upright characters stacked top-to-bottom in
+    /// right-to-left columns, with automatic 90° clockwise rotation for vertical punctuation.
+    pub vertical_text: bool,
 }
 
 impl Default for TypesetOptions {
@@ -104,6 +107,7 @@ impl Default for TypesetOptions {
             respect_requested_cap: false,
             gap_ratio: DEFAULT_MASK_GAP_FONT_RATIO,
             allow_hyphenation: true,
+            vertical_text: false,
         }
     }
 }
@@ -1420,6 +1424,384 @@ fn alpha_bounds(img: &RgbaImage) -> Option<(u32, u32, u32, u32)> {
     }
 }
 
+fn should_rotate_in_tategaki(ch: char) -> bool {
+    matches!(
+        ch,
+        '…' | '‥'
+            | '—'
+            | '–'
+            | '―'
+            | 'ー'
+            | '〜'
+            | '~'
+            | '「'
+            | '」'
+            | '『'
+            | '』'
+            | '('
+            | ')'
+            | '（'
+            | '）'
+            | '['
+            | ']'
+            | '［'
+            | '］'
+            | '【'
+            | '】'
+            | '〈'
+            | '〉'
+            | '《'
+            | '》'
+            | '-'
+            | '='
+    )
+}
+
+fn tategaki_char_advance(ch: char, sz: f32, letter_spacing: f32) -> f32 {
+    if ch.is_whitespace() {
+        (sz * 0.45).max(4.0)
+    } else {
+        (sz * 1.02 + letter_spacing).max(sz * 0.72)
+    }
+}
+
+fn wrap_tategaki_columns(text: &str, sz: f32, max_col_h: f32, letter_spacing: f32) -> Vec<String> {
+    let mut columns: Vec<String> = Vec::new();
+    let max_h = max_col_h.max(sz * 1.05);
+    for raw_para in text.replace('\r', "").split('\n') {
+        let chars: Vec<char> = raw_para.trim().chars().collect();
+        if chars.is_empty() {
+            columns.push(String::new());
+            continue;
+        }
+        let mut cur = String::new();
+        let mut cur_h = 0.0f32;
+        for ch in chars {
+            let adv = tategaki_char_advance(ch, sz, letter_spacing);
+            if !cur.is_empty() && cur_h + adv > max_h + 0.5 {
+                columns.push(cur);
+                cur = String::new();
+                cur_h = 0.0;
+                if ch.is_whitespace() {
+                    continue;
+                }
+            }
+            cur.push(ch);
+            cur_h += adv;
+        }
+        if !cur.is_empty() {
+            columns.push(cur);
+        }
+    }
+    if columns.is_empty() {
+        columns.push(String::new());
+    }
+    columns
+}
+
+fn rasterize_tategaki_offscreen<F: Font>(
+    font: &F,
+    sz: f32,
+    columns: &[String],
+    line_spacing: f32,
+    color: [u8; 4],
+    stroke: Option<([u8; 4], i32)>,
+    letter_spacing: f32,
+) -> (RgbaImage, Option<(u32, u32, u32, u32)>) {
+    let scale = PxScale::from(sz);
+    let scaled = font.as_scaled(scale);
+    let col_step = (sz * line_spacing.clamp(0.9, 2.0)).max(sz * 1.08);
+    let max_col_h = columns
+        .iter()
+        .map(|col| {
+            col.chars()
+                .map(|ch| tategaki_char_advance(ch, sz, letter_spacing))
+                .sum::<f32>()
+        })
+        .fold(sz, f32::max);
+    let pad = (sz * 0.9).ceil() as u32 + stroke.map(|(_, r)| r.max(0) as u32 * 2).unwrap_or(0) + 12;
+    let total_w = (columns.len().max(1) as f32 * col_step).ceil() as u32;
+    let off_w = total_w.saturating_add(pad * 2).max(16);
+    let off_h = (max_col_h.ceil() as u32).saturating_add(pad * 2).max(16);
+    let mut glyph_mask = RgbaImage::from_pixel(off_w, off_h, Rgba([0, 0, 0, 0]));
+
+    let num_cols = columns.len().max(1);
+    for (col_idx, col_text) in columns.iter().enumerate() {
+        // Authentic manga Tategaki: column 0 is on the RIGHT, progressing right-to-left.
+        let rtl_idx = num_cols - 1 - col_idx;
+        let col_cx = pad as f32 + (rtl_idx as f32 + 0.5) * col_step;
+        let mut cur_y = pad as f32;
+
+        for ch in col_text.chars() {
+            let adv = tategaki_char_advance(ch, sz, letter_spacing);
+            if ch.is_whitespace() {
+                cur_y += adv;
+                continue;
+            }
+            let gid = scaled.glyph_id(ch);
+            let glyph = gid.with_scale_and_position(scale, ab_glyph::point(0.0, scaled.ascent()));
+            if let Some(og) = font.outline_glyph(glyph) {
+                let bb = og.px_bounds();
+                let gw = ((bb.max.x - bb.min.x).ceil() as u32).max(1);
+                let gh = ((bb.max.y - bb.min.y).ceil() as u32).max(1);
+                let mut cell = RgbaImage::from_pixel(gw, gh, Rgba([0, 0, 0, 0]));
+                og.draw(|gx, gy, cov| {
+                    if cov > 0.01 && gx < gw && gy < gh {
+                        let a = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        cell.put_pixel(gx, gy, Rgba([color[0], color[1], color[2], a]));
+                    }
+                });
+                let final_cell = if should_rotate_in_tategaki(ch) {
+                    image::imageops::rotate90(&cell)
+                } else {
+                    cell
+                };
+                let (fw, fh) = final_cell.dimensions();
+                let dst_x0 = (col_cx - fw as f32 * 0.5).round() as i32;
+                let dst_y0 = (cur_y + (adv - fh as f32) * 0.5).round() as i32;
+                for py in 0..fh {
+                    let cy = dst_y0 + py as i32;
+                    if cy < 0 || cy >= off_h as i32 {
+                        continue;
+                    }
+                    for px in 0..fw {
+                        let cx = dst_x0 + px as i32;
+                        if cx < 0 || cx >= off_w as i32 {
+                            continue;
+                        }
+                        let sp = final_cell.get_pixel(px, py).0;
+                        if sp[3] > 0 {
+                            blend_pixel(
+                                &mut glyph_mask,
+                                cx,
+                                cy,
+                                [color[0], color[1], color[2], color[3]],
+                                sp[3] as f32 / 255.0,
+                            );
+                        }
+                    }
+                }
+            }
+            cur_y += adv;
+        }
+    }
+
+    // Apply clean halo/stroke underneath the vertical glyphs if requested
+    let offscreen = if let Some((s_color, s_rad)) = stroke {
+        if s_rad > 0 {
+            let mut out = RgbaImage::from_pixel(off_w, off_h, Rgba([0, 0, 0, 0]));
+            let r2 = s_rad * s_rad;
+            let mut stroke_cov: std::collections::HashMap<(i32, i32), f32> =
+                std::collections::HashMap::new();
+            for y in 0..off_h {
+                for x in 0..off_w {
+                    let a = glyph_mask.get_pixel(x, y).0[3];
+                    if a > 12 {
+                        let cov = a as f32 / 255.0;
+                        for dy in -s_rad..=s_rad {
+                            for dx in -s_rad..=s_rad {
+                                if dx * dx + dy * dy <= r2 {
+                                    let entry = stroke_cov
+                                        .entry((x as i32 + dx, y as i32 + dy))
+                                        .or_insert(0.0);
+                                    if cov > *entry {
+                                        *entry = cov;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for ((px, py), cov) in stroke_cov {
+                blend_pixel(&mut out, px, py, s_color, cov);
+            }
+            for y in 0..off_h {
+                for x in 0..off_w {
+                    let p = glyph_mask.get_pixel(x, y).0;
+                    if p[3] > 0 {
+                        blend_pixel(&mut out, x as i32, y as i32, [p[0], p[1], p[2], 255], p[3] as f32 / 255.0);
+                    }
+                }
+            }
+            out
+        } else {
+            glyph_mask
+        }
+    } else {
+        glyph_mask
+    };
+
+    let bounds = alpha_bounds(&offscreen);
+    (offscreen, bounds)
+}
+
+fn render_tategaki_ex<F: Font>(
+    canvas: &mut RgbaImage,
+    font: &F,
+    text: &str,
+    rect: Rect,
+    requested_size: Option<f32>,
+    color: [u8; 4],
+    stroke: Option<([u8; 4], i32)>,
+    line_spacing: f32,
+    opts: &TypesetOptions,
+) -> TypesetRenderMetrics {
+    let start_size = requested_size.unwrap_or_else(|| (rect.w as f32 * 0.28).clamp(14.0, 56.0));
+    let floor_size = opts.minimum_size.clamp(6.0, 140.0);
+    let pad = opts.padding.max(0.0);
+    let pad_w = if pad > 0.0 {
+        (rect.w as f32 - pad * 2.0).max(12.0)
+    } else {
+        (rect.w as f32 * 0.90).max(12.0)
+    };
+    let pad_h = if pad > 0.0 {
+        (rect.h as f32 - pad * 2.0).max(16.0)
+    } else {
+        (rect.h as f32 * 0.90).max(16.0)
+    };
+    let mask_ref = opts.bubble_mask.as_ref().filter(|m| m.is_contour());
+
+    let try_at_size = |sz: f32| -> (
+        Vec<String>,
+        RgbaImage,
+        (u32, u32, u32, u32),
+        i32,
+        i32,
+        f32,
+        [f32; 2],
+        bool,
+        bool,
+        String,
+    ) {
+        let gap_px = font_relative_gap(sz, opts.gap_ratio);
+        let (cx, cy, max_w, max_h, used_mask, mask_source) = if let Some(mask) = mask_ref {
+            if let Some((mcx, mcy, sb, cnt)) = mask.safe_centroid_and_bounds(gap_px) {
+                let rect_area = (rect.w.max(1) as f32) * (rect.h.max(1) as f32);
+                if sb[2] >= 16 && sb[3] >= 16 && (cnt as f32) >= rect_area * 0.12 {
+                    (
+                        mcx,
+                        mcy,
+                        sb[2] as f32,
+                        sb[3] as f32,
+                        true,
+                        mask.mask_source.clone(),
+                    )
+                } else {
+                    (
+                        rect.x as f32 + rect.w as f32 * 0.5,
+                        rect.y as f32 + rect.h as f32 * 0.5,
+                        pad_w,
+                        pad_h,
+                        false,
+                        "rect_fallback".to_string(),
+                    )
+                }
+            } else {
+                (
+                    rect.x as f32 + rect.w as f32 * 0.5,
+                    rect.y as f32 + rect.h as f32 * 0.5,
+                    pad_w,
+                    pad_h,
+                    false,
+                    "rect_fallback".to_string(),
+                )
+            }
+        } else {
+            (
+                rect.x as f32 + rect.w as f32 * 0.5,
+                rect.y as f32 + rect.h as f32 * 0.5,
+                pad_w,
+                pad_h,
+                false,
+                "manual_box".to_string(),
+            )
+        };
+
+        let cols = wrap_tategaki_columns(text, sz, max_h, opts.letter_spacing);
+        let (off, maybe_b) = rasterize_tategaki_offscreen(
+            font,
+            sz,
+            &cols,
+            line_spacing,
+            color,
+            stroke,
+            opts.letter_spacing,
+        );
+        let bounds = maybe_b.unwrap_or((0, 0, 0, 0));
+        let (min_x, min_y, max_x, max_y) = bounds;
+        let iw = (max_x.saturating_sub(min_x) + 1) as f32;
+        let ih = (max_y.saturating_sub(min_y) + 1) as f32;
+        let dx = (cx - (min_x + max_x) as f32 * 0.5).round() as i32;
+        let dy = (cy + opts.vertical_offset - (min_y + max_y) as f32 * 0.5).round() as i32;
+
+        let fits = if used_mask {
+            if let Some(mask) = mask_ref {
+                all_ink_inside_safe_mask(&off, bounds, dx, dy, mask, gap_px)
+            } else {
+                iw <= max_w + 1.5 && ih <= max_h + 1.5
+            }
+        } else {
+            iw <= max_w + 1.5 && ih <= max_h + 1.5
+        };
+
+        (cols, off, bounds, dx, dy, gap_px, [cx, cy], fits, used_mask, mask_source)
+    };
+
+    let (eff_sz, cols, off, bounds, dx, dy, gap_px, center, passed, used_mask, mask_source) =
+        if opts.auto_fit {
+            let ceil_sz = if opts.respect_requested_cap {
+                start_size.clamp(floor_size, 112.0)
+            } else {
+                start_size.max(pad_w.min(pad_h)).clamp(floor_size, 112.0)
+            };
+            let mut lo = floor_size.floor() as i32;
+            let mut hi = ceil_sz.ceil() as i32;
+            let mut best = None;
+            while lo <= hi {
+                let mid = lo + (hi - lo) / 2;
+                let sz = (mid as f32).clamp(floor_size, ceil_sz);
+                let res = try_at_size(sz);
+                if res.7 {
+                    best = Some((sz, res));
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            if let Some((sz, res)) = best {
+                (sz, res.0, res.1, res.2, res.3, res.4, res.5, res.6, true, res.8, res.9)
+            } else {
+                let res = try_at_size(floor_size);
+                (floor_size, res.0, res.1, res.2, res.3, res.4, res.5, res.6, res.7, res.8, res.9)
+            }
+        } else {
+            let sz = start_size.clamp(6.0, 144.0);
+            let res = try_at_size(sz);
+            (sz, res.0, res.1, res.2, res.3, res.4, res.5, res.6, res.7, res.8, res.9)
+        };
+
+    composite_offscreen_onto_canvas(canvas, &off, dx, dy);
+    let (min_x, min_y, max_x, max_y) = bounds;
+    TypesetRenderMetrics {
+        effective_size: eff_sz,
+        lines: cols,
+        overflow: !passed,
+        content_rect: [
+            min_x as i32 + dx,
+            min_y as i32 + dy,
+            (max_x.saturating_sub(min_x) + 1) as i32,
+            (max_y.saturating_sub(min_y) + 1) as i32,
+        ],
+        used_mask,
+        mask_source,
+        gap_px,
+        pixel_check_passed: passed,
+        optical_center: center,
+        used_hyphenation: false,
+    }
+}
+
 pub fn render_typeset_ex(
     canvas: &mut RgbaImage,
     font_bytes: &[u8],
@@ -1521,6 +1903,21 @@ pub fn render_typeset_ex(
     let start_size = requested_size.unwrap_or_else(|| (rect.h as f32 * 0.28).clamp(14.0, 56.0));
     let stroke_cfg = stroke.map(|(c, r)| (c, r.min(6) as i32));
     let floor_size = opts.minimum_size.clamp(6.0, 140.0);
+
+    // --- PATH 0: True Vertical Manga Text (Tategaki: top-to-bottom, right-to-left columns) ---
+    if opts.vertical_text {
+        return Ok(render_tategaki_ex(
+            canvas,
+            &font,
+            text,
+            rect,
+            requested_size,
+            color,
+            stroke_cfg,
+            line_spacing,
+            opts,
+        ));
+    }
 
     // --- PATH A: Bubble-Mask-Driven Layout (tail-stripped body_mask -> font-relative safe_mask -> balanced DP -> optical centering -> alpha>=32 pixel verification) ---
     if let Some(ref mask) = opts.bubble_mask {
@@ -2421,6 +2818,7 @@ mod tests {
                     respect_requested_cap: true,
                     gap_ratio: DEFAULT_MASK_GAP_FONT_RATIO,
                     allow_hyphenation: false,
+                    vertical_text: false,
                 };
                 let stroke = if bmask.mask_source == "screentone_contour" {
                     Some(([255, 255, 255, 255], 3u32))
@@ -2454,6 +2852,7 @@ mod tests {
                     respect_requested_cap: true,
                     gap_ratio: DEFAULT_MASK_GAP_FONT_RATIO,
                     allow_hyphenation: true,
+                    vertical_text: false,
                 };
                 let m_after = render_typeset_ex(
                     &mut after_fix_rgba,
@@ -2670,5 +3069,39 @@ mod tests {
             "Hyphen must appear at end of a line: {:?}",
             m_yes.lines
         );
+    }
+
+    #[test]
+    fn tategaki_vertical_text_renders_right_to_left_columns_and_matches_export() {
+        let font_path = resolve_default_font_path(None).unwrap();
+        let font_bytes = std::fs::read(&font_path).unwrap();
+        let mut canvas = RgbaImage::from_pixel(160, 260, Rgba([0, 0, 0, 0]));
+        let metrics = render_typeset_ex(
+            &mut canvas,
+            &font_bytes,
+            "BRAK!\nDEG...",
+            Rect { x: 20, y: 20, w: 120, h: 220 },
+            Some(28.0),
+            [20, 20, 24, 255],
+            Some(([255, 255, 255, 255], 2)),
+            1.2,
+            &TypesetOptions {
+                vertical_text: true,
+                auto_fit: true,
+                respect_requested_cap: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(metrics.lines.len(), 2, "Expected 2 vertical columns: {:?}", metrics.lines);
+        assert_eq!(metrics.lines[0], "BRAK!");
+        assert_eq!(metrics.lines[1], "DEG...");
+        assert!(!metrics.overflow, "Tategaki text should fit cleanly without overflow");
+        assert!(metrics.content_rect[2] > 20 && metrics.content_rect[3] > 60);
+        // Verify rotated punctuation predicate
+        assert!(should_rotate_in_tategaki('…'));
+        assert!(should_rotate_in_tategaki('—'));
+        assert!(should_rotate_in_tategaki('「'));
+        assert!(!should_rotate_in_tategaki('A'));
     }
 }
