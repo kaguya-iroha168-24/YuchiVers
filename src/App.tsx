@@ -3149,7 +3149,21 @@ export default function App() {
               onJumpIssue={jumpToQaIssue}
               onQaReportChange={(nextReport, nextState) => {
                 setQaReport(nextReport);
-                if (nextState) setState(nextState);
+                if (nextState) {
+                  setState(prev => {
+                    if (!prev.chapter || !nextState.chapter) return nextState;
+                    const prevThumbs = new Map(prev.chapter.pages.map(p => [p.id, p.thumbnail]));
+                    return {
+                      ...nextState,
+                      chapter: {
+                        ...nextState.chapter,
+                        pages: nextState.chapter.pages.map(p =>
+                          p.thumbnail ? p : { ...p, thumbnail: prevThumbs.get(p.id) },
+                        ),
+                      },
+                    };
+                  });
+                }
               }}
               onExportChapter={() => { void flushEdits().then(() => setExportOpen(true), reportError); }}
             />

@@ -4,7 +4,12 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   plugins: [tailwindcss()],
   clearScreen: false,
-  server: { host: '127.0.0.1' },
+  server: {
+    host: '127.0.0.1',
+    watch: {
+      ignored: ['**/src-tauri/**', '**/.cache/**', '**/releases/**', '**/.venv-standalone/**'],
+    },
+  },
   build: {
     rollupOptions: {
       output: {

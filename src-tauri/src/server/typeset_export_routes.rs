@@ -1399,7 +1399,7 @@ pub(crate) async fn qa_set_approved(
     Json(json!({
         "ok": true,
         "report": report,
-        "state": st.public_state(true, false, false)
+        "state": st.public_state(false, false, false)
     }))
     .into_response()
 }

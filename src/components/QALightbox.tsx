@@ -219,11 +219,21 @@ export function QALightbox({
       cancelled = true;
       controller.abort();
       for (const u of created) URL.revokeObjectURL(u);
+      const createdSet = new Set(created);
       const next = { ...hdUrlsRef.current };
       for (const k of Object.keys(next)) {
-        if (created.includes(next[k])) delete next[k];
+        if (createdSet.has(next[k])) delete next[k];
       }
       hdUrlsRef.current = next;
+      setHdUrls(prev => {
+        let changed = false;
+        const cleaned: Record<string, string> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (createdSet.has(v)) changed = true;
+          else cleaned[k] = v;
+        }
+        return changed ? cleaned : prev;
+      });
     };
   }, [api, viewMode, pageSig]);
 
@@ -435,6 +445,20 @@ export function QALightbox({
         </div>
 
         <div className="hf-qa-header-right">
+          <button
+            type="button"
+            className="hf-qa-compare-cta"
+            disabled={disabled || pages.length === 0}
+            title="Buka Slider Perbandingan Sebelum / Sesudah (Raw vs Final/Clean) resolusi penuh"
+            onClick={() => {
+              const targetId = pages.some(p => p.id === activePageId) ? activePageId : pages[0]?.id;
+              if (targetId) openInspector(targetId, 'compare');
+            }}
+          >
+            <SplitSquareHorizontal size={14} strokeWidth={1.9} aria-hidden="true" />
+            <span>Bandingkan Raw ↔ Final</span>
+          </button>
+
           <HfSegmented<QAViewMode>
             value={viewMode}
             ariaLabel="Lapisan pratinjau QA"
@@ -606,142 +630,155 @@ export function QALightbox({
         </div>
       )}
 
-      <div className={`hf-qa-grid ${gridDensityClass}`}>
-        {visible.map(({ page, index, summary, status, stat }) => {
-          const isCurrent = page.id === activePageId;
-          const total = summary ? summary.totalBubbles : (stat ? stat.total : page.bubbles);
-          const done = summary ? summary.translatedCount : (stat ? stat.done : (page.translated ? total : 0));
-          const hdKey = `${page.id}:${viewMode}:${page.revision}`;
-          const imgSrc = hdUrls[hdKey] ?? thumbDataUrl(page.thumbnail);
-          const pageNum = String(index + 1).padStart(2, '0');
-          const isApproved = Boolean(summary?.approved || page.approved);
-          const ovCount = summary?.overflowCount ?? (stat?.errors ?? 0);
-          const untransCount = summary?.untranslatedCount ?? 0;
-          const fontMiss = summary?.missingFontCount ?? 0;
-          const leftoverCount = summary?.leftoverTextCount ?? 0;
+      <div className="hf-qa-scroll">
+        <div className={`hf-qa-grid ${gridDensityClass}`}>
+          {visible.map(({ page, index, summary, status, stat }) => {
+            const isCurrent = page.id === activePageId;
+            const total = summary ? summary.totalBubbles : (stat ? stat.total : page.bubbles);
+            const done = summary ? summary.translatedCount : (stat ? stat.done : (page.translated ? total : 0));
+            const hdKey = `${page.id}:${viewMode}:${page.revision}`;
+            const imgSrc = hdUrls[hdKey] ?? thumbDataUrl(page.thumbnail);
+            const pageNum = String(index + 1).padStart(2, '0');
+            const isApproved = Boolean(summary?.approved || page.approved);
+            const ovCount = summary?.overflowCount ?? (stat?.errors ?? 0);
+            const untransCount = summary?.untranslatedCount ?? 0;
+            const fontMiss = summary?.missingFontCount ?? 0;
+            const leftoverCount = summary?.leftoverTextCount ?? 0;
 
-          return (
-            <article
-              key={page.id}
-              className={`hf-qa-card ${status === 'error' ? 'is-error' : ''} ${isCurrent ? 'is-active' : ''}`}
-            >
-              <div
-                role="button"
-                tabIndex={0}
-                className="hf-qa-card-surface"
-                onClick={() => onOpenPage(page.id)}
-                onKeyDown={event => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    onOpenPage(page.id);
-                  }
-                }}
-                aria-label={`Buka Halaman ${pageNum} di Typeset`}
+            return (
+              <article
+                key={page.id}
+                className={`hf-qa-card ${status === 'error' ? 'is-error' : ''} ${isCurrent ? 'is-active' : ''}`}
               >
-                <div className="hf-qa-thumb">
-                  {imgSrc ? (
-                    <img
-                      loading="lazy"
-                      decoding="async"
-                      src={imgSrc}
-                      alt={`Halaman ${pageNum}`}
-                    />
-                  ) : (
-                    <div className="hf-qa-thumb-empty">
-                      <ImagePlus size={22} strokeWidth={1.5} aria-hidden="true" />
+                <div
+                  role="button"
+                  tabIndex={0}
+                  className="hf-qa-card-surface"
+                  onClick={() => openInspector(page.id, 'compare')}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      openInspector(page.id, 'compare');
+                    }
+                  }}
+                  aria-label={`Bandingkan Halaman ${pageNum} (Raw vs Final)`}
+                >
+                  <div className="hf-qa-thumb">
+                    {imgSrc ? (
+                      <img
+                        decoding="async"
+                        src={imgSrc}
+                        alt={`Halaman ${pageNum}`}
+                      />
+                    ) : (
+                      <div className="hf-qa-thumb-empty">
+                        <ImagePlus size={22} strokeWidth={1.5} aria-hidden="true" />
+                      </div>
+                    )}
+
+                    <span className={`hf-qa-page-pill ${isCurrent ? 'is-active' : ''}`}>
+                      {pageNum}
+                    </span>
+
+                    <div className="hf-qa-hover-meta">
+                      <span>{page.width} × {page.height}</span>
+                      <span>Klik untuk Bandingkan</span>
+                    </div>
+                  </div>
+
+                  {/* Per-page mini checklist badges when issues exist */}
+                  {(ovCount > 0 || fontMiss > 0 || leftoverCount > 0 || untransCount > 0) && (
+                    <div className="hf-qa-card-issues">
+                      {ovCount > 0 && <span className="hf-qa-mini-tag is-err">Overflow {ovCount}</span>}
+                      {leftoverCount > 0 && <span className="hf-qa-mini-tag is-err">Sisa teks {leftoverCount}</span>}
+                      {fontMiss > 0 && <span className="hf-qa-mini-tag is-err">Font {fontMiss}</span>}
+                      {untransCount > 0 && <span className="hf-qa-mini-tag is-warn">Belum TL {untransCount}</span>}
                     </div>
                   )}
 
-                  <span className={`hf-qa-page-pill ${isCurrent ? 'is-active' : ''}`}>
-                    {pageNum}
-                  </span>
+                  <div className="hf-qa-card-foot">
+                    <div className="hf-qa-card-meta">
+                      <span className="hf-qa-card-label">Halaman {pageNum}</span>
+                      <span className="hf-qa-card-sub" title={page.name}>
+                        {total > 0 ? `${done}/${total} balon` : page.cleaned ? 'Sudah bersih' : 'Belum diproses'}
+                      </span>
+                    </div>
 
-                  <div className="hf-qa-card-quick-btns">
                     <button
                       type="button"
-                      className="hf-qa-zoom-btn"
-                      aria-label={`Bandingkan Sebelum/Sesudah Halaman ${pageNum}`}
-                      title="Bandingkan Sebelum/Sesudah (Slider)"
+                      disabled={disabled || !api || approvingBusy}
+                      onClick={event => {
+                        event.stopPropagation();
+                        void handleToggleApprove({ pageId: page.id, approved: !isApproved });
+                      }}
+                      title={isApproved ? 'Batalkan Siap Rilis halaman ini' : 'Tandai halaman ini Siap Rilis'}
+                      className={`hf-qa-status-pill is-clickable ${
+                        isApproved
+                          ? 'is-approved'
+                          : status === 'error'
+                            ? 'is-error'
+                            : 'is-check'
+                      }`}
+                    >
+                      {isApproved ? (
+                        <>
+                          <Check size={11} strokeWidth={2.25} aria-hidden="true" />
+                          <span>Siap</span>
+                        </>
+                      ) : status === 'error' ? (
+                        <>
+                          <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+                          <span>{ovCount + fontMiss + leftoverCount}</span>
+                        </>
+                      ) : (
+                        <span>Cek</span>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="hf-qa-card-actions">
+                    <button
+                      type="button"
+                      className="hf-qa-card-btn is-compare"
+                      title="Bandingkan Sebelum/Sesudah (Slider Tirai)"
                       onClick={event => {
                         event.stopPropagation();
                         openInspector(page.id, 'compare');
                       }}
                     >
-                      <SplitSquareHorizontal size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <SplitSquareHorizontal size={12} strokeWidth={1.9} aria-hidden="true" />
+                      <span>Bandingkan</span>
                     </button>
                     <button
                       type="button"
-                      className="hf-qa-zoom-btn"
-                      aria-label={`Perbesar Halaman ${pageNum} resolusi penuh`}
-                      title="Perbesar resolusi penuh (1:1)"
+                      className="hf-qa-card-btn"
+                      title="Lihat 1:1 resolusi penuh"
                       onClick={event => {
                         event.stopPropagation();
                         openInspector(page.id, viewMode);
                       }}
                     >
-                      <Maximize2 size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <Maximize2 size={12} strokeWidth={1.8} aria-hidden="true" />
+                      <span>1:1</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="hf-qa-card-btn"
+                      title="Buka halaman ini di tab Typeset"
+                      onClick={event => {
+                        event.stopPropagation();
+                        onOpenPage(page.id);
+                      }}
+                    >
+                      <Pencil size={12} strokeWidth={1.8} aria-hidden="true" />
+                      <span>Edit</span>
                     </button>
                   </div>
-
-                  <div className="hf-qa-hover-meta">
-                    <span>{page.width} × {page.height}</span>
-                    <span>{done}/{total} balon</span>
-                  </div>
                 </div>
-
-                {/* Per-page mini checklist badges when issues exist */}
-                {(ovCount > 0 || fontMiss > 0 || leftoverCount > 0 || untransCount > 0) && (
-                  <div className="hf-qa-card-issues">
-                    {ovCount > 0 && <span className="hf-qa-mini-tag is-err">Overflow {ovCount}</span>}
-                    {leftoverCount > 0 && <span className="hf-qa-mini-tag is-err">Sisa teks {leftoverCount}</span>}
-                    {fontMiss > 0 && <span className="hf-qa-mini-tag is-err">Font {fontMiss}</span>}
-                    {untransCount > 0 && <span className="hf-qa-mini-tag is-warn">Belum TL {untransCount}</span>}
-                  </div>
-                )}
-
-                <div className="hf-qa-card-foot">
-                  <div className="hf-qa-card-meta">
-                    <span className="hf-qa-card-label">Halaman {pageNum}</span>
-                    <span className="hf-qa-card-sub" title={page.name}>
-                      {total > 0 ? `${done}/${total} balon` : page.cleaned ? 'Sudah bersih' : 'Belum diproses'}
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={disabled || !api || approvingBusy}
-                    onClick={event => {
-                      event.stopPropagation();
-                      void handleToggleApprove({ pageId: page.id, approved: !isApproved });
-                    }}
-                    title={isApproved ? 'Batalkan Siap Rilis halaman ini' : 'Tandai halaman ini Siap Rilis'}
-                    className={`hf-qa-status-pill is-clickable ${
-                      isApproved
-                        ? 'is-approved'
-                        : status === 'error'
-                          ? 'is-error'
-                          : 'is-check'
-                    }`}
-                  >
-                    {isApproved ? (
-                      <>
-                        <Check size={11} strokeWidth={2.25} aria-hidden="true" />
-                        <span>Siap</span>
-                      </>
-                    ) : status === 'error' ? (
-                      <>
-                        <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
-                        <span>{ovCount + fontMiss + leftoverCount}</span>
-                      </>
-                    ) : (
-                      <span>Cek</span>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </article>
-          );
-        })}
+              </article>
+            );
+          })}
+        </div>
       </div>
 
       {/* Full-Resolution 1:1 QA Inspector & C8 Before/After Curtain Slider Modal */}

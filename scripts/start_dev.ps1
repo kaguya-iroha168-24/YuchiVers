@@ -3,9 +3,8 @@ param([switch]$DryRun)
 $ErrorActionPreference = 'Stop'
 $workspace = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $cache = Join-Path $workspace '.cache'
-$temp = Join-Path $cache 'tmp'
 
-New-Item -ItemType Directory -Force -Path $cache, $temp | Out-Null
+New-Item -ItemType Directory -Force -Path $cache | Out-Null
 Set-Location -LiteralPath $workspace
 
 if (-not (Test-Path -LiteralPath (Join-Path $workspace 'node_modules'))) {
@@ -55,8 +54,6 @@ if (-not (Test-Path -LiteralPath $configPath) -or (Get-Content -LiteralPath $con
 
 $env:CARGO_TARGET_DIR = Join-Path $workspace 'src-tauri\target'
 $env:npm_config_cache = Join-Path $cache 'npm'
-$env:TEMP = $temp
-$env:TMP = $temp
 $env:YUCHI_DEV_PORT = [string]$port
 
 Write-Output "YuchiVers Tauri frontend: http://127.0.0.1:$port"
