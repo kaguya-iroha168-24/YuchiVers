@@ -1984,4 +1984,39 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&work_dir);
     }
+
+    #[test]
+    fn parent_volume_cover_detects_named_and_single_image_and_ignores_outro() {
+        let root = std::env::temp_dir().join(format!("yuchi_volcover_{}", uuid::Uuid::new_v4()));
+        let series = root.join("Shimeji Simulation");
+        let vol1 = series.join("Vol 1");
+        let ch1 = vol1.join("Vol 1 Ch 1 - Friend");
+        let vol4 = series.join("Vol 4");
+        let ch38 = vol4.join("Vol 4 Ch 38 - Exvacation");
+        let vol_multi = series.join("Vol Multi");
+        let ch_multi = vol_multi.join("Ch 1");
+        std::fs::create_dir_all(&ch1).unwrap();
+        std::fs::create_dir_all(&ch38).unwrap();
+        std::fs::create_dir_all(&ch_multi).unwrap();
+
+        // Vol 1: named Poster Vol 1.jpg + another random image -> picks Poster Vol 1.jpg
+        let poster1 = vol1.join("Poster Vol 1.jpg");
+        RgbImage::from_pixel(32, 48, Rgb([200, 120, 80])).save(&poster1).unwrap();
+        RgbImage::from_pixel(32, 48, Rgb([100, 100, 100])).save(vol1.join("extra_sketch.jpg")).unwrap();
+        assert_eq!(routes::find_parent_volume_cover(&ch1), Some(poster1));
+
+        // Vol 4: single Danbooru artwork + Outro.......png~ backup -> picks artwork
+        let art4 = vol4.join("__tsukishima_shijima_142bf1af.jpg");
+        RgbImage::from_pixel(32, 48, Rgb([140, 180, 210])).save(&art4).unwrap();
+        std::fs::write(vol4.join("Outro.......png~"), b"backup").unwrap();
+        RgbImage::from_pixel(16, 16, Rgb([0, 0, 0])).save(vol4.join("Outro_credits.png")).unwrap();
+        assert_eq!(routes::find_parent_volume_cover(&ch38), Some(art4));
+
+        // Multiple unrelated non-cover images -> returns None (safe fallback to Page 1)
+        RgbImage::from_pixel(16, 16, Rgb([10, 10, 10])).save(vol_multi.join("img_a.jpg")).unwrap();
+        RgbImage::from_pixel(16, 16, Rgb([20, 20, 20])).save(vol_multi.join("img_b.jpg")).unwrap();
+        assert_eq!(routes::find_parent_volume_cover(&ch_multi), None);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

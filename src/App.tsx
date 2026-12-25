@@ -734,6 +734,7 @@ export default function App() {
             ? `Diproses (${completedPages}/${pagesCount} hal)`
             : `${pagesCount} halaman · Siap dikerjakan`;
 
+      let recordedId: string | null = null;
       if (bindingProjectIdRef.current) {
         const boundId = bindingProjectIdRef.current;
         bindingProjectIdRef.current = null;
@@ -752,6 +753,7 @@ export default function App() {
           statusLabel,
         });
         setActiveProjectId(boundId);
+        recordedId = boundId;
       } else {
         const list = addOrUpdateRecentProject({
           seriesTitle,
@@ -769,7 +771,26 @@ export default function App() {
           targetLang: 'ID',
           preset: 'Seinen High-Detail',
         });
-        if (list.length > 0) setActiveProjectId(list[0].id);
+        if (list.length > 0) {
+          setActiveProjectId(list[0].id);
+          recordedId = list[0].id;
+        }
+      }
+
+      // Non-blocking check: if parent volume folder has a cover image (e.g. `Vol 4/Poster...jpg`), apply it automatically
+      if (recordedId && pickedPath && api) {
+        const targetId = recordedId;
+        void api
+          .getCoverThumb(pickedPath)
+          .then(res => {
+            if (res.coverImage) {
+              updateProjectInfo(targetId, {
+                coverImage: res.coverImage,
+                coverSource: res.isVolumeCover ? 'volume' : 'page',
+              });
+            }
+          })
+          .catch(() => {});
       }
     } catch {
       // Fallback silently if metadata extraction fails
@@ -3004,11 +3025,24 @@ export default function App() {
                         : reopenedStatus === 'in_progress'
                           ? `Diproses (${reopenedDone}/${reopenedCount} hal)`
                           : `${reopenedCount} halaman · Siap dikerjakan`,
-                    ...(firstThumb
+                    ...(firstThumb && project.coverSource !== 'volume'
                       ? { coverImage: thumbDataUrl(firstThumb) ?? undefined }
                       : {}),
                     isMissing: false,
                   });
+                  if (project.coverSource !== 'volume' && target.path) {
+                    void client
+                      .getCoverThumb(target.path)
+                      .then(res => {
+                        if (res.coverImage) {
+                          updateProjectInfo(project.id, {
+                            coverImage: res.coverImage,
+                            coverSource: res.isVolumeCover ? 'volume' : 'page',
+                          });
+                        }
+                      })
+                      .catch(() => {});
+                  }
                   await refresh(client, true, next, () => {
                     resetSelection();
                     setQueuedPages(new Set());

@@ -79,9 +79,16 @@ export type TranslationSettings = {
 type SupportedProvider = 'gemini' | 'openai' | 'deepseek';
 type OpenPopover = null | 'language' | 'keyMenu' | 'model' | 'prompt' | 'detection' | 'inpainting' | 'uiLanguage' | 'font';
 
-const FALLBACK_APP_VERSION = '1.3.1';
+const FALLBACK_APP_VERSION = '1.3.2';
 
 const APP_CHANGELOG: ReadonlyArray<{ version: string; summary: string; items: string[] }> = [
+  {
+    version: '1.3.2',
+    summary: 'Deteksi otomatis cover volume di Rak Studio',
+    items: [
+      'Saat membuka chapter di dalam folder volume (mis. Vol 1..Vol 5), YuchiVers otomatis mendeteksi gambar cover/poster di folder volume induk untuk ditampilkan di Rak Studio tanpa mengganggu daftar halaman kerja.',
+    ],
+  },
   {
     version: '1.3.1',
     summary: 'Cover & thumbnail tajam, QA Lightbox HD + 1:1 Inspector, & perbaikan teks Pengaturan',

@@ -9,6 +9,7 @@ export interface MangaProject {
   chapterTitle: string;
   chapterNumber: number;
   coverImage?: string; // can be absolute disk path or data:image/... url
+  coverSource?: 'volume' | 'page';
   pagesCount: number;
   completedPages: number;
   progressPercent: number;

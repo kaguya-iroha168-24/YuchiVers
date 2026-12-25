@@ -2023,6 +2023,103 @@ pub(crate) struct EnginePrefsPayload {
     execution_provider: String,
 }
 
+/// Look 1 directory level above a chapter folder for a Volume Cover image (e.g. `Vol 1/Poster Vol 1.jpg`
+/// or a single cover illustration directly inside `Vol 4/`). Never scans drive roots or generic user folders.
+pub(crate) fn find_parent_volume_cover(chapter_path: &Path) -> Option<PathBuf> {
+    let chapter_dir = if chapter_path.is_dir() {
+        chapter_path
+    } else {
+        chapter_path.parent()?
+    };
+    let parent_dir = chapter_dir.parent()?;
+    // Guard: never scan drive roots (e.g. `C:\`) or generic user folders
+    parent_dir.parent()?;
+    let parent_name = parent_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        parent_name.as_str(),
+        "" | "downloads"
+            | "desktop"
+            | "pictures"
+            | "documents"
+            | "videos"
+            | "music"
+            | "temp"
+            | "tmp"
+            | "users"
+            | "recent_imports"
+            | "projects"
+            | "exports"
+    ) {
+        return None;
+    }
+
+    let mut candidates: Vec<(String, PathBuf)> = std::fs::read_dir(parent_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            if !p.is_file() || !is_image_path(p) {
+                return false;
+            }
+            let fname = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if fname.starts_with('.') {
+                return false;
+            }
+            // Skip outro / credit / recruitment / logo sheets sitting in the volume folder
+            let excluded = [
+                "outro",
+                "credit",
+                "banner",
+                "recruit",
+                "promo",
+                "logo",
+                "watermark",
+            ]
+            .iter()
+            .any(|kw| fname.contains(kw));
+            !excluded
+        })
+        .map(|p| {
+            let n = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            (n, p)
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by(|a, b| natural_key(&a.0).cmp(&natural_key(&b.0)));
+
+    // Priority 1: explicitly named cover/poster/folder/vol/front image
+    if let Some((_, p)) = candidates.iter().find(|(name, _)| {
+        let low = name.to_ascii_lowercase();
+        ["cover", "poster", "folder", "vol", "front"]
+            .iter()
+            .any(|kw| low.contains(kw))
+    }) {
+        return Some(p.clone());
+    }
+
+    // Priority 2: exactly 1 image directly inside the parent volume folder (e.g. artwork file in `Vol 2/`..`Vol 5/`)
+    if candidates.len() == 1 {
+        return Some(candidates.remove(0).1);
+    }
+
+    None
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CoverThumbPayload {
@@ -2039,9 +2136,16 @@ pub(crate) async fn system_cover_thumb(
     }
     let path = PathBuf::from(payload.path.trim());
     if !path.exists() {
-        return Json(json!({ "coverImage": null })).into_response();
+        return Json(json!({ "coverImage": null, "isVolumeCover": false })).into_response();
     }
-    let res = tokio::task::spawn_blocking(move || -> Option<String> {
+    let res = tokio::task::spawn_blocking(move || -> Option<(String, bool)> {
+        if let Some(vol_cover) = find_parent_volume_cover(&path) {
+            if let Ok(page) = decode_image_file(&vol_cover) {
+                if let Some(b64) = crate::server::state::encode_thumbnail_data_url(&page.source) {
+                    return Some((format!("data:image/jpeg;base64,{b64}"), true));
+                }
+            }
+        }
         let img = if path.is_dir() {
             let mut entries: Vec<(String, PathBuf)> = std::fs::read_dir(&path)
                 .ok()?
@@ -2073,12 +2177,17 @@ pub(crate) async fn system_cover_thumb(
             pages.into_iter().next()?.working
         };
         let b64 = crate::server::state::encode_thumbnail_data_url(&img)?;
-        Some(format!("data:image/jpeg;base64,{b64}"))
+        Some((format!("data:image/jpeg;base64,{b64}"), false))
     })
     .await
     .ok()
     .flatten();
-    Json(json!({ "coverImage": res })).into_response()
+    match res {
+        Some((cover, is_vol)) => {
+            Json(json!({ "coverImage": cover, "isVolumeCover": is_vol })).into_response()
+        }
+        None => Json(json!({ "coverImage": null, "isVolumeCover": false })).into_response(),
+    }
 }
 
 pub(crate) async fn system_engine_prefs_set(

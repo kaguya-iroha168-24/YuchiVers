@@ -428,9 +428,12 @@ export class Api {
     return this.post<EnginePrefsInfo>('/v1/system/engine-prefs', { executionProvider });
   }
 
-  async getCoverThumb(path: string): Promise<string | null> {
-    const res = await this.post<{ coverImage: string | null }>('/v1/system/cover-thumb', { path });
-    return res.coverImage ?? null;
+  async getCoverThumb(path: string): Promise<{ coverImage: string | null; isVolumeCover: boolean }> {
+    const res = await this.post<{ coverImage: string | null; isVolumeCover?: boolean }>('/v1/system/cover-thumb', { path });
+    return {
+      coverImage: res.coverImage ?? null,
+      isVolumeCover: Boolean(res.isVolumeCover),
+    };
   }
 
   async fetchPageImageUrl(

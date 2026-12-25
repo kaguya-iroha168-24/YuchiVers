@@ -453,21 +453,29 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
     void validateRecentProjects(saved, api, activeProjectId).then(async validated => {
       if (cancelled) return;
       setProjects(validated);
-      // Automatically upgrade legacy low-res PNG thumbnails on Rak Studio to sharp 600px Lanczos3 JPEG covers
-      const stale = validated.filter(
+      // Automatically detect parent Volume Cover (e.g. `Vol 4/Poster...jpg`) or upgrade legacy low-res PNG covers
+      const needsRefresh = validated.filter(
         p =>
           !p.isMissing &&
           Boolean(p.folderPath || p.imagePaths?.[0]) &&
-          (!p.coverImage || p.coverImage.startsWith('data:image/png;base64,')),
+          (p.coverSource === undefined ||
+            !p.coverImage ||
+            p.coverImage.startsWith('data:image/png;base64,')),
       );
-      for (const proj of stale) {
+      for (const proj of needsRefresh) {
         if (cancelled) break;
-        const target = proj.imagePaths?.[0] || proj.folderPath;
+        const target = proj.folderPath || proj.imagePaths?.[0];
         if (!target) continue;
         try {
           const fresh = await api.getCoverThumb(target);
-          if (fresh && !cancelled) {
-            const nextList = updateProjectInfo(proj.id, { coverImage: fresh });
+          if (fresh.coverImage && !cancelled) {
+            const nextList = updateProjectInfo(proj.id, {
+              coverImage: fresh.coverImage,
+              coverSource: fresh.isVolumeCover ? 'volume' : 'page',
+            });
+            setProjects(nextList);
+          } else if (!cancelled) {
+            const nextList = updateProjectInfo(proj.id, { coverSource: 'page' });
             setProjects(nextList);
           }
         } catch {
