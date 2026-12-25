@@ -1,145 +1,133 @@
 # YuchiVers
 
-**Local-first Desktop Studio for Manga Cleaning, Digital Image Processing, and Scanlation**  
-Created by **Bagas**
+**Studio Desktop Manga Cleaning, OCR, Translasi, Typesetting & QA — 100% Pure Rust + React (Tauri v2)**  
+*Local-first · Tanpa Python · Tanpa venv · Windows x64*
 
-YuchiVers adalah aplikasi desktop Windows **100% Pure Rust + React** berbasis **Tauri 2 + React 19 + TypeScript + Embedded Axum (Rust) + ONNX Runtime (`ort`)** untuk membersihkan teks, melakukan OCR, menerjemahkan, dan menata ulang tipografi halaman manga secara lokal (*local-first*) — **tanpa Python sama sekali**.
-
----
-
-## Quick Start (Setelah `git clone`)
-
-### Prasyarat
-- **Windows 10/11** (dengan WebView2 Runtime)
-- **Git for Windows** (dengan **Git LFS** aktif)
-- **Node.js 20+**
-- **Rust (`rustup` + `cargo`)** & **Microsoft C++ Build Tools** (MSVC)
-*(Tidak butuh Python, pip, atau PyTorch!)*
-
-### 1. Clone Repositori
-```powershell
-git clone https://github.com/kaguya-iroha168-24/YuchiVers.git
-cd YuchiVers
-```
-> Model ONNX lokal di `resources/models/` (`LaMa`, `Ogkalu`, `PP-OCRv4`) **otomatis ikut ter-download** lewat Git LFS (~140 MB). **`requirements.txt` tidak mengunduh PyTorch.**
-
-### 2. Install Dependensi
-```powershell
-# Frontend (dependensi Rust otomatis di-download Cargo dari src-tauri/Cargo.toml)
-npm install
-```
-
-### 3. Jalankan Aplikasi
-Pilih salah satu cara berikut:
-
-- **Mode Development (langsung buka + hot-reload):**
-  ```powershell
-  .\Start-YuchiVers-Dev.cmd
-  ```
-- **Compile & Jalankan `.exe` Release (tanpa terminal):**
-  ```powershell
-  npm run tauri build -- --no-bundle
-  ```
-  Setelah selesai, langsung klik dua kali **`src-tauri\target\release\YuchiVers.exe`**.
-- **Build Paket Rilis Ter-stage (`releases\YuchiVers.exe` + `YuchiVers.lnk`):**
-  ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1
-  ```
-
-> **Privasi API Key:** API key (Gemini / OpenAI / DeepSeek) tidak pernah disimpan di repositori Git. Pengaturan disimpan lokal di `%LOCALAPPDATA%\YuchiVersLabs\YuchiClean` pada masing-masing PC.
->
-> **Estimasi Ruang Disk & Pembersihan Cache Rust:**
-> - `git clone` (termasuk model ONNX): **~260 MB** · setelah `npm install` + `.venv-standalone`: **~700 MB**.
-> - Kompilasi Rust menyimpan cache besar di `src-tauri/target/` (`release` **~1,6 GB**, `debug` **~3,1 GB**). Jika sudah selesai build rilis (`releases/`), cache compile dapat dihapus kapan saja untuk menghemat ruang disk:
->   ```powershell
->   cargo clean --manifest-path src-tauri\Cargo.toml
->   ```
+YuchiVers adalah aplikasi desktop Windows untuk *scanlation* dan pengolahan halaman manga secara lokal. Seluruh mesin gambar, deteksi balon/teks, inpainting AI, OCR, layout tipografi, dan ekspor berjalan langsung di **Rust (`axum` + `ort` ONNX Runtime + `image` + `ab_glyph`)** dengan antarmuka **React 19 + TypeScript + Tauri v2**.
 
 ---
 
 ## Fitur Utama
 
-- **Pengolahan Citra Digital (100% Lokal / Offline):**
-  - Deteksi balon & teks otomatis: **Ogkalu ONNX (`detector-v4-s_int8`)**, **OpenCV fallback**, dan dukungan opsional **Shima V1 (YOLO)**.
-  - Inpainting & masking presisi: **LaMa ONNX** lokal, **OpenCV (Telea / Navier-Stokes)**, *White Fill*, serta alat koreksi interaktif (**Spot Brush**, **Bubble Touch-up `W`**, **Kotak Manual `L`**, **Mask Eraser `E`**, **Raw / Mask / Clean / Final**, **Undo/Redo**).
-- **OCR, Terjemahan & Manual Bridge:**
-  - OCR lokal: **PP-OCRv4 English (ONNX)**, **Windows OCR**, dan dukungan opsional **Manga OCR**.
-  - Terjemahan API (**Gemini**, **OpenAI**, **DeepSeek**) + **Manual Bridge (`.txt`)** berbasis ID stabil `[P01-B01]` untuk *copy-paste* tanpa API.
-- **Tipografi, Chapter & Ekspor Resolusi Asli:**
-  - *Live Typesetting* (Auto-Fit, 5 preset, font `.ttf`/`.otf`), dukungan berkas tunggal / folder / **`.cbz` / `.pdf` / `.yui`**, serta ekspor **`.png` / `.jpg` / `.cbz` / `.pdf` / `.zip` / Krita `.ora` / Layered `.psd`**.
+### 1. Clean (100% Lokal ONNX + Rust)
+- **Deteksi Otomatis:**
+  - **Shima (Bubble Mode):** Deteksi balon dialog penuh menggunakan `detector-v4-s_int8.onnx` + *wall ray-cast fitting* (mengikuti kontur dalam balon, mempertahankan balon elipsis non-teks).
+  - **Ogkalu Tight (Text Mode):** Deteksi ketat mengikuti area teks bebas & SFX.
+- **Inpainting & Masking:** **Auto LaMa (`lama_manga.onnx`)** lokal, **Local Fill**, serta alat koreksi manual (*Spot Brush*, *Restore / Healing Brush* ke gambar asli, *Bubble Touch-up `W`*, *Kotak Manual `L`*, *Mask Eraser `E`*, *Undo/Redo*).
+- **Akselerasi GPU:** **Auto GPU (DirectML / DirectX 12)** untuk NVIDIA/AMD/Intel dengan *fallback* otomatis ke CPU, atau mode **CPU saja** dari Pengaturan.
+
+### 2. Translate & OCR
+- **OCR Lokal:** **PP-OCRv4 (ONNX)** dengan indikator *confidence* + *fallback* **Windows OCR**.
+- **Translasi AI:** Mendukung **Gemini**, **OpenAI**, dan **DeepSeek** lengkap dengan **Glosarium per seri** (injeksi istilah otomatis) dan filter hemat token (*hanya kosong / berubah*).
+- **Manual Bridge (`.txt`):** Ekspor/impor teks ber-tag stabil `[P01-B01]` untuk *copy-paste* manual tanpa API (otomatis melewati balon kosong).
+
+### 3. Typeset (Mesin Layout Rust — `Preview = Export`)
+- Layout 100% dihitung di Rust sehingga hasil preview di kanvas identik dengan hasil ekspor.
+- Ekstraksi *safe mask* balon asli tanpa ekor, *balanced line-wrapping*, *optical ink centering*, pemenggalan suku kata Indonesia (PUEBI) sebagai opsi terakhir, ukuran font standar per chapter, rotasi **±90°**, dan teks vertikal manga (**Tategaki**).
+
+### 4. QA & Ekspor
+- **QA Lightbox HD:** Preview resolusi tinggi per halaman (`Final / Clean / Raw`), inspektor 1:1, dan deteksi *overflow* lintas halaman.
+- **Proyek & Penyimpanan:** Format proyek **`.yui`** (per halaman) & **`.yuipack`** (arsip 1 file satu chapter), autosave + *crash recovery*, serta auto-deteksi cover volume di **Rak Studio**.
+- **Ekspor Resolusi Asli:** **PNG, JPG, CBZ, PDF, ZIP, Layered PSD, Krita (`.ora`)**, plus **Preset Batch 1-klik**.
 
 ---
 
-## Struktur Folder
+## Prasyarat
 
-```text
-├─ src/               # Frontend React 19 + TypeScript + Vite 7 (Graphite Night + Calm Blue UI)
-├─ src-tauri/         # Backend & Engine 100% Rust (Tauri 2 + Axum + ort ONNX + image + ab_glyph)
-│  └─ src/            # ai/ (ogkalu, ppocr, lama), server/ (axum HTTP/WS), io/, fonts, translation, typeset
-├─ resources/         # Aset & bobot model lokal
-│  ├─ models/         # Model ONNX lokal (lama, ogkalu, ppocr_v4_en)
-│  ├─ configs/        # Konfigurasi lokal (detection.json, ocr.json)
-│  └─ assets/         # Aset pendukung
-├─ rust/              # Dokumentasi migrasi (DECISIONS.md, GLOSSARY.md, MAP.md)
-├─ tests/             # Unit test frontend (Node)
-├─ docs/              # PRD, spesifikasi desain UI, dan dokumen PCD
-└─ .github/workflows/ # GitHub Actions Auto-Release installer Windows x64 (.exe & .msi)
-```
+- **Windows 10/11 (x64)** + Microsoft WebView2 Runtime
+- **Git** + **Git LFS** *(wajib agar model `lama_manga.onnx` ~106 MB terunduh utuh)*
+- **Node.js 20+**
+- **Rust (`rustup` + `cargo`)** & **Visual Studio C++ Build Tools (MSVC)**
+
+> Tidak membutuhkan Python, `pip`, Conda, ataupun PyTorch.
 
 ---
 
-## Verifikasi & Pengujian
+## Quick Start
 
+### 1. Clone & Unduh Model ONNX (Git LFS)
 ```powershell
-# 1. TypeScript check & production build
-npm run build
-
-# 2. Frontend unit tests (129 tests)
-node --experimental-vm-modules --test tests/*.test.mjs
-
-# 3. Backend & AI Rust unit + integration tests (23 tests termasuk 4 model ONNX)
-cargo test --manifest-path src-tauri\Cargo.toml --lib
+git clone https://github.com/kaguya-iroha168-24/YuchiVers.git
+cd YuchiVers
+git lfs pull
 ```
 
----
-
-## Build Installer `.exe` (Windows x64 / amd64) & GitHub Actions
-
-### 1. Cara Build Installer `.exe` Secara Lokal di PC Sendiri
-Dengan Tauri v2, installer Windows `x64` (`amd64`) sudah bawaan (tidak perlu script tambahan):
+### 2. Install Dependensi
 ```powershell
 npm install
+```
+*(Crate Rust di `src-tauri/Cargo.toml` otomatis diunduh oleh Cargo saat pertama kali dijalankan/di-build.)*
+
+### 3. Jalankan Aplikasi (Development)
+```powershell
+.\Start-YuchiVers-Dev.cmd
+```
+Perintah ini otomatis memilih port Vite yang kosong, menjalankan frontend *hot-reload*, dan membuka jendela desktop Tauri.
+
+---
+
+## Build Installer `.exe` & Portable
+
+### Build Installer Windows (`x64`)
+```powershell
 npm run tauri build
 ```
-Setelah selesai, file installer otomatis muncul di:
-- **NSIS Installer (`.exe`):** `src-tauri\target\release\bundle\nsis\YuchiVers_0.1.0_x64-setup.exe`
-- **MSI Installer (`.msi`):** `src-tauri\target\release\bundle\msi\YuchiVers_0.1.0_x64_en-US.msi`
+Output installer otomatis tersimpan di:
+- **NSIS (`.exe`):** `src-tauri\target\release\bundle\nsis\YuchiVers_<versi>_x64-setup.exe`
+- **MSI (`.msi`):** `src-tauri\target\release\bundle\msi\YuchiVers_<versi>_x64_en-US.msi`
 
-### 2. Cara Kerja GitHub Actions Auto-Release (`.github/workflows/release.yml`)
-**GitHub Actions BUKAN jalan saat orang `git clone` atau download ZIP.**
-GitHub Actions adalah "komputer otomatis milik GitHub di cloud" yang hanya menyala saat **kamu** memicunya dengan salah satu dari 2 cara ini:
-1. **Otomatis saat push tag versi (`v*`):**
-   ```powershell
-   git tag v0.1.0
-   git push origin v0.1.0
-   ```
-   Begitu tag `v0.1.0` masuk ke GitHub, server Windows milik GitHub otomatis menjalankan `npm ci` + `npm run tauri build`, lalu membuat **Draft Release** berisi file `YuchiVers_0.1.0_x64-setup.exe` siap kamu klik **Publish**.
-2. **Manual lewat tombol di web GitHub:**
-   Buka tab **Actions** → pilih **Build & Release Windows Installer (x64)** → klik **Run workflow**.
-
-### 3. Push Eksperimen ke Branch Baru (Bukan `main`)
-> Catatan: Nama branch Git tidak boleh mengandung spasi, jadi gunakan tanda hubung `-` (misal `YuchiVers-Rust-test`).
+### Build Portable Tanpa Installer
 ```powershell
-git checkout -b YuchiVers-Rust-test
-git add .
-git commit -m "feat(rust): port io, fonts, translation, onnx ai, and typeset to rust"
-git push -u origin YuchiVers-Rust-test
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1
+```
+Output tersimpan di `releases\YuchiVers-portable\YuchiVers.exe` (lengkap dengan model ONNX & shortcut `YuchiVers.lnk`).
+
+### Build Otomatis via GitHub Actions
+Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) dapat membuat **Draft Release** berisi installer `.exe` & `.msi` secara otomatis melalui salah satu cara berikut:
+1. **Push tag versi (`v*`):**
+   ```powershell
+   git tag v1.x.y
+   git push origin v1.x.y
+   ```
+2. **Manual dari GitHub:** Buka tab **Actions** → **Build & Release Windows Installer (x64)** → **Run workflow**.
+
+---
+
+## Verifikasi & Pemeliharaan
+
+```powershell
+# TypeScript check + build frontend
+npm run build
+
+# Unit & integration test backend Rust (termasuk ONNX & typeset)
+cargo test --manifest-path src-tauri\Cargo.toml --lib
+
+# Opsional: bersihkan cache kompilasi Rust (~1.6–3 GB) setelah selesai build
+cargo clean --manifest-path src-tauri\Cargo.toml
 ```
 
 ---
 
-## Penulis & Lisensi
+## Struktur Proyek
 
+```text
+├─ src/                  # Frontend React 19 + TypeScript + Vite 7 + Konva
+├─ src-tauri/            # Backend & Engine 100% Rust (Tauri v2 + Axum + ort ONNX)
+│  └─ src/
+│     ├─ ai/             # Deteksi (Ogkalu/Shima), Inpainting (LaMa), OCR (PP-OCRv4)
+│     ├─ server/         # Embedded HTTP/WS API (clean, detect, OCR, translate, export)
+│     ├─ io/             # Pembaca/penulis .yui, .yuipack, CBZ, PDF, PSD, ORA
+│     ├─ typeset.rs      # Engine layout & rendering tipografi (horizontal & Tategaki)
+│     └─ translation.rs  # Klien API Gemini / OpenAI / DeepSeek + Glosarium
+├─ resources/models/     # Bobot model ONNX lokal (lama, ogkalu, ppocr_v4_en)
+├─ scripts/              # Script PowerShell dev & portable release
+└─ .github/workflows/    # CI/CD build installer Windows x64
+```
+
+---
+
+## Privasi & Atribusi
+
+- **Privasi API Key:** Kunci API (Gemini / OpenAI / DeepSeek) disimpan lokal di `%LOCALAPPDATA%\YuchiVersLabs\YuchiClean` dan tidak pernah dikirim ke repositori Git.
 - **Author:** Bagas
-- **Proyek:** YuchiVers (Tauri Desktop Studio)
-- Atribusi pustaka & model pihak ketiga tersedia di [THIRD_PARTY_SOURCE.md](THIRD_PARTY_SOURCE.md).
+- **Atribusi Pihak Ketiga:** Lihat [THIRD_PARTY_SOURCE.md](THIRD_PARTY_SOURCE.md).

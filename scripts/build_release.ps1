@@ -1,38 +1,68 @@
-﻿param([switch]$SkipBuild, [string]$ResumeDirectory)
+﻿param([switch]$SkipBuild, [switch]$Bundle)
+
 $ErrorActionPreference = 'Stop'
-$releaseWorkspace = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-Set-Location -LiteralPath $releaseWorkspace
-# Child process only: reuse the same existing toolchain/cache as development.
-$localCargo = Join-Path $releaseWorkspace '.cache\cargo'
-$localRustup = Join-Path $releaseWorkspace '.cache\rustup'
+$workspace = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+Set-Location -LiteralPath $workspace
+
+if (-not (Test-Path -LiteralPath (Join-Path $workspace 'node_modules'))) {
+    throw "Frontend dependencies missing. Jalankan 'npm install' terlebih dahulu."
+}
+
+$localCargo = Join-Path $workspace '.cache\cargo'
+$localRustup = Join-Path $workspace '.cache\rustup'
 $useOfflineCargo = Test-Path -LiteralPath (Join-Path $localCargo 'bin\cargo.exe')
 if ($useOfflineCargo) {
     $env:CARGO_HOME = $localCargo
     $env:RUSTUP_HOME = $localRustup
     $env:PATH = (Join-Path $localCargo 'bin') + ';' + $env:PATH
 }
-$env:CARGO_TARGET_DIR = Join-Path $releaseWorkspace 'src-tauri\target'
-$env:npm_config_cache = Join-Path $releaseWorkspace '.cache\npm'
-$env:TEMP = Join-Path $releaseWorkspace '.cache\tmp'
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw "Rust toolchain (cargo) tidak ditemukan. Pasang rustup dari https://rustup.rs/."
+}
+
+$env:CARGO_TARGET_DIR = Join-Path $workspace 'src-tauri\target'
+$env:npm_config_cache = Join-Path $workspace '.cache\npm'
+$env:TEMP = Join-Path $workspace '.cache\tmp'
 $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+
 if (-not $SkipBuild) {
-    if ($useOfflineCargo) {
-        & npm.cmd run tauri build -- --no-bundle -- --offline
-    } else {
-        & npm.cmd run tauri build -- --no-bundle
+    $tauriArgs = @('run', 'tauri', 'build')
+    if (-not $Bundle -and $useOfflineCargo) {
+        $tauriArgs += @('--', '--no-bundle', '--', '--offline')
+    } elseif (-not $Bundle) {
+        $tauriArgs += @('--', '--no-bundle')
+    } elseif ($useOfflineCargo) {
+        $tauriArgs += @('--', '--', '--offline')
     }
-    if ($LASTEXITCODE -ne 0) { throw 'Release build failed. No installation was attempted.' }
+    & npm.cmd @tauriArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
 }
-$stageArguments = @('-B', (Join-Path $PSScriptRoot 'stage_release.py'))
-if ($ResumeDirectory) { $stageArguments += @('--resume', $ResumeDirectory) }
-& (Join-Path $releaseWorkspace '.venv-standalone\Scripts\python.exe') @stageArguments
-if ($LASTEXITCODE -ne 0) { throw 'Release staging failed.' }
-$releaseReceipt = Get-Content -LiteralPath (Join-Path $releaseWorkspace '.cache\latest-release.json') -Raw | ConvertFrom-Json
-$shortcutFile = Join-Path $releaseWorkspace 'YuchiVers.lnk'
+
+$exeSource = Join-Path $workspace 'src-tauri\target\release\YuchiVers.exe'
+if (-not (Test-Path -LiteralPath $exeSource)) {
+    throw "Binary release tidak ditemukan di $exeSource."
+}
+
+$stageDir = Join-Path $workspace 'releases\YuchiVers-portable'
+New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+Copy-Item -LiteralPath $exeSource -Destination (Join-Path $stageDir 'YuchiVers.exe') -Force
+
+$modelsSource = Join-Path $workspace 'resources\models'
+if (Test-Path -LiteralPath $modelsSource) {
+    $modelsDest = Join-Path $stageDir 'resources\models'
+    New-Item -ItemType Directory -Force -Path $modelsDest | Out-Null
+    Copy-Item -Path (Join-Path $modelsSource '*') -Destination $modelsDest -Recurse -Force
+}
+
+$exeStaged = Join-Path $stageDir 'YuchiVers.exe'
+$shortcutFile = Join-Path $workspace 'YuchiVers.lnk'
 $shortcutShell = New-Object -ComObject WScript.Shell
 $shortcut = $shortcutShell.CreateShortcut($shortcutFile)
-$shortcut.TargetPath = $releaseReceipt.executable
-$shortcut.WorkingDirectory = $releaseReceipt.directory
-$shortcut.Description = 'YuchiVers Local Release — no terminal or development build'
+$shortcut.TargetPath = $exeStaged
+$shortcut.WorkingDirectory = $stageDir
+$shortcut.Description = 'YuchiVers Local Release (Pure Rust + Tauri v2)'
 $shortcut.Save()
+
+Write-Output "Staged portable release: $exeStaged"
+Write-Output "Shortcut updated: $shortcutFile"
