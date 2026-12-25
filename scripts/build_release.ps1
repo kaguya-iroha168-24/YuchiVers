@@ -48,6 +48,22 @@ $stageDir = Join-Path $workspace 'releases\YuchiVers-portable'
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 Copy-Item -LiteralPath $exeSource -Destination (Join-Path $stageDir 'YuchiVers.exe') -Force
 
+$dmlSource = Join-Path $workspace 'src-tauri\target\release\DirectML.dll'
+if (Test-Path -LiteralPath $dmlSource) {
+    $dmlItem = Get-Item -LiteralPath $dmlSource
+    $dmlReal = if ($dmlItem.LinkType -and $dmlItem.Target) { @($dmlItem.Target)[0] } else { $dmlSource }
+    if (Test-Path -LiteralPath $dmlReal) {
+        Copy-Item -LiteralPath $dmlReal -Destination (Join-Path $stageDir 'DirectML.dll') -Force
+    }
+}
+
+$yuiIconSource = Join-Path $workspace 'src-tauri\icons\yui-file.ico'
+if (Test-Path -LiteralPath $yuiIconSource) {
+    $iconsDest = Join-Path $stageDir 'icons'
+    New-Item -ItemType Directory -Force -Path $iconsDest | Out-Null
+    Copy-Item -LiteralPath $yuiIconSource -Destination (Join-Path $iconsDest 'yui-file.ico') -Force
+}
+
 $modelsSource = Join-Path $workspace 'resources\models'
 if (Test-Path -LiteralPath $modelsSource) {
     $modelsDest = Join-Path $stageDir 'resources\models'
