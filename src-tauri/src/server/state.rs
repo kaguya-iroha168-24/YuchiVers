@@ -555,15 +555,20 @@ impl PageRecord {
 
 pub fn encode_thumbnail_data_url(img: &RgbImage) -> Option<String> {
     let (w, h) = img.dimensions();
-    let max_dim = 180.0f32;
+    // 600px max dimension with Lanczos3 + JPEG q=88 yields razor-sharp manga covers & rail
+    // thumbnails (even on HiDPI displays) while staying smaller than the old 180px PNG.
+    let max_dim = 600.0f32;
     let scale = (max_dim / w.max(h).max(1) as f32).min(1.0);
     let tw = ((w as f32 * scale).round() as u32).max(1);
     let th = ((h as f32 * scale).round() as u32).max(1);
-    let thumb = image::imageops::resize(img, tw, th, FilterType::Triangle);
+    let thumb = if tw == w && th == h {
+        img.clone()
+    } else {
+        image::imageops::resize(img, tw, th, FilterType::Lanczos3)
+    };
     let mut buf = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgb8(thumb)
-        .write_to(&mut buf, image::ImageFormat::Png)
-        .ok()?;
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88);
+    enc.encode_image(&thumb).ok()?;
     Some(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
 }
 

@@ -1,10 +1,31 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, Check, Download, ImagePlus } from 'lucide-react';
-import type { ChapterPage, ChapterQaReport, QaOverflowIssue } from '../api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ImagePlus,
+  LayoutGrid,
+  Maximize2,
+  Pencil,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  thumbDataUrl,
+  type Api,
+  type ChapterPage,
+  type ChapterQaReport,
+  type QaOverflowIssue,
+} from '../api';
 import type { PageRailStat } from './ChapterNavigator';
 import { HfButton, HfSegmented } from './ui/HyperFlowControls';
 
 type QAFilter = 'all' | 'approved' | 'check' | 'error';
+type QAViewMode = 'final' | 'working' | 'original';
+type QADensity = 'large' | 'medium' | 'compact';
 
 function classifyPage(page: ChapterPage, stat?: PageRailStat): 'approved' | 'check' | 'error' {
   const errors = stat?.errors ?? 0;
@@ -18,6 +39,7 @@ function classifyPage(page: ChapterPage, stat?: PageRailStat): 'approved' | 'che
 }
 
 export function QALightbox({
+  api,
   pages,
   activePageId,
   pageStats,
@@ -27,6 +49,7 @@ export function QALightbox({
   onJumpIssue,
   onExportChapter,
 }: {
+  api?: Api | null;
   pages: ChapterPage[];
   activePageId: string;
   pageStats?: Record<string, PageRailStat>;
@@ -37,6 +60,17 @@ export function QALightbox({
   onExportChapter: () => void;
 }) {
   const [filter, setFilter] = useState<QAFilter>('all');
+  const [viewMode, setViewMode] = useState<QAViewMode>('final');
+  const [density, setDensity] = useState<QADensity>('medium');
+  const [hdUrls, setHdUrls] = useState<Record<string, string>>({});
+  const hdUrlsRef = useRef<Record<string, string>>({});
+
+  // Full-resolution 1:1 Lightbox Inspector Modal state
+  const [inspectPageId, setInspectPageId] = useState<string | null>(null);
+  const [inspectMode, setInspectMode] = useState<QAViewMode>('final');
+  const [inspectZoomFull, setInspectZoomFull] = useState(false);
+  const [inspectUrl, setInspectUrl] = useState<string | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
 
   const counts = useMemo(() => {
     let approved = 0;
@@ -62,6 +96,141 @@ export function QALightbox({
       .filter(entry => filter === 'all' || entry.status === filter);
   }, [pages, pageStats, filter]);
 
+  const pageSig = useMemo(
+    () => pages.map(p => `${p.id}:${p.revision}`).join('|'),
+    [pages],
+  );
+
+  // Load crisp Lanczos3-rendered previews (max 960px) for every page in batches of 3
+  useEffect(() => {
+    if (!api || pages.length === 0) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    const created: string[] = [];
+
+    const run = async () => {
+      const queue = [...pages];
+      const concurrency = 3;
+      const worker = async () => {
+        while (!cancelled && queue.length > 0) {
+          const page = queue.shift();
+          if (!page) break;
+          const key = `${page.id}:${viewMode}:${page.revision}`;
+          if (hdUrlsRef.current[key]) continue;
+          try {
+            const url = await api.fetchPageImageUrl(page.id, viewMode, {
+              fmt: 'jpeg',
+              max: 960,
+              revision: page.revision,
+              signal: controller.signal,
+            });
+            if (cancelled) {
+              URL.revokeObjectURL(url);
+              return;
+            }
+            created.push(url);
+            hdUrlsRef.current = { ...hdUrlsRef.current, [key]: url };
+            setHdUrls(prev => ({ ...prev, [key]: url }));
+          } catch {
+            // Fall back silently to crisp 600px page.thumbnail
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(concurrency, pages.length) }, () => worker()));
+    };
+
+    void run();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      for (const u of created) URL.revokeObjectURL(u);
+      const next = { ...hdUrlsRef.current };
+      for (const k of Object.keys(next)) {
+        if (created.includes(next[k])) delete next[k];
+      }
+      hdUrlsRef.current = next;
+    };
+  }, [api, viewMode, pageSig]);
+
+  const inspectedIndex = useMemo(
+    () => (inspectPageId ? pages.findIndex(p => p.id === inspectPageId) : -1),
+    [pages, inspectPageId],
+  );
+  const inspectedPage = inspectedIndex >= 0 ? pages[inspectedIndex] : null;
+
+  const openInspector = useCallback(
+    (pageId: string) => {
+      setInspectMode(viewMode);
+      setInspectZoomFull(false);
+      setInspectPageId(pageId);
+    },
+    [viewMode],
+  );
+
+  // Load full native 1:1 PNG image when Lightbox Inspector Modal is open
+  useEffect(() => {
+    if (!api || !inspectedPage) {
+      setInspectUrl(null);
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    let objUrl: string | null = null;
+    setInspectLoading(true);
+    void api
+      .fetchPageImageUrl(inspectedPage.id, inspectMode, {
+        fmt: 'png',
+        revision: inspectedPage.revision,
+        signal: controller.signal,
+      })
+      .then(url => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objUrl = url;
+        setInspectUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setInspectUrl(null);
+      })
+      .finally(() => {
+        if (!cancelled) setInspectLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [api, inspectedPage?.id, inspectedPage?.revision, inspectMode]);
+
+  // Keyboard navigation in Full-Resolution Inspector Modal
+  useEffect(() => {
+    if (!inspectedPage) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setInspectPageId(null);
+      } else if (event.key === 'ArrowLeft' && inspectedIndex > 0) {
+        event.preventDefault();
+        setInspectPageId(pages[inspectedIndex - 1].id);
+      } else if (event.key === 'ArrowRight' && inspectedIndex < pages.length - 1) {
+        event.preventDefault();
+        setInspectPageId(pages[inspectedIndex + 1].id);
+      } else if (event.key === 'z' || event.key === 'Z') {
+        event.preventDefault();
+        setInspectZoomFull(z => !z);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [inspectedPage, inspectedIndex, pages]);
+
+  const gridDensityClass =
+    density === 'large' ? 'is-large' : density === 'compact' ? 'is-compact' : 'is-medium';
+
   return (
     <section className="hf-qa-lightbox" aria-label="QA Lightbox">
       <div className="hf-qa-header">
@@ -69,12 +238,12 @@ export function QALightbox({
           <h1 className="hf-qa-title">QA Lightbox</h1>
           <HfSegmented<QAFilter>
             value={filter}
-            ariaLabel="Filter QA pages"
+            ariaLabel="Filter halaman QA"
             compact
             options={[
-              { value: 'all', label: `All ${counts.all}` },
-              { value: 'approved', label: `Approved ${counts.approved}` },
-              { value: 'check', label: `Check ${counts.check}` },
+              { value: 'all', label: `Semua ${counts.all}` },
+              { value: 'approved', label: `Siap ${counts.approved}` },
+              { value: 'check', label: `Cek ${counts.check}` },
               {
                 value: 'error',
                 label: (
@@ -89,38 +258,55 @@ export function QALightbox({
           />
         </div>
 
-        {/* Strictly 1 Primary Vermilion CTA on QA screen */}
-        <HfButton
-          variant="primary"
-          shortcut="Ctrl+E"
-          disabled={disabled || pages.length === 0}
-          onClick={onExportChapter}
-        >
-          <Download size={15} strokeWidth={1.75} aria-hidden="true" />
-          <span>Export Chapter</span>
-        </HfButton>
+        <div className="hf-qa-header-right">
+          <HfSegmented<QAViewMode>
+            value={viewMode}
+            ariaLabel="Lapisan pratinjau QA"
+            compact
+            options={[
+              { value: 'final', label: 'Final', title: 'Hasil akhir (bersih + teks terjemahan)' },
+              { value: 'working', label: 'Clean', title: 'Halaman bersih tanpa teks' },
+              { value: 'original', label: 'Raw', title: 'Halaman asli sebelum dibersihkan' },
+            ]}
+            onChange={setViewMode}
+          />
+
+          <HfSegmented<QADensity>
+            value={density}
+            ariaLabel="Ukuran kartu QA"
+            compact
+            options={[
+              { value: 'large', label: 'Besar', title: '3 kolom (detail maksimal)' },
+              { value: 'medium', label: 'Sedang', title: '4 kolom (seimbang)' },
+              { value: 'compact', label: <LayoutGrid size={12} strokeWidth={1.75} aria-hidden="true" />, title: '5 kolom (ringkas)' },
+            ]}
+            onChange={setDensity}
+          />
+
+          {/* Strictly 1 Primary CTA on QA screen */}
+          <HfButton
+            variant="primary"
+            shortcut="Ctrl+E"
+            disabled={disabled || pages.length === 0}
+            onClick={onExportChapter}
+          >
+            <Download size={15} strokeWidth={1.75} aria-hidden="true" />
+            <span>Export Chapter</span>
+          </HfButton>
+        </div>
       </div>
 
       {qaReport && qaReport.issues.length > 0 && (
         <div
           role="region"
           aria-label="Overflow lintas halaman"
-          style={{
-            margin: '0 24px 16px',
-            padding: '10px 14px',
-            borderRadius: 10,
-            border: '1px solid rgba(255, 59, 48, 0.32)',
-            background: 'rgba(255, 59, 48, 0.08)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-          }}
+          className="hf-qa-overflow-banner"
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 600, color: 'var(--status-error)' }}>
+          <div className="hf-qa-overflow-title">
             <AlertTriangle size={14} strokeWidth={2} aria-hidden="true" />
             <span>{qaReport.totalOverflow} bubble overflow terdeteksi lintas halaman</span>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          <div className="hf-qa-overflow-chips">
             {qaReport.issues.map(issue => (
               <button
                 key={`${issue.pageId}:${issue.dialogueId}`}
@@ -128,83 +314,228 @@ export function QALightbox({
                 disabled={disabled}
                 title={`${issue.reason} (${issue.effectiveSize} px)`}
                 onClick={() => (onJumpIssue ? onJumpIssue(issue) : onOpenPage(issue.pageId))}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '4px 10px',
-                  borderRadius: 999,
-                  border: '1px solid rgba(255, 59, 48, 0.4)',
-                  background: 'var(--bg-elevated)',
-                  color: 'var(--text-primary)',
-                  fontSize: 11,
-                  cursor: 'pointer',
-                  maxWidth: 320,
-                }}
+                className="hf-qa-overflow-chip"
               >
-                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--status-error)' }}>
+                <span className="hf-qa-overflow-chip-loc">
                   Hal. {String(issue.pageIndex + 1).padStart(2, '0')} · {issue.label}
                 </span>
-                <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
-                  {issue.text}
-                </span>
+                <span className="hf-qa-overflow-chip-text">{issue.text}</span>
               </button>
             ))}
           </div>
         </div>
       )}
 
-      <div className="hf-qa-grid">
+      <div className={`hf-qa-grid ${gridDensityClass}`}>
         {visible.map(({ page, index, status, stat }) => {
           const isCurrent = page.id === activePageId;
           const total = stat ? stat.total : page.bubbles;
           const done = stat ? stat.done : (page.translated ? total : 0);
+          const hdKey = `${page.id}:${viewMode}:${page.revision}`;
+          const imgSrc = hdUrls[hdKey] ?? thumbDataUrl(page.thumbnail);
+          const pageNum = String(index + 1).padStart(2, '0');
+
           return (
-            <button
+            <article
               key={page.id}
-              type="button"
-              className={`hf-qa-card ${status === 'error' ? 'is-error' : ''}`}
-              style={isCurrent ? { boxShadow: 'inset 0 0 0 1.5px var(--ring-page-active)' } : undefined}
-              onClick={() => onOpenPage(page.id)}
-              aria-label={`Inspect Page ${String(index + 1).padStart(2, '0')} in Typeset`}
+              className={`hf-qa-card ${status === 'error' ? 'is-error' : ''} ${isCurrent ? 'is-active' : ''}`}
             >
-              <div className="hf-qa-thumb">
-                {page.thumbnail ? (
-                  <img loading="lazy" decoding="async" src={`data:image/png;base64,${page.thumbnail}`} alt="" />
-                ) : (
-                  <ImagePlus size={20} strokeWidth={1.5} style={{ color: 'var(--text-muted)' }} />
-                )}
-                <div className="hf-qa-hover-meta">
-                  {page.width} × {page.height} · {done}/{total} bubbles
+              <div
+                role="button"
+                tabIndex={0}
+                className="hf-qa-card-surface"
+                onClick={() => onOpenPage(page.id)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    onOpenPage(page.id);
+                  }
+                }}
+                aria-label={`Buka Halaman ${pageNum} di Typeset`}
+              >
+                <div className="hf-qa-thumb">
+                  {imgSrc ? (
+                    <img
+                      loading="lazy"
+                      decoding="async"
+                      src={imgSrc}
+                      alt={`Halaman ${pageNum}`}
+                    />
+                  ) : (
+                    <div className="hf-qa-thumb-empty">
+                      <ImagePlus size={22} strokeWidth={1.5} aria-hidden="true" />
+                    </div>
+                  )}
+
+                  <span className={`hf-qa-page-pill ${isCurrent ? 'is-active' : ''}`}>
+                    {pageNum}
+                  </span>
+
+                  <button
+                    type="button"
+                    className="hf-qa-zoom-btn"
+                    aria-label={`Perbesar Halaman ${pageNum} resolusi penuh`}
+                    title="Perbesar resolusi penuh (1:1)"
+                    onClick={event => {
+                      event.stopPropagation();
+                      openInspector(page.id);
+                    }}
+                  >
+                    <Maximize2 size={13} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+
+                  <div className="hf-qa-hover-meta">
+                    <span>{page.width} × {page.height}</span>
+                    <span>{done}/{total} balon</span>
+                  </div>
+                </div>
+
+                <div className="hf-qa-card-foot">
+                  <div className="hf-qa-card-meta">
+                    <span className="hf-qa-card-label">Halaman {pageNum}</span>
+                    <span className="hf-qa-card-sub" title={page.name}>
+                      {total > 0 ? `${done}/${total} balon` : page.cleaned ? 'Sudah bersih' : 'Belum diproses'}
+                    </span>
+                  </div>
+
+                  {status === 'approved' ? (
+                    <span className="hf-qa-status-pill is-approved" aria-label="Siap">
+                      <Check size={11} strokeWidth={2.25} aria-hidden="true" />
+                      <span>Siap</span>
+                    </span>
+                  ) : status === 'error' ? (
+                    <span className="hf-qa-status-pill is-error" aria-label="Overflow">
+                      <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+                      <span>{stat?.errors ?? 1}</span>
+                    </span>
+                  ) : (
+                    <span className="hf-qa-status-pill is-check" aria-label="Perlu cek">
+                      <span>Cek</span>
+                    </span>
+                  )}
                 </div>
               </div>
-
-              <div className="hf-qa-card-foot">
-                <span>Page {String(index + 1).padStart(2, '0')}</span>
-                {status === 'approved' ? (
-                  <Check size={14} strokeWidth={2} style={{ color: 'var(--status-ok)' }} aria-label="Approved" />
-                ) : status === 'error' ? (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--status-error)', fontWeight: 600 }}>
-                    <AlertTriangle size={13} strokeWidth={1.75} aria-label="Overflow" />
-                    <span>{stat?.errors ?? 1}</span>
-                  </span>
-                ) : (
-                  <span
-                    aria-label="Needs check"
-                    style={{
-                      width: 7,
-                      height: 7,
-                      borderRadius: '50%',
-                      background: 'var(--status-warn)',
-                      display: 'inline-block',
-                    }}
-                  />
-                )}
-              </div>
-            </button>
+            </article>
           );
         })}
       </div>
+
+      {/* Full-Resolution 1:1 QA Inspector Modal */}
+      {inspectedPage && (
+        <div
+          className="hf-qa-inspect-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Inspeksi resolusi penuh Halaman ${String(inspectedIndex + 1).padStart(2, '0')}`}
+          onPointerDown={event => {
+            if (event.target === event.currentTarget) setInspectPageId(null);
+          }}
+        >
+          <div className="hf-qa-inspect-shell">
+            <header className="hf-qa-inspect-bar">
+              <div className="hf-qa-inspect-info">
+                <span className="hf-qa-inspect-title">
+                  Halaman {String(inspectedIndex + 1).padStart(2, '0')} / {pages.length}
+                </span>
+                <span className="hf-qa-inspect-meta">
+                  {inspectedPage.name} · {inspectedPage.width} × {inspectedPage.height}
+                </span>
+              </div>
+
+              <div className="hf-qa-inspect-actions">
+                <HfSegmented<QAViewMode>
+                  value={inspectMode}
+                  ariaLabel="Bandingkan lapisan halaman"
+                  compact
+                  options={[
+                    { value: 'final', label: 'Final' },
+                    { value: 'working', label: 'Clean' },
+                    { value: 'original', label: 'Raw' },
+                  ]}
+                  onChange={setInspectMode}
+                />
+
+                <button
+                  type="button"
+                  className={`hf-qa-inspect-btn ${inspectZoomFull ? 'is-active' : ''}`}
+                  title="Ganti skala tampilan (Z)"
+                  onClick={() => setInspectZoomFull(z => !z)}
+                >
+                  {inspectZoomFull ? <ZoomOut size={14} /> : <ZoomIn size={14} />}
+                  <span>{inspectZoomFull ? 'Pas Layar' : '100% Asli'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="hf-qa-inspect-btn is-primary"
+                  onClick={() => {
+                    const targetId = inspectedPage.id;
+                    setInspectPageId(null);
+                    onOpenPage(targetId);
+                  }}
+                >
+                  <Pencil size={13} />
+                  <span>Edit di Typeset</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="hf-qa-inspect-close"
+                  aria-label="Tutup inspeksi (Esc)"
+                  onClick={() => setInspectPageId(null)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </header>
+
+            <div className={`hf-qa-inspect-stage ${inspectZoomFull ? 'is-zoom-full' : ''}`}>
+              {inspectedIndex > 0 && (
+                <button
+                  type="button"
+                  className="hf-qa-inspect-nav is-prev"
+                  aria-label="Halaman sebelumnya (Panah Kiri)"
+                  onClick={() => setInspectPageId(pages[inspectedIndex - 1].id)}
+                >
+                  <ChevronLeft size={22} />
+                </button>
+              )}
+
+              <div className="hf-qa-inspect-scroll">
+                {inspectUrl ? (
+                  <img
+                    src={inspectUrl}
+                    alt={`Halaman ${inspectedIndex + 1} (${inspectMode})`}
+                    className={`hf-qa-inspect-img ${inspectZoomFull ? 'is-full' : 'is-fit'}`}
+                    onClick={() => setInspectZoomFull(z => !z)}
+                  />
+                ) : (
+                  <img
+                    src={
+                      hdUrls[`${inspectedPage.id}:${inspectMode}:${inspectedPage.revision}`] ??
+                      thumbDataUrl(inspectedPage.thumbnail) ??
+                      ''
+                    }
+                    alt={`Memuat halaman ${inspectedIndex + 1}`}
+                    className={`hf-qa-inspect-img is-fit ${inspectLoading ? 'is-loading' : ''}`}
+                  />
+                )}
+              </div>
+
+              {inspectedIndex < pages.length - 1 && (
+                <button
+                  type="button"
+                  className="hf-qa-inspect-nav is-next"
+                  aria-label="Halaman berikutnya (Panah Kanan)"
+                  onClick={() => setInspectPageId(pages[inspectedIndex + 1].id)}
+                >
+                  <ChevronRight size={22} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

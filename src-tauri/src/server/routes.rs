@@ -1568,6 +1568,7 @@ pub(crate) async fn import_pages(
 #[derive(Deserialize)]
 pub(crate) struct ImageQuery {
     fmt: Option<String>,
+    max: Option<u32>,
 }
 
 pub(crate) fn apply_page_composition_rgb(page: &PageRecord) -> image::RgbImage {
@@ -1600,7 +1601,12 @@ pub(crate) fn apply_page_composition_rgb(page: &PageRecord) -> image::RgbImage {
     out
 }
 
-fn encode_page_image(page: &PageRecord, kind: &str, fmt: Option<&str>) -> Result<(Vec<u8>, &'static str), Response> {
+fn encode_page_image(
+    page: &PageRecord,
+    kind: &str,
+    fmt: Option<&str>,
+    max_dim: Option<u32>,
+) -> Result<(Vec<u8>, &'static str), Response> {
     if kind == "mask" {
         let (w, h) = page.source.dimensions();
         let mut combined = page.mask.clone();
@@ -1647,17 +1653,34 @@ fn encode_page_image(page: &PageRecord, kind: &str, fmt: Option<&str>) -> Result
         _ => return Err(api_error(StatusCode::BAD_REQUEST, format!("Unknown image kind: {kind}"))),
     };
 
+    let resized_rgb;
+    let out_rgb = if let Some(limit) = max_dim.filter(|&m| m >= 120) {
+        let (w, h) = rgb.dimensions();
+        let longest = w.max(h).max(1);
+        if longest > limit {
+            let scale = limit as f32 / longest as f32;
+            let nw = ((w as f32 * scale).round() as u32).max(1);
+            let nh = ((h as f32 * scale).round() as u32).max(1);
+            resized_rgb = image::imageops::resize(rgb, nw, nh, image::imageops::FilterType::Lanczos3);
+            &resized_rgb
+        } else {
+            rgb
+        }
+    } else {
+        rgb
+    };
+
     if fmt == Some("jpeg") || fmt == Some("jpg") {
         let mut buf = Cursor::new(Vec::new());
         let mut enc = JpegEncoder::new_with_quality(&mut buf, 90);
-        enc.encode_image(rgb)
+        enc.encode_image(out_rgb)
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("JPEG encode failed: {e}")))?;
         Ok((buf.into_inner(), "image/jpeg"))
     } else {
-        let (w, h) = rgb.dimensions();
+        let (w, h) = out_rgb.dimensions();
         let mut out = Vec::new();
         let enc = PngEncoder::new(&mut out);
-        enc.write_image(rgb.as_raw(), w, h, ColorType::Rgb8.into())
+        enc.write_image(out_rgb.as_raw(), w, h, ColorType::Rgb8.into())
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("PNG encode failed: {e}")))?;
         Ok((out, "image/png"))
     }
@@ -1711,7 +1734,7 @@ pub(crate) async fn get_active_image(
         let Some(page) = guard.chapter.as_ref().and_then(|c| c.active_page()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
         };
-        encode_page_image(page, &kind, q.fmt.as_deref())
+        encode_page_image(page, &kind, q.fmt.as_deref(), q.max)
     };
     match encoded {
         Ok((bytes, mime)) => (
@@ -1741,7 +1764,7 @@ pub(crate) async fn get_page_image(
         let Some(page) = guard.chapter.as_ref().and_then(|c| c.pages.get(&page_id)) else {
             return api_error(StatusCode::NOT_FOUND, "Halaman tidak ditemukan.");
         };
-        encode_page_image(page, &kind, q.fmt.as_deref())
+        encode_page_image(page, &kind, q.fmt.as_deref(), q.max)
     };
     match encoded {
         Ok((bytes, mime)) => (
@@ -1998,6 +2021,64 @@ pub(crate) async fn system_engine_prefs_get(
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EnginePrefsPayload {
     execution_provider: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CoverThumbPayload {
+    path: String,
+}
+
+pub(crate) async fn system_cover_thumb(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<CoverThumbPayload>,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    let path = PathBuf::from(payload.path.trim());
+    if !path.exists() {
+        return Json(json!({ "coverImage": null })).into_response();
+    }
+    let res = tokio::task::spawn_blocking(move || -> Option<String> {
+        let img = if path.is_dir() {
+            let mut entries: Vec<(String, PathBuf)> = std::fs::read_dir(&path)
+                .ok()?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && (is_image_path(p) || is_yui_project_path(p)))
+                .map(|p| {
+                    let n = p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    (n, p)
+                })
+                .collect();
+            entries.sort_by(|a, b| natural_key(&a.0).cmp(&natural_key(&b.0)));
+            let first = entries
+                .iter()
+                .find(|(_, p)| is_image_path(p))
+                .or_else(|| entries.first())
+                .map(|(_, p)| p.clone())?;
+            if is_yui_project_path(&first) {
+                load_yui_project_from_disk(&first).ok()?.0.into_iter().next()?.working
+            } else {
+                decode_image_file(&first).ok()?.source
+            }
+        } else {
+            let (pages, _) = load_pages_from_disk_path(&path).ok()?;
+            pages.into_iter().next()?.working
+        };
+        let b64 = crate::server::state::encode_thumbnail_data_url(&img)?;
+        Some(format!("data:image/jpeg;base64,{b64}"))
+    })
+    .await
+    .ok()
+    .flatten();
+    Json(json!({ "coverImage": res })).into_response()
 }
 
 pub(crate) async fn system_engine_prefs_set(

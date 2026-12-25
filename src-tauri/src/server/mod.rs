@@ -32,6 +32,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/system/telemetry", get(routes::system_telemetry))
         .route("/v1/system/validate_paths", post(routes::validate_paths))
         .route("/v1/system/reveal_path", post(routes::reveal_path_route))
+        .route("/v1/system/cover-thumb", post(routes::system_cover_thumb))
         .route("/v1/system/cache", get(routes::system_cache_info))
         .route("/v1/system/cache/clear", post(routes::system_cache_clear))
         .route(
@@ -474,7 +475,10 @@ mod tests {
             .as_str()
             .expect("thumbnail should be present");
         assert!(!thumb.starts_with("data:"), "thumbnail must be raw base64 without data: prefix");
-        assert!(thumb.starts_with("iVBORw0KGgo"), "thumbnail should be base64-encoded PNG");
+        assert!(
+            thumb.starts_with("/9j/") || thumb.starts_with("iVBORw0KGgo"),
+            "thumbnail should be base64-encoded JPEG or PNG"
+        );
 
         // Verify /v1/process & /v1/detect-text are registered (no HTTP 404)
         let proc_resp = client

@@ -103,6 +103,13 @@ type Session = { baseUrl: string; token: string };
 export type FontEntry = { family: string; weights: number[]; italicWeights?: number[]; status?: 'Available' | 'Missing' | 'Fallback'; sample?: string; preview?: string | null; warning?: string; license?: string };
 type FontCatalog = { fonts: FontEntry[] };
 
+export function thumbDataUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  if (raw.startsWith('data:') || raw.startsWith('blob:') || raw.startsWith('http')) return raw;
+  const mime = raw.startsWith('/9j/') ? 'image/jpeg' : 'image/png';
+  return `data:${mime};base64,${raw}`;
+}
+
 export class ApiError extends Error {
   constructor(message: string, public readonly status?: number, public readonly preflight?: ExportPreflight) { super(message); }
   get reconnectable() { return this.status === undefined || this.status === 401; }
@@ -419,6 +426,30 @@ export class Api {
 
   async setEnginePrefs(executionProvider: 'auto' | 'cpu'): Promise<EnginePrefsInfo> {
     return this.post<EnginePrefsInfo>('/v1/system/engine-prefs', { executionProvider });
+  }
+
+  async getCoverThumb(path: string): Promise<string | null> {
+    const res = await this.post<{ coverImage: string | null }>('/v1/system/cover-thumb', { path });
+    return res.coverImage ?? null;
+  }
+
+  async fetchPageImageUrl(
+    pageId: string,
+    kind: 'final' | 'working' | 'original' | 'mask',
+    options?: { fmt?: 'jpeg' | 'png'; max?: number; revision?: number; signal?: AbortSignal },
+  ): Promise<string> {
+    const q = new URLSearchParams();
+    if (options?.fmt) q.set('fmt', options.fmt);
+    if (options?.max) q.set('max', String(options.max));
+    if (options?.revision !== undefined) q.set('rev', String(options.revision));
+    const qs = q.toString();
+    const res = await fetch(`${this.session.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/image/${kind}${qs ? `?${qs}` : ''}`, {
+      headers: { Authorization: `Bearer ${this.session.token}` },
+      signal: options?.signal,
+    });
+    if (!res.ok) throw new ApiError(`Gagal memuat halaman (${res.status})`, res.status);
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
   }
 
   async getAutosaveStatus(): Promise<AutosaveStatus> {

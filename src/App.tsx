@@ -40,7 +40,7 @@ import {
   X,
 } from 'lucide-react';
 import { MangaCleanLogo } from './components/YuchiCleanIcons';
-import { Api, ApiError, type AutosaveStatus, type ChapterQaReport, type ChapterState, type DetectionMode, type Dialogue, type ExportPreflight, type Job, type PageComposition, type Preview, type QaOverflowIssue, type State, type TextRegion, type TypographyDebugOverlay, connect, pickExportDirectory, pickOpenFiles } from './api';
+import { Api, ApiError, type AutosaveStatus, type ChapterQaReport, type ChapterState, type DetectionMode, type Dialogue, type ExportPreflight, type Job, type PageComposition, type Preview, type QaOverflowIssue, type State, type TextRegion, type TypographyDebugOverlay, connect, pickExportDirectory, pickOpenFiles, thumbDataUrl } from './api';
 import { ChapterNavigator, type PageRailStat } from './components/ChapterNavigator';
 import { AtelierHomeScreen } from './components/AtelierHomeScreen';
 import { addOrUpdateRecentProject, createThumbnailDataUrl, getProjectOpenTargets, loadRecentProjects, normalizePath, updateProjectInfo } from './utils/recentProjectsStorage';
@@ -718,9 +718,7 @@ export default function App() {
       const pages = nextState.chapter?.pages ?? [];
       const pagesCount = pages.length || (nextState.document ? 1 : 0);
       const rawThumb = pages[0]?.thumbnail;
-      const coverImage = rawThumb
-        ? (rawThumb.startsWith('data:') ? rawThumb : `data:image/png;base64,${rawThumb}`)
-        : undefined;
+      const coverImage = thumbDataUrl(rawThumb) ?? undefined;
       const completedPages = pages.filter(p => p.cleaned || p.translated).length;
       const progressPercent = pagesCount > 0 ? Math.round((completedPages / pagesCount) * 100) : 0;
       const status =
@@ -1039,8 +1037,7 @@ export default function App() {
           coverImage = await createThumbnailDataUrl(firstFile);
         }
         if (!coverImage && next.chapter?.pages?.[0]?.thumbnail) {
-          const t = next.chapter.pages[0].thumbnail;
-          coverImage = t.startsWith('data:') ? t : `data:image/png;base64,${t}`;
+          coverImage = thumbDataUrl(next.chapter.pages[0].thumbnail) ?? undefined;
         }
         const resolvedPagesCount = next.chapter?.pages?.length || sortedFiles.length;
         if (bindingProjectIdRef.current) {
@@ -3008,7 +3005,7 @@ export default function App() {
                           ? `Diproses (${reopenedDone}/${reopenedCount} hal)`
                           : `${reopenedCount} halaman · Siap dikerjakan`,
                     ...(firstThumb
-                      ? { coverImage: firstThumb.startsWith('data:') ? firstThumb : `data:image/png;base64,${firstThumb}` }
+                      ? { coverImage: thumbDataUrl(firstThumb) ?? undefined }
                       : {}),
                     isMissing: false,
                   });
@@ -3105,6 +3102,7 @@ export default function App() {
         {stage === 'qa' && document ? (
           <main className="workarea hf-workarea" style={{ padding: 0 }}>
             <QALightbox
+              api={api}
               pages={state.chapter?.pages ?? [{ id: document.pageId, name: document.sourceName, width: document.width, height: document.height, revision: document.revision, dirty: document.dirty, bubbles: document.bubbles.length, cleaned: document.bubbles.some(b => b.cleaning === 'Cleaned'), translated: document.dialogues.some(d => d.text.trim().length > 0) }]}
               activePageId={document.pageId}
               pageStats={pageStats}

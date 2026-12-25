@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ChapterPage, ChapterState } from '../api';
+import { thumbDataUrl, type ChapterPage, type ChapterState } from '../api';
 import { PAGE_DRAG_MIME } from '../utils/fileDrop';
 import { HfSegmented } from './ui/HyperFlowControls';
 
@@ -105,7 +105,7 @@ const ChapterPageRow = memo(function ChapterPageRow({
       >
         <div className="hf-rail-thumb">
           {page.thumbnail && (
-            <img loading="lazy" decoding="async" src={`data:image/png;base64,${page.thumbnail}`} alt="" />
+            <img loading="lazy" decoding="async" src={thumbDataUrl(page.thumbnail) ?? undefined} alt="" />
           )}
           {isSelected && (
             <span className="page-selected-badge" aria-hidden="true">

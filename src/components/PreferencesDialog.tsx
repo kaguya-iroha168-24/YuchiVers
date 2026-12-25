@@ -79,9 +79,18 @@ export type TranslationSettings = {
 type SupportedProvider = 'gemini' | 'openai' | 'deepseek';
 type OpenPopover = null | 'language' | 'keyMenu' | 'model' | 'prompt' | 'detection' | 'inpainting' | 'uiLanguage' | 'font';
 
-const FALLBACK_APP_VERSION = '1.3.0';
+const FALLBACK_APP_VERSION = '1.3.1';
 
 const APP_CHANGELOG: ReadonlyArray<{ version: string; summary: string; items: string[] }> = [
+  {
+    version: '1.3.1',
+    summary: 'Cover & thumbnail tajam, QA Lightbox HD + 1:1 Inspector, & perbaikan teks Pengaturan',
+    items: [
+      'Thumbnail Rak Studio & Page Strip ditingkatkan ke 600px Lanczos3 (JPEG q=88) + auto-refresh cover proyek lama agar tidak lagi blur.',
+      'QA Lightbox didesain ulang: kartu portrait penuh tanpa terpotong, pratinjau HD 960px Lanczos3 (Final / Clean / Raw), pengatur kerapatan kolom, dan modal inspeksi 1:1 resolusi penuh.',
+      'Perbaikan teks terpotong (…) pada keterangan Engine, dropdown model, Uji kalimat, Lanjutan, dan folder ekspor di dialog Pengaturan.',
+    ],
+  },
   {
     version: '1.3.0',
     summary: 'Tategaki vertikal, akselerasi GPU DirectML, & paket .yuipack',

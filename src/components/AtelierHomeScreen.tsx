@@ -17,6 +17,7 @@ import {
   fetchSystemTelemetry,
   pickExportDirectory,
   pickOpenFiles,
+  thumbDataUrl,
   type Api,
   type AutosaveStatus,
   type DocumentState,
@@ -449,8 +450,30 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
     const saved = loadRecentProjects();
     if (!api || !saved.length) return;
     let cancelled = false;
-    void validateRecentProjects(saved, api, activeProjectId).then(validated => {
-      if (!cancelled) setProjects(validated);
+    void validateRecentProjects(saved, api, activeProjectId).then(async validated => {
+      if (cancelled) return;
+      setProjects(validated);
+      // Automatically upgrade legacy low-res PNG thumbnails on Rak Studio to sharp 600px Lanczos3 JPEG covers
+      const stale = validated.filter(
+        p =>
+          !p.isMissing &&
+          Boolean(p.folderPath || p.imagePaths?.[0]) &&
+          (!p.coverImage || p.coverImage.startsWith('data:image/png;base64,')),
+      );
+      for (const proj of stale) {
+        if (cancelled) break;
+        const target = proj.imagePaths?.[0] || proj.folderPath;
+        if (!target) continue;
+        try {
+          const fresh = await api.getCoverThumb(target);
+          if (fresh && !cancelled) {
+            const nextList = updateProjectInfo(proj.id, { coverImage: fresh });
+            setProjects(nextList);
+          }
+        } catch {
+          // ignore cover refresh errors
+        }
+      }
     });
     return () => {
       cancelled = true;
@@ -595,9 +618,7 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
   const activePreviewUrl = useMemo(() => {
     if (activePageThumbnail) return activePageThumbnail;
     const pageThumb = state?.chapter?.pages.find(p => p.id === state.chapter?.activePageId)?.thumbnail;
-    return pageThumb
-      ? (pageThumb.startsWith('data:') ? pageThumb : `data:image/png;base64,${pageThumb}`)
-      : null;
+    return thumbDataUrl(pageThumb);
   }, [activePageThumbnail, state?.chapter]);
 
   const resumeTitle =
