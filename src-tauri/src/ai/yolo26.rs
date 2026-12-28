@@ -1122,4 +1122,135 @@ mod tests {
             assert_eq!(free_txts, 0, "Anti-FP should eliminate bookshelf & page-number FPs on Ch24 Page03");
         }
     }
+
+    #[test]
+    #[ignore = "Manual 11-page end-to-end Auto-Clean speed benchmark on Shimeji Simulation"]
+    fn benchmark_11pages_autoclean_speed() {
+        let dir = std::path::Path::new(r"D:\Users\ASUS\Downloads\Shimeji Simulation\Vol 1\Vol 1 Ch 6 - Rain");
+        if !dir.is_dir() {
+            eprintln!("Skipping benchmark: folder missing");
+            return;
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.extension()
+                    .and_then(|s| s.to_str())
+                    .map(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        files.sort();
+        let total_pages = files.len();
+        eprintln!("=== 11-PAGE END-TO-END AUTO-CLEAN BENCHMARK (MajimeV2 + Post-Detection Verification + Clustered LaMa) ===");
+        let t_all = std::time::Instant::now();
+        let mut sum_detect_ms = 0u128;
+        let mut sum_mask_ms = 0u128;
+        let mut sum_lama_ms = 0u128;
+        let mut sum_patches = 0usize;
+        let mut sum_solid = 0usize;
+        let mut sum_lama_regs = 0usize;
+
+        for (i, path) in files.iter().enumerate() {
+            let t_p = std::time::Instant::now();
+            let img = image::open(path).expect("open page");
+            let mut working = img.to_rgb8();
+            let (w, h) = working.dimensions();
+
+            let td = std::time::Instant::now();
+            let out = detect_unified("majime_v2", &img, false, true, false).expect("detect_unified");
+            let dt_det = td.elapsed().as_millis();
+            sum_detect_ms += dt_det;
+
+            let tm = std::time::Instant::now();
+            let mut lama_mask = image::GrayImage::new(w, h);
+            let mut lama_rects: Vec<[i32; 4]> = Vec::new();
+            let mut solid_cnt = 0usize;
+            for det in &out.regions {
+                let rect = [det.rect.x as i32, det.rect.y as i32, det.rect.w as i32, det.rect.h as i32];
+                let targets: Vec<[i32; 4]> = if det.text_rects.is_empty() {
+                    vec![rect]
+                } else {
+                    det.text_rects
+                        .iter()
+                        .map(|r| [r.x as i32, r.y as i32, r.w as i32, r.h as i32])
+                        .collect()
+                };
+                let mut mask = image::GrayImage::new(w, h);
+                let mut safe = image::GrayImage::new(w, h);
+                let mut enc = true;
+                for &tr in &targets {
+                    let (m, s, e) = crate::server::clean_routes::build_rect_text_mask_with_info(&working, tr);
+                    enc = enc && e;
+                    for (dst, &src) in mask.as_mut().iter_mut().zip(m.as_raw().iter()) {
+                        if src > 0 { *dst = 255; }
+                    }
+                    for (dst, &src) in safe.as_mut().iter_mut().zip(s.as_raw().iter()) {
+                        if src > 0 { *dst = 255; }
+                    }
+                }
+                if crate::server::clean_routes::count_nonzero(&mask) == 0 {
+                    continue;
+                }
+                let wh = crate::server::white_halo::expand_mask_for_white_halo(
+                    &working,
+                    &mask,
+                    Some(&safe),
+                    enc,
+                    crate::server::white_halo::WhiteHaloConfig {
+                        auto_white_halo: true,
+                        extra_expand: 0,
+                    },
+                );
+                let (med, is_solid) = crate::server::clean_routes::analyze_background_ring(&working, &wh.mask, Some(&safe));
+                if enc || (is_solid && !wh.touches_textured_art) {
+                    let _ = crate::server::clean_routes::apply_solid_fill(&mut working, &wh.mask, med);
+                    solid_cnt += 1;
+                } else {
+                    for (dst, &src) in lama_mask.as_mut().iter_mut().zip(wh.mask.as_raw().iter()) {
+                        if src > 0 { *dst = 255; }
+                    }
+                    lama_rects.push(rect);
+                }
+            }
+            let dt_mask = tm.elapsed().as_millis();
+            sum_mask_ms += dt_mask;
+            sum_solid += solid_cnt;
+            sum_lama_regs += lama_rects.len();
+
+            let tl = std::time::Instant::now();
+            let mut patches = 0usize;
+            if !lama_rects.is_empty() {
+                let (inpainted, _changed, p) = crate::ai::inpaint::inpaint_lama_clusters(&working, &lama_mask, &lama_rects)
+                    .expect("lama clusters");
+                working = inpainted;
+                patches = p;
+            }
+            let dt_lama = tl.elapsed().as_millis();
+            sum_lama_ms += dt_lama;
+            sum_patches += patches;
+
+            eprintln!(
+                "  Page {:2}/{}: total={:4}ms (det={:4}ms, mask={:3}ms, lama={:4}ms) | regions={:2} (solid={:2}, lama_regs={:2} -> {} patches)",
+                i + 1,
+                total_pages,
+                t_p.elapsed().as_millis(),
+                dt_det,
+                dt_mask,
+                dt_lama,
+                out.regions.len(),
+                solid_cnt,
+                lama_rects.len(),
+                patches
+            );
+        }
+        eprintln!(
+            "=== TOTAL ({total_pages} pages): {:.2}s | detect={:.2}s, mask={:.2}s, lama={:.2}s (solid={sum_solid}, lama_regs={sum_lama_regs} packed into {sum_patches} patches) ===",
+            t_all.elapsed().as_secs_f64(),
+            sum_detect_ms as f64 / 1000.0,
+            sum_mask_ms as f64 / 1000.0,
+            sum_lama_ms as f64 / 1000.0
+        );
+    }
 }

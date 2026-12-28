@@ -276,23 +276,64 @@ pub(crate) fn expand_mask_for_white_halo(
             }
         })
         .collect();
-    // Erode by 1px then re-dilate by 1px (morphological opening) so isolated 1-2px stray specks
-    // or ultra-thin panel lines don't fake a screentone field.
-    let opened_art = box_dilate_local(&box_erode_local(&raw_art, rw, rh, 1), rw, rh, 1);
+    // Erode by 2px then re-dilate by 2px (5x5 morphological opening) so thin 2-4px black
+    // speech-bubble borders or character outlines sitting on pure white paper do NOT fake a
+    // broad screentone field. Also restrict `art_support` to `safe_local > 0` so artwork or
+    // dark fills OUTSIDE a speech bubble wall or across a panel border NEVER leak across
+    // the boundary and trigger false LaMa passes on white bubbles/margins!
+    let opened_art = box_dilate_local(&box_erode_local(&raw_art, rw, rh, 2), rw, rh, 2);
     let art_support: Vec<u8> = opened_art
         .iter()
-        .zip(exclude_ink.iter())
-        .map(|(&a, &ex)| if a > 0 && ex == 0 { 255 } else { 0 })
+        .enumerate()
+        .map(|(i, &a)| {
+            if a > 0 && exclude_ink[i] == 0 && safe_local[i] > 0 {
+                255
+            } else {
+                0
+            }
+        })
         .collect();
 
-    // Check whether textured artwork exists within reach of the base mask (looking past up to 14px of white halo).
-    let base_reach_for_art = box_dilate_local(&base_local, rw, rh, 14);
-    let nearby_art_pixels = art_support
-        .iter()
-        .zip(base_reach_for_art.iter())
-        .filter(|(&a, &b)| a > 0 && b > 0)
-        .count();
-    let touches_textured_art = nearby_art_pixels >= 48;
+    // Check whether genuine broad textured artwork/screentone is reachable from `base_local`
+    // WITHOUT crossing any structural border (`safe_local == 0`) via bounded geodesic BFS (max 12px).
+    let max_reach = 12usize;
+    let mut dist = vec![u8::MAX; rw * rh];
+    let mut bfs = std::collections::VecDeque::new();
+    for i in 0..(rw * rh) {
+        if base_local[i] > 0 {
+            dist[i] = 0;
+            bfs.push_back(i);
+        }
+    }
+    let mut nearby_art_pixels = 0usize;
+    while let Some(idx) = bfs.pop_front() {
+        let d = dist[idx] as usize;
+        if d >= max_reach {
+            continue;
+        }
+        let lx = idx % rw;
+        let ly = idx / rw;
+        for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+            let nx = lx as isize + dx;
+            let ny = ly as isize + dy;
+            if nx < 0 || ny < 0 || nx >= rw as isize || ny >= rh as isize {
+                continue;
+            }
+            let nidx = ny as usize * rw + nx as usize;
+            if dist[nidx] != u8::MAX || safe_local[nidx] == 0 {
+                continue;
+            }
+            dist[nidx] = (d + 1) as u8;
+            if art_support[nidx] > 0 {
+                nearby_art_pixels += 1;
+            }
+            // Keep propagating through bright halo/paper pixels (and 1px into art_support)
+            if gray[nidx] >= 185 || art_support[nidx] > 0 {
+                bfs.push_back(nidx);
+            }
+        }
+    }
+    let touches_textured_art = nearby_art_pixels >= 64;
 
     let mut final_local = base_local.clone();
     let mut halo_pixels = 0usize;

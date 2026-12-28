@@ -98,11 +98,13 @@ fn lock_or_init_engine() -> Result<std::sync::MutexGuard<'static, Option<LamaEng
     }
     let path = find_lama_model_path()?;
     let cpu_threads = std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).clamp(4, 8))
-        .unwrap_or(4);
+        .map(|n| ((n.get() * 3) / 4).clamp(4, 12))
+        .unwrap_or(6);
 
+    // LaMa uses RFFT/MatMul ops unsupported by DirectML on Windows; run directly on CPU with
+    // Level3 graph optimization to avoid DirectML cold-start fallback stalls and maximize CPU speed.
     let (session, provider) =
-        build_ort_session(&path, GraphOptimizationLevel::Level1, cpu_threads, true, "LaMa")?;
+        build_ort_session(&path, GraphOptimizationLevel::Level3, cpu_threads, false, "LaMa")?;
 
     let (img_input_name, mask_input_name) = resolve_input_names(&session);
     *guard = Some(LamaEngine {
@@ -325,16 +327,41 @@ fn run_lama_patch(
         }
     };
 
+    // Detect monochrome/B&W manga patches so LaMa cannot hallucinate neon green/magenta chroma noise
+    let mut unmasked_cnt = 0usize;
+    let mut color_cnt = 0usize;
+    for y in 0..sh {
+        let src_row = y * sw;
+        for x in 0..sw {
+            if msk_raw[src_row + x] == 0 {
+                unmasked_cnt += 1;
+                let sbase = (src_row + x) * 3;
+                let r = src_raw[sbase] as i16;
+                let g = src_raw[sbase + 1] as i16;
+                let b = src_raw[sbase + 2] as i16;
+                if (r - g).abs().max((g - b).abs()).max((r - b).abs()) > 14 {
+                    color_cnt += 1;
+                }
+            }
+        }
+    }
+    let is_monochrome_patch = unmasked_cnt > 0 && (color_cnt * 100 <= unmasked_cnt * 2);
+
     let scale = if is_unit { 255.0f32 } else { 1.0f32 };
     let mut out_img = RgbImage::new(sw as u32, sh as u32);
     for y in 0..sh {
         let src_row = (pad_t + y) * LAMA_TILE + pad_l;
         for x in 0..sw {
             let didx = src_row + x;
-            let r = (out_t[didx] * scale).clamp(0.0, 255.0).round() as u8;
-            let g = (out_t[plane + didx] * scale).clamp(0.0, 255.0).round() as u8;
-            let b = (out_t[2 * plane + didx] * scale).clamp(0.0, 255.0).round() as u8;
-            out_img.put_pixel(x as u32, y as u32, Rgb([r, g, b]));
+            let r = (out_t[didx] * scale).clamp(0.0, 255.0);
+            let g = (out_t[plane + didx] * scale).clamp(0.0, 255.0);
+            let b = (out_t[2 * plane + didx] * scale).clamp(0.0, 255.0);
+            if is_monochrome_patch {
+                let y_luma = (0.299 * r + 0.587 * g + 0.114 * b).round().clamp(0.0, 255.0) as u8;
+                out_img.put_pixel(x as u32, y as u32, Rgb([y_luma, y_luma, y_luma]));
+            } else {
+                out_img.put_pixel(x as u32, y as u32, Rgb([r.round() as u8, g.round() as u8, b.round() as u8]));
+            }
         }
     }
     Ok(out_img)
@@ -394,6 +421,21 @@ pub fn inpaint_lama(image: &RgbImage, mask: &GrayImage) -> Result<(RgbImage, usi
         for &tx0 in &x_starts {
             let tx1 = (tx0 + LAMA_TILE).min(wu);
             let tw = tx1 - tx0;
+
+            // Fast skip: do NOT run LaMa inference on tiles containing zero masked pixels!
+            let mut tile_has_mask = false;
+            'check_tile: for py in 0..th {
+                let row = (ty0 + py) * wu + tx0;
+                for px in 0..tw {
+                    if m_raw[row + px] > 0 {
+                        tile_has_mask = true;
+                        break 'check_tile;
+                    }
+                }
+            }
+            if !tile_has_mask {
+                continue;
+            }
 
             let mut patch_img = RgbImage::new(tw as u32, th as u32);
             let mut patch_mask = GrayImage::new(tw as u32, th as u32);
@@ -466,6 +508,154 @@ pub fn inpaint_lama(image: &RgbImage, mask: &GrayImage) -> Result<(RgbImage, usi
     }
 
     Ok((result, masked_pixels))
+}
+
+/// Groups nearby masked region rectangles into minimal 512x512 LaMa patches (core <= 416x416,
+/// >= 48px context margin) so a page with many scattered `text_free` regions runs only 1-3 LaMa
+/// passes instead of N separate full-page passes. Falls back cleanly to tiled `inpaint_lama` for
+/// oversized regions (> 448px).
+pub fn inpaint_lama_clusters(
+    image: &RgbImage,
+    mask: &GrayImage,
+    region_rects: &[[i32; 4]],
+) -> Result<(RgbImage, usize, usize), String> {
+    let (w, h) = image.dimensions();
+    if mask.dimensions() != (w, h) {
+        return Err("Mask dimensions do not match image dimensions.".into());
+    }
+    if region_rects.is_empty() {
+        return Ok((image.clone(), 0, 0));
+    }
+
+    let (wu, hu) = (w as usize, h as usize);
+    let m_raw = mask.as_raw();
+
+    // Compute tight actual mask bbox per region (skipping any region with 0 mask pixels)
+    let mut boxes: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(region_rects.len());
+    for &[rx, ry, rw, rh] in region_rects {
+        let pad = 24usize;
+        let sx0 = (rx.max(0) as usize).saturating_sub(pad);
+        let sy0 = (ry.max(0) as usize).saturating_sub(pad);
+        let sx1 = ((rx + rw).max(0) as usize + pad).min(wu);
+        let sy1 = ((ry + rh).max(0) as usize + pad).min(hu);
+        let (mut mx0, mut my0, mut mx1, mut my1) = (wu, hu, 0usize, 0usize);
+        for y in sy0..sy1 {
+            let row = y * wu;
+            for x in sx0..sx1 {
+                if m_raw[row + x] > 0 {
+                    mx0 = mx0.min(x);
+                    my0 = my0.min(y);
+                    mx1 = mx1.max(x + 1);
+                    my1 = my1.max(y + 1);
+                }
+            }
+        }
+        if mx1 > mx0 && my1 > my0 {
+            boxes.push((mx0, my0, mx1, my1));
+        }
+    }
+    if boxes.is_empty() {
+        return Ok((image.clone(), 0, 0));
+    }
+
+    // Greedy spatial clustering: merge nearby boxes whose union fits within 416x416
+    const MAX_CLUSTER_CORE: usize = 416;
+    boxes.sort_by_key(|b| (b.1 / 256, b.0));
+    let mut clusters: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for b in boxes {
+        let mut merged = false;
+        for c in &mut clusters {
+            let nx0 = c.0.min(b.0);
+            let ny0 = c.1.min(b.1);
+            let nx1 = c.2.max(b.2);
+            let ny1 = c.3.max(b.3);
+            if nx1 - nx0 <= MAX_CLUSTER_CORE && ny1 - ny0 <= MAX_CLUSTER_CORE {
+                *c = (nx0, ny0, nx1, ny1);
+                merged = true;
+                break;
+            }
+        }
+        if !merged {
+            clusters.push(b);
+        }
+    }
+
+    let mut result = image.clone();
+    let mut total_masked = 0usize;
+    let mut total_patches = 0usize;
+
+    let mut engine_guard = lock_or_init_engine()?;
+    let engine = engine_guard
+        .as_mut()
+        .ok_or_else(|| "LaMa engine failed to initialize.".to_string())?;
+
+    let mut fallback_oversized: Vec<(usize, usize, usize, usize)> = Vec::new();
+
+    for (cx0, cy0, cx1, cy1) in clusters {
+        let cw = cx1 - cx0;
+        let ch = cy1 - cy0;
+        if cw > LAMA_TILE - 64 || ch > LAMA_TILE - 64 {
+            fallback_oversized.push((cx0, cy0, cx1, cy1));
+            continue;
+        }
+        let tile_w = LAMA_TILE.min(wu);
+        let tile_h = LAMA_TILE.min(hu);
+        let tx0 = ((cx0 + cx1) / 2)
+            .saturating_sub(tile_w / 2)
+            .min(wu.saturating_sub(tile_w));
+        let ty0 = ((cy0 + cy1) / 2)
+            .saturating_sub(tile_h / 2)
+            .min(hu.saturating_sub(tile_h));
+
+        let mut patch_img = RgbImage::new(tile_w as u32, tile_h as u32);
+        let mut patch_mask = GrayImage::new(tile_w as u32, tile_h as u32);
+        for py in 0..tile_h {
+            let src_y = (ty0 + py) as u32;
+            for px in 0..tile_w {
+                let src_x = (tx0 + px) as u32;
+                patch_img.put_pixel(px as u32, py as u32, *result.get_pixel(src_x, src_y));
+                patch_mask.put_pixel(px as u32, py as u32, *mask.get_pixel(src_x, src_y));
+            }
+        }
+
+        let out_patch = run_lama_patch(engine, &patch_img, &patch_mask)?;
+        total_patches += 1;
+
+        // Write back ONLY masked pixels inside this cluster's core bbox (preserves 100% outside mask)
+        for y in cy0..cy1 {
+            let py = (y - ty0) as u32;
+            let row = y * wu;
+            for x in cx0..cx1 {
+                if m_raw[row + x] > 0 {
+                    let px = (x - tx0) as u32;
+                    result.put_pixel(x as u32, y as u32, *out_patch.get_pixel(px, py));
+                    total_masked += 1;
+                }
+            }
+        }
+    }
+
+    drop(engine_guard);
+
+    if !fallback_oversized.is_empty() {
+        let mut sub_mask = GrayImage::new(w, h);
+        for (cx0, cy0, cx1, cy1) in fallback_oversized {
+            for y in cy0..cy1 {
+                let row = y * wu;
+                for x in cx0..cx1 {
+                    if m_raw[row + x] > 0 {
+                        sub_mask.as_mut()[row + x] = 255;
+                    }
+                }
+            }
+        }
+        let (tiled_out, cnt) = inpaint_lama(&result, &sub_mask)?;
+        result = tiled_out;
+        total_masked += cnt;
+        total_patches += 1;
+    }
+
+    Ok((result, total_masked, total_patches))
 }
 
 #[tauri::command]

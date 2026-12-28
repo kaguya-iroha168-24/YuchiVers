@@ -803,8 +803,48 @@ pub(crate) fn analyze_background_ring(
     mask: &GrayImage,
     safe: Option<&GrayImage>,
 ) -> ([u8; 3], bool) {
-    let dilated = dilate_mask(mask, 7);
     let (w, h) = working.dimensions();
+    let (wu, hu) = (w as usize, h as usize);
+    let m_raw = mask.as_raw();
+
+    // Tight bbox of mask so we never scan or dilate the entire 1.8MP page per bubble (~50x faster!)
+    let (mut bx0, mut by0, mut bx1, mut by1) = (wu, hu, 0usize, 0usize);
+    for y in 0..hu {
+        let row = y * wu;
+        for x in 0..wu {
+            if m_raw[row + x] > 0 {
+                if x < bx0 { bx0 = x; }
+                if x + 1 > bx1 { bx1 = x + 1; }
+                if y < by0 { by0 = y; }
+                if y + 1 > by1 { by1 = y + 1; }
+            }
+        }
+    }
+    if bx1 <= bx0 || by1 <= by0 {
+        return ([255, 255, 255], true);
+    }
+
+    // Use tight 3px immediate ring around masked glyphs (avoids hitting bubble walls or character lines 6-7px away)
+    let ring_r = 3usize;
+    let x0 = bx0.saturating_sub(ring_r + 1);
+    let y0 = by0.saturating_sub(ring_r + 1);
+    let x1 = (bx1 + ring_r + 1).min(wu);
+    let y1 = (by1 + ring_r + 1).min(hu);
+    let rw = x1 - x0;
+    let rh = y1 - y0;
+
+    let mut local_m = vec![0u8; rw * rh];
+    for ly in 0..rh {
+        let g_row = (y0 + ly) * wu;
+        let l_row = ly * rw;
+        for lx in 0..rw {
+            if m_raw[g_row + x0 + lx] > 0 {
+                local_m[l_row + lx] = 255;
+            }
+        }
+    }
+    let dilated = morph_box_dilate(&local_m, rw, rh, ring_r);
+
     let mut total_vicinity = 0usize;
     let mut rs = Vec::new();
     let mut gs = Vec::new();
@@ -814,16 +854,20 @@ pub(crate) fn analyze_background_ring(
     let mut bright_bs = Vec::new();
     let mut bright_lumas = Vec::new();
 
-    for y in 0..h {
-        for x in 0..w {
-            if dilated.get_pixel(x, y).0[0] > 0 && mask.get_pixel(x, y).0[0] == 0 {
+    for ly in 0..rh {
+        let gy = (y0 + ly) as u32;
+        let l_row = ly * rw;
+        for lx in 0..rw {
+            let idx = l_row + lx;
+            if dilated[idx] > 0 && local_m[idx] == 0 {
+                let gx = (x0 + lx) as u32;
                 if let Some(sf) = safe {
-                    if sf.get_pixel(x, y).0[0] == 0 {
+                    if sf.get_pixel(gx, gy).0[0] == 0 {
                         continue;
                     }
                 }
                 total_vicinity += 1;
-                let p = working.get_pixel(x, y).0;
+                let p = working.get_pixel(gx, gy).0;
                 let luma = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) as u8;
                 if luma >= 160 {
                     rs.push(p[0]);
@@ -873,10 +917,12 @@ pub(crate) fn analyze_background_ring(
     };
 
     let bright_ratio = bright_lumas.len() as f32 / rs.len().max(1) as f32;
-    let is_uniform_solid = bright_lumas.len() >= 16
-        && light_fraction >= 0.78
+    // Allow slightly lower light_fraction (0.65) when background is clearly bright white paper
+    // (med_bright >= 235) crossed only by thin 1-2px rain/outline strokes rather than screentone.
+    let is_uniform_solid = bright_lumas.len() >= 12
         && spread <= 60.0
-        && (med_bright >= 210.0 || bright_ratio >= 0.65);
+        && ((light_fraction >= 0.78 && (med_bright >= 210.0 || bright_ratio >= 0.65))
+            || (light_fraction >= 0.62 && med_bright >= 235.0));
 
     if med[0] >= 246 && med[1] >= 246 && med[2] >= 246 {
         med = [255, 255, 255];

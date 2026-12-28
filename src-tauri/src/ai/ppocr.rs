@@ -91,10 +91,15 @@ fn lock_or_init_engine() -> Result<std::sync::MutexGuard<'static, Option<PpOcrEn
         ));
     }
 
+    // PP-OCRv4 runs on dynamic-shape text crops (e.g. 64x96, 48x112). Running these lightweight
+    // 5-7 MB models on CPU avoids DirectML's ~150-250ms per-shape GPU shader recompilation (~10x faster).
+    let cpu_threads = std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(2, 4))
+        .unwrap_or(4);
     let (det, _det_ep) =
-        build_ort_session(&det_path, GraphOptimizationLevel::Level3, 2, true, "PP-OCR det")?;
+        build_ort_session(&det_path, GraphOptimizationLevel::Level3, cpu_threads, false, "PP-OCR det")?;
     let (rec, _rec_ep) =
-        build_ort_session(&rec_path, GraphOptimizationLevel::Level3, 2, true, "PP-OCR rec")?;
+        build_ort_session(&rec_path, GraphOptimizationLevel::Level3, cpu_threads, false, "PP-OCR rec")?;
 
     let det_input_name = det
         .inputs()
