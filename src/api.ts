@@ -107,6 +107,8 @@ export interface EngineTelemetry {
   backend: 'ready' | 'loading' | 'standby' | 'offline';
   yolo: 'ready' | 'loading' | 'standby' | 'offline';
   ogkalu: 'ready' | 'loading' | 'standby' | 'offline';
+  majime?: 'ready' | 'loading' | 'standby' | 'offline';
+  shimeji?: 'ready' | 'loading' | 'standby' | 'offline';
   inpainter: 'ready' | 'loading' | 'standby' | 'offline';
   onnxProvider?: string;
   executionProvider?: 'auto' | 'cpu';

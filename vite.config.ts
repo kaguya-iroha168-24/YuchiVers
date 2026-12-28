@@ -10,7 +10,13 @@ export default defineConfig({
       ignored: ['**/src-tauri/**', '**/.cache/**', '**/releases/**', '**/.venv-standalone/**'],
     },
   },
+  esbuild: {
+    drop: ['debugger'],
+  },
   build: {
+    target: 'es2022',
+    sourcemap: false,
+    cssMinify: true,
     rollupOptions: {
       output: {
         manualChunks(id) {

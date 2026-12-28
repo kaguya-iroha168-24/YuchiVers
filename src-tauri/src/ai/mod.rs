@@ -1,6 +1,7 @@
 pub(crate) mod inpaint;
 pub(crate) mod ogkalu;
 pub(crate) mod ppocr;
+pub(crate) mod yolo26;
 
 use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
@@ -99,6 +100,7 @@ pub(crate) fn reset_all_sessions() {
     inpaint::reset_session();
     ogkalu::reset_session();
     ppocr::reset_session();
+    yolo26::reset_sessions();
 }
 
 pub(crate) fn ort_environment() -> Result<&'static Environment, String> {

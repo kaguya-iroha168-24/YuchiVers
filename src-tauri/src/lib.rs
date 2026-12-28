@@ -70,7 +70,13 @@ pub fn run() {
             });
             let config = app.config().app.windows[0].clone();
             if let Err(error) = tauri::WebviewWindowBuilder::from_config(app, &config)
-                .and_then(|builder| builder.data_directory(data.clone()).build())
+                .and_then(|builder| {
+                    builder
+                        .data_directory(data.clone())
+                        .devtools(cfg!(debug_assertions))
+                        .zoom_hotkeys_enabled(false)
+                        .build()
+                })
             {
                 #[cfg(windows)]
                 {

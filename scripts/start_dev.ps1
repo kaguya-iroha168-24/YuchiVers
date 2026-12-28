@@ -22,9 +22,19 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     throw "Rust toolchain (cargo) tidak ditemukan. Pasang rustup dari https://rustup.rs/."
 }
 
-$lamaModel = Join-Path $workspace 'resources\models\lama\lama_manga.onnx'
-if ((Test-Path -LiteralPath $lamaModel) -and ((Get-Item -LiteralPath $lamaModel).Length -lt 10240)) {
-    Write-Warning "Model LaMa terlihat masih berupa Git LFS pointer. Jalankan 'git lfs pull' agar inpainting LaMa aktif."
+$lfsModels = @(
+    @{ Name = 'LaMa Inpainting'; Path = (Join-Path $workspace 'resources\models\lama\lama_manga.onnx') },
+    @{ Name = 'MajimeV2 Detector'; Path = (Join-Path $workspace 'resources\models\majime\MajimeV2.onnx') },
+    @{ Name = 'ShimejiV1 Detector'; Path = (Join-Path $workspace 'resources\models\shimeji\ShimejiV1.onnx') }
+)
+$missingLfs = @()
+foreach ($m in $lfsModels) {
+    if ((Test-Path -LiteralPath $m.Path) -and ((Get-Item -LiteralPath $m.Path).Length -lt 10240)) {
+        $missingLfs += $m.Name
+    }
+}
+if ($missingLfs.Count -gt 0) {
+    Write-Warning ("Model berikut masih berupa Git LFS pointer ({0}). Jalankan 'git lfs pull' agar seluruh model AI aktif." -f ($missingLfs -join ', '))
 }
 
 $portState = Join-Path $cache 'dev-port.json'

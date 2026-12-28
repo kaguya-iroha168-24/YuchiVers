@@ -1,13 +1,16 @@
 import { useRef, type ReactNode } from 'react';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
   FolderOpen,
   Home,
   MousePointer2,
+  Package,
   Paintbrush,
   PanelLeftClose,
   PanelRightClose,
@@ -96,6 +99,8 @@ export function UndoRedoMenu({
   onUndo,
   onRedo,
   onSave,
+  onSaveYuiPack,
+  pageCount,
   saveBusy,
 }: {
   saveBusy?: boolean;
@@ -104,7 +109,11 @@ export function UndoRedoMenu({
   onUndo: () => void;
   onRedo: () => void;
   onSave: () => void;
+  onSaveYuiPack?: () => void;
+  pageCount?: number;
 }) {
+  const saveDisabled = !document || busy || saveBusy;
+  const totalPages = Math.max(1, pageCount ?? 1);
   return (
     <div className="header-history" aria-label="Undo and Redo">
       <ChromeButton label="Undo (Ctrl+Z)" disabled={!document?.canUndo || busy} onClick={onUndo}>
@@ -113,9 +122,61 @@ export function UndoRedoMenu({
       <ChromeButton label="Redo (Ctrl+Shift+Z)" disabled={!document?.canRedo || busy} onClick={onRedo}>
         <Redo2 size={15} strokeWidth={1.5} />
       </ChromeButton>
-      <ChromeButton label="Save Project (Ctrl+S)" disabled={!document || busy || saveBusy} onClick={onSave}>
-        <Save size={15} strokeWidth={1.5} />
-      </ChromeButton>
+      {onSaveYuiPack ? (
+        <div className={`hf-save-split ${saveDisabled ? 'is-disabled' : ''}`}>
+          <button
+            type="button"
+            className="hf-save-split-main"
+            title="Simpan Perubahan (.yui · Ctrl+S)"
+            aria-label="Save Project (Ctrl+S)"
+            disabled={saveDisabled}
+            onClick={onSave}
+          >
+            <Save size={15} strokeWidth={1.5} />
+          </button>
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                className="hf-save-split-caret"
+                title="Opsi Simpan (.yui / .yuipack)"
+                aria-label="Opsi Simpan"
+                disabled={saveDisabled}
+              >
+                <ChevronDown size={12} strokeWidth={1.75} />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                className="hf-save-menu"
+                align="end"
+                sideOffset={6}
+              >
+                <DropdownMenu.Item className="hf-save-menu-item" onSelect={onSave}>
+                  <Save size={14} strokeWidth={1.6} aria-hidden="true" />
+                  <div className="hf-save-menu-copy">
+                    <span className="hf-save-menu-title">Simpan Perubahan (.yui)</span>
+                    <span className="hf-save-menu-sub">Halaman aktif &amp; yang berubah · Ctrl+S</span>
+                  </div>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item className="hf-save-menu-item is-pack" onSelect={onSaveYuiPack}>
+                  <Package size={14} strokeWidth={1.6} aria-hidden="true" />
+                  <div className="hf-save-menu-copy">
+                    <span className="hf-save-menu-title">Simpan Semua (.yuipack)</span>
+                    <span className="hf-save-menu-sub">
+                      Kemas seluruh {totalPages} halaman jadi 1 file
+                    </span>
+                  </div>
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
+      ) : (
+        <ChromeButton label="Save Project (Ctrl+S)" disabled={saveDisabled} onClick={onSave}>
+          <Save size={15} strokeWidth={1.5} />
+        </ChromeButton>
+      )}
     </div>
   );
 }
@@ -137,6 +198,7 @@ export function StudioHeader(props: {
   onOpen: () => void;
   onOpenFolder?: () => void;
   onSave: () => void;
+  onSaveYuiPack?: () => void;
   onExport: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -271,6 +333,8 @@ export function StudioHeader(props: {
           onUndo={props.onUndo}
           onRedo={props.onRedo}
           onSave={props.onSave}
+          onSaveYuiPack={props.onSaveYuiPack}
+          pageCount={props.pageCount}
         />
 
         {props.onCommandPalette && (

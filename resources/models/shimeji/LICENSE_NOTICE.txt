@@ -1,0 +1,7 @@
+ShimejiV1 — Comic Speech Bubble Detector (YOLO26m, 1024px)
+Copyright (c) 2026 Bagas Septio Ramadhani / YuchiVers Labs. All Rights Reserved.
+
+License: Proprietary (YuchiVers Labs)
+This model weight file (ShimejiV1.onnx) was custom-curated and trained for YuchiVers Desktop.
+Included in this repository for academic review and local execution inside YuchiVers.
+Unauthorized commercial redistribution, repackaging, or claiming authorship is prohibited.

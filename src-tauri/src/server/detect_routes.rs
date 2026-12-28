@@ -8,7 +8,10 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
-use crate::ai::ogkalu::{detect_text_bubbles_in_image, manga_rtl_sort_key, DETECTOR_NAME};
+use crate::ai::ogkalu::{manga_rtl_sort_key, DETECTOR_NAME};
+use crate::ai::yolo26::{
+    detect_unified, resolve_detector_choice, DetectorChoice, MAJIME_DETECTOR_NAME,
+};
 use crate::server::bubble_fit::{
     fit_region_to_bubble_shape, is_enclosed_speech_bubble, is_non_lexical_symbol_crop,
 };
@@ -144,8 +147,16 @@ pub(crate) async fn start_detect(
 
     let st_bg = st.clone();
     let explicit_include_free = payload.include_free_text;
-    let requested_provider = payload.provider.unwrap_or_else(|| DETECTOR_NAME.to_string());
+    let requested_provider = payload
+        .provider
+        .unwrap_or_else(|| MAJIME_DETECTOR_NAME.to_string());
     let requested_device = payload.device.unwrap_or_else(|| "cpu".to_string());
+    let resolved_choice = resolve_detector_choice(&requested_provider);
+    let detect_engine_lbl = match resolved_choice {
+        DetectorChoice::MajimeV2 => "MajimeV2 YOLO26l (Rust ONNX)",
+        DetectorChoice::ShimejiV1 => "ShimejiV1 YOLO26m (Rust ONNX)",
+        DetectorChoice::Ogkalu => "Ogkalu ONNX (Rust)",
+    };
 
     tokio::spawn(async move {
         let started = crate::server::state::now_epoch_ms();
@@ -156,13 +167,13 @@ pub(crate) async fn start_detect(
             progress: 0.25,
             stage: Some("detect".to_string()),
             phase: Some("detect".to_string()),
-            phase_label: Some("Running Ogkalu ONNX detector".to_string()),
+            phase_label: Some(format!("Running {detect_engine_lbl}")),
             page_current: Some(1),
             page_total: Some(1),
-            engine_label: Some("Ogkalu ONNX (Rust)".to_string()),
+            engine_label: Some(detect_engine_lbl.to_string()),
             started_at: Some(started),
             current_page_id: Some(page_id.clone()),
-            message: Some("Detecting manga bubbles & text (Rust ONNX)...".to_string()),
+            message: Some(format!("Detecting manga bubbles & text ({detect_engine_lbl})...")),
             ..Default::default()
         }));
 
@@ -170,13 +181,22 @@ pub(crate) async fn start_detect(
             let p = requested_provider.to_ascii_lowercase();
             p.contains("ogkalu") || p.contains("text")
         };
-        let include_free = explicit_include_free.unwrap_or(is_text_only_provider);
-        let recover_small_bubbles = !is_text_only_provider && explicit_include_free.is_none();
+        let include_free = explicit_include_free
+            .unwrap_or(is_text_only_provider || resolved_choice == DetectorChoice::MajimeV2);
+        let recover_small_bubbles =
+            resolved_choice == DetectorChoice::Ogkalu && !is_text_only_provider && explicit_include_free.is_none();
+        let provider_for_bg = requested_provider.clone();
         let res = tokio::task::spawn_blocking(move || {
             let dyn_img = DynamicImage::ImageRgb8(source_img.clone());
-            let mut out = detect_text_bubbles_in_image(&dyn_img, include_free || recover_small_bubbles)?;
+            let mut out = detect_unified(
+                &provider_for_bg,
+                &dyn_img,
+                is_text_only_provider,
+                include_free || recover_small_bubbles,
+                false,
+            )?;
             if recover_small_bubbles {
-                out.boxes.retain(|det| {
+                out.regions.retain(|det| {
                     det.label == 1
                         || is_enclosed_speech_bubble(
                             &source_img,
@@ -192,16 +212,22 @@ pub(crate) async fn start_detect(
             let (w, h) = source_img.dimensions();
             let mut detect_mask = image::GrayImage::new(w, h);
             let raw_rects: Vec<[i32; 4]> = out
-                .boxes
+                .regions
                 .iter()
                 .map(|det| [det.rect.x as i32, det.rect.y as i32, det.rect.w as i32, det.rect.h as i32])
                 .collect();
-            let mut fitted_meta: Vec<([i32; 4], String, Option<f32>, bool)> = Vec::with_capacity(raw_rects.len());
+            let mut fitted_meta: Vec<([i32; 4], String, Option<f32>, bool, Vec<[i32; 4]>)> =
+                Vec::with_capacity(raw_rects.len());
             let mut placed_rects: Vec<[i32; 4]> = Vec::with_capacity(raw_rects.len());
             for (i, &raw_rect) in raw_rects.iter().enumerate() {
-                let (fitted, shape, rad) = if is_text_only_provider {
-                    // Ogkalu / Text mode: keep tight text-following boxes (do NOT inflate to full bubble!)
+                let det = &out.regions[i];
+                let (fitted, shape, rad) = if is_text_only_provider || det.label == 2 {
+                    // Tight text-following boxes (do NOT inflate to full bubble!)
                     (raw_rect, "rect".to_string(), None)
+                } else if det.is_bubble_bounds {
+                    // MajimeV1 / ShimejiV1 already predict crisp full speech bubble contours
+                    let rad = (raw_rect[2].min(raw_rect[3]) as f32 * 0.22).clamp(8.0, 36.0);
+                    (raw_rect, "rounded".to_string(), Some(rad))
                 } else {
                     let mut siblings = Vec::with_capacity(raw_rects.len());
                     siblings.extend_from_slice(&placed_rects);
@@ -210,17 +236,28 @@ pub(crate) async fn start_detect(
                     }
                     fit_region_to_bubble_shape(&source_img, raw_rect, &siblings)
                 };
-                let is_symbol = is_non_lexical_symbol_crop(&source_img, raw_rect);
+                let inner_rects: Vec<[i32; 4]> = if det.text_rects.is_empty() {
+                    vec![fitted]
+                } else {
+                    det.text_rects
+                        .iter()
+                        .map(|r| [r.x as i32, r.y as i32, r.w as i32, r.h as i32])
+                        .collect()
+                };
+                let symbol_probe = inner_rects.first().copied().unwrap_or(raw_rect);
+                let is_symbol = is_non_lexical_symbol_crop(&source_img, symbol_probe);
                 placed_rects.push(fitted);
                 if !is_symbol {
-                    let (m, _safe) = crate::server::clean_routes::build_rect_text_mask(&source_img, fitted);
-                    for (dst, &src) in detect_mask.as_mut().iter_mut().zip(m.as_raw().iter()) {
-                        if src > 0 {
-                            *dst = 255;
+                    for &tr in &inner_rects {
+                        let (m, _safe) = crate::server::clean_routes::build_rect_text_mask(&source_img, tr);
+                        for (dst, &src) in detect_mask.as_mut().iter_mut().zip(m.as_raw().iter()) {
+                            if src > 0 {
+                                *dst = 255;
+                            }
                         }
                     }
                 }
-                fitted_meta.push((fitted, shape, rad, is_symbol));
+                fitted_meta.push((fitted, shape, rad, is_symbol, inner_rects));
             }
             Ok::<_, String>((out, detect_mask, fitted_meta))
         })
@@ -241,6 +278,7 @@ pub(crate) async fn start_detect(
 
         match res {
             Ok(Ok((out, detect_mask, fitted_meta))) => {
+                let effective_detector = out.detector.clone();
                 let mut guard = st_bg.store.write().unwrap();
                 if let Some(page) = guard
                     .chapter
@@ -249,10 +287,10 @@ pub(crate) async fn start_detect(
                 {
                     if page.revision == revision {
                         page.push_undo();
-                        let mut bubbles = Vec::with_capacity(out.boxes.len());
-                        let mut regions = Vec::with_capacity(out.boxes.len());
-                        for (det, (rect, shape, corner_radius, is_symbol)) in
-                            out.boxes.iter().zip(fitted_meta.into_iter())
+                        let mut bubbles = Vec::with_capacity(out.regions.len());
+                        let mut regions = Vec::with_capacity(out.regions.len());
+                        for (det, (rect, shape, corner_radius, is_symbol, inner_rects)) in
+                            out.regions.iter().zip(fitted_meta.into_iter())
                         {
                             let b_id = short_id("b");
                             let r_id = short_id("tr");
@@ -266,7 +304,7 @@ pub(crate) async fn start_detect(
                                 prediction_rect: Some(rect),
                                 container_pixels: (rect[2].max(1) * rect[3].max(1)) as usize,
                                 confidence: Some(det.score),
-                                source: DETECTOR_NAME.to_string(),
+                                source: effective_detector.clone(),
                                 review: "Accepted".to_string(),
                                 kind: kind.to_string(),
                                 cleaning: if is_symbol {
@@ -279,7 +317,7 @@ pub(crate) async fn start_detect(
                                 } else {
                                     String::new()
                                 },
-                                text_regions: vec![rect],
+                                text_regions: inner_rects,
                                 shape: Some(shape.clone()),
                                 corner_radius,
                             });
@@ -288,7 +326,7 @@ pub(crate) async fn start_detect(
                                 rect,
                                 text: String::new(),
                                 bubble_id: Some(b_id),
-                                origin: Some(DETECTOR_NAME.to_string()),
+                                origin: Some(effective_detector.clone()),
                                 source_edited: Some(false),
                                 kind: kind.to_string(),
                                 direction: "unspecified".to_string(),
@@ -304,7 +342,7 @@ pub(crate) async fn start_detect(
                         sort_page_rtl(page);
                         page.detection_runs.push(json!({
                             "provider": requested_provider,
-                            "effectiveProvider": DETECTOR_NAME,
+                            "effectiveProvider": effective_detector,
                             "device": requested_device,
                             "count": page.bubbles.len()
                         }));
@@ -319,12 +357,12 @@ pub(crate) async fn start_detect(
                     status: "done".to_string(),
                     progress: 1.0,
                     stage: Some("done".to_string()),
-                    message: Some(format!("Ditemukan {} area teks/balon.", out.boxes.len())),
+                    message: Some(format!("Ditemukan {} area teks/balon.", out.regions.len())),
                     result: Some(json!({
                         "processedPages": 1,
                         "attemptedPages": 1,
                         "detectedPages": 1,
-                        "textRegionsDetected": out.boxes.len()
+                        "textRegionsDetected": out.regions.len()
                     })),
                     ..Default::default()
                 }));
@@ -1357,6 +1395,10 @@ pub(crate) struct ProcessScanPayload {
     automatic_clean: Option<bool>,
     #[serde(default)]
     detect_only: Option<bool>,
+    #[serde(default)]
+    dilation: Option<u32>,
+    #[serde(default, alias = "autoWhiteHalo")]
+    auto_white_halo: Option<bool>,
 }
 
 async fn run_pipeline_job(
@@ -1405,10 +1447,16 @@ async fn run_pipeline_job(
     st.cancel_flag.store(false, Ordering::SeqCst);
     let total_pages = targets.len();
     let started_ms = crate::server::state::now_epoch_ms();
-    let engine_lbl = if text_only {
-        "Ogkalu Text (Rust ONNX)".to_string()
-    } else {
-        "Ogkalu + LaMa (Rust ONNX)".to_string()
+    let requested_provider = payload
+        .provider
+        .unwrap_or_else(|| MAJIME_DETECTOR_NAME.to_string());
+    let resolved_choice = resolve_detector_choice(&requested_provider);
+    let engine_lbl = match (resolved_choice, text_only) {
+        (DetectorChoice::MajimeV2, true) => "MajimeV2 Text (Rust ONNX)".to_string(),
+        (DetectorChoice::MajimeV2, false) => "MajimeV2 + LaMa (Rust ONNX)".to_string(),
+        (DetectorChoice::ShimejiV1, _) => "ShimejiV1 + LaMa (Rust ONNX)".to_string(),
+        (DetectorChoice::Ogkalu, true) => "Ogkalu Text (Rust ONNX)".to_string(),
+        (DetectorChoice::Ogkalu, false) => "Ogkalu + LaMa (Rust ONNX)".to_string(),
     };
     let initial_job = JobDto {
         id: job_id.clone(),
@@ -1432,9 +1480,9 @@ async fn run_pipeline_job(
         editing_allowed: Some(false),
         current_page_id: targets.first().map(|t| t.0.clone()),
         message: Some(if auto_clean {
-            format!("Auto-cleaning {total_pages} page(s) (Rust ONNX)...")
+            format!("Auto-cleaning {total_pages} page(s) ({engine_lbl})...")
         } else {
-            format!("Detecting {total_pages} page(s) (Rust ONNX)...")
+            format!("Detecting {total_pages} page(s) ({engine_lbl})...")
         }),
         ..Default::default()
     };
@@ -1442,11 +1490,14 @@ async fn run_pipeline_job(
 
     let st_bg = st.clone();
     let explicit_include_free = payload.include_free_text;
-    let include_free = explicit_include_free.unwrap_or(text_only);
-    let recover_small_bubbles = !text_only && explicit_include_free.is_none();
-    let requested_provider = payload.provider.unwrap_or_else(|| DETECTOR_NAME.to_string());
+    let include_free =
+        explicit_include_free.unwrap_or(text_only || resolved_choice == DetectorChoice::MajimeV2);
+    let recover_small_bubbles =
+        resolved_choice == DetectorChoice::Ogkalu && !text_only && explicit_include_free.is_none();
     let requested_device = payload.device.unwrap_or_else(|| "cpu".to_string());
     let inpaint_method = payload.inpaint_method.unwrap_or_else(|| "auto".to_string());
+    let extra_expand = payload.dilation.unwrap_or(0).min(12);
+    let auto_white_halo = payload.auto_white_halo.unwrap_or(true);
     let output_mode_str = payload.output_mode.clone().unwrap_or_else(|| {
         if auto_clean { "clean".to_string() } else { "overlay".to_string() }
     });
@@ -1511,15 +1562,22 @@ async fn run_pipeline_job(
             }));
 
             let method_clone = inpaint_method.clone();
+            let provider_clone = requested_provider.clone();
             let step_res = tokio::task::spawn_blocking(move || {
                 let (w, h) = source_img.dimensions();
                 let dyn_img = DynamicImage::ImageRgb8(source_img.clone());
-                let mut out = detect_text_bubbles_in_image(&dyn_img, include_free || recover_small_bubbles)?;
+                let mut out = detect_unified(
+                    &provider_clone,
+                    &dyn_img,
+                    text_only,
+                    include_free || recover_small_bubbles,
+                    false,
+                )?;
                 if recover_small_bubbles {
-                    // Shima / Bubble Mode: keep all speech bubbles (label 1) PLUS small enclosed
+                    // Ogkalu Bubble Mode: keep all speech bubbles (label 1) PLUS small enclosed
                     // speech bubbles (e.g. narrow `えと…` ovals) that Ogkalu tagged as label 2,
                     // while still excluding loose unenclosed SFX outside bubbles.
-                    out.boxes.retain(|det| {
+                    out.regions.retain(|det| {
                         det.label == 1
                             || is_enclosed_speech_bubble(
                                 &source_img,
@@ -1532,18 +1590,18 @@ async fn run_pipeline_job(
                             )
                     });
                 }
-                let mut cleaned_flags = vec![false; out.boxes.len()];
-                let mut already_flags = vec![false; out.boxes.len()];
-                let mut symbol_flags = vec![false; out.boxes.len()];
-                let mut fitted_meta: Vec<([i32; 4], String, Option<f32>)> =
-                    Vec::with_capacity(out.boxes.len());
+                let mut cleaned_flags = vec![false; out.regions.len()];
+                let mut already_flags = vec![false; out.regions.len()];
+                let mut symbol_flags = vec![false; out.regions.len()];
+                let mut fitted_meta: Vec<([i32; 4], String, Option<f32>, Vec<[i32; 4]>)> =
+                    Vec::with_capacity(out.regions.len());
                 let mut cleaned_count = 0usize;
                 let mut skipped_count = 0usize;
                 let mut already_count = 0usize;
                 let mut page_mask = image::GrayImage::new(w, h);
 
                 let raw_rects: Vec<[i32; 4]> = out
-                    .boxes
+                    .regions
                     .iter()
                     .map(|det| {
                         [
@@ -1556,11 +1614,16 @@ async fn run_pipeline_job(
                     .collect();
                 let mut placed_rects: Vec<[i32; 4]> = Vec::with_capacity(raw_rects.len());
                 for (i, &raw_rect) in raw_rects.iter().enumerate() {
-                    let (fitted, shape, rad) = if text_only {
-                        // Ogkalu (text mode): tightly follow text bounds rather than expanding into full bubble
+                    let det = &out.regions[i];
+                    let (fitted, shape, rad) = if text_only || det.label == 2 {
+                        // Text mode / Free Text: tightly follow text bounds rather than expanding into full bubble
                         (raw_rect, "rect".to_string(), None)
+                    } else if det.is_bubble_bounds {
+                        // MajimeV1 / ShimejiV1 already predict exact full speech bubble bounds
+                        let rad = (raw_rect[2].min(raw_rect[3]) as f32 * 0.22).clamp(8.0, 36.0);
+                        (raw_rect, "rounded".to_string(), Some(rad))
                     } else {
-                        // YOLO Shima V1 (bubble mode): expand smoothly to enclosed speech bubble contour
+                        // Legacy Ogkalu bubble mode: expand smoothly to enclosed speech bubble contour
                         let mut siblings = Vec::with_capacity(raw_rects.len());
                         siblings.extend_from_slice(&placed_rects);
                         if i + 1 < raw_rects.len() {
@@ -1568,15 +1631,25 @@ async fn run_pipeline_job(
                         }
                         fit_region_to_bubble_shape(&source_img, raw_rect, &siblings)
                     };
+                    let inner_rects: Vec<[i32; 4]> = if det.text_rects.is_empty() {
+                        vec![fitted]
+                    } else {
+                        det.text_rects
+                            .iter()
+                            .map(|r| [r.x as i32, r.y as i32, r.w as i32, r.h as i32])
+                            .collect()
+                    };
                     placed_rects.push(fitted);
-                    fitted_meta.push((fitted, shape, rad));
+                    fitted_meta.push((fitted, shape, rad, inner_rects));
                 }
 
                 let method_low = method_clone.to_ascii_lowercase();
                 for (bi, &raw_rect) in raw_rects.iter().enumerate() {
                     let rect = fitted_meta[bi].0;
+                    let clean_targets = fitted_meta[bi].3.clone();
+                    let symbol_probe = clean_targets.first().copied().unwrap_or(raw_rect);
                     // Preserve pure non-text vertical/horizontal ellipsis dots (`⋮⋮⋮⋮`, `......?`) untouched!
-                    if is_non_lexical_symbol_crop(&source_img, raw_rect) {
+                    if is_non_lexical_symbol_crop(&source_img, symbol_probe) {
                         symbol_flags[bi] = true;
                         if auto_clean {
                             skipped_count += 1;
@@ -1584,8 +1657,27 @@ async fn run_pipeline_job(
                         continue;
                     }
 
-                    let (mask, safe) =
-                        crate::server::clean_routes::build_rect_text_mask(&working_img, rect);
+                    // Build combined mask across tight inner text rect(s) when available (e.g. MajimeV1 text_bubble)
+                    let mut combined_mask = image::GrayImage::new(w, h);
+                    let mut combined_safe = image::GrayImage::new(w, h);
+                    let mut enclosed_bubble = true;
+                    for &trect in &clean_targets {
+                        let (m, s, enc) =
+                            crate::server::clean_routes::build_rect_text_mask_with_info(&working_img, trect);
+                        enclosed_bubble = enclosed_bubble && enc;
+                        for (dst, &src) in combined_mask.as_mut().iter_mut().zip(m.as_raw().iter()) {
+                            if src > 0 {
+                                *dst = 255;
+                            }
+                        }
+                        for (dst, &src) in combined_safe.as_mut().iter_mut().zip(s.as_raw().iter()) {
+                            if src > 0 {
+                                *dst = 255;
+                            }
+                        }
+                    }
+                    let mask = combined_mask;
+                    let safe = combined_safe;
                     let mask_px = crate::server::clean_routes::count_nonzero(&mask);
 
                     // Always record text ink mask into page_mask (using source_img if working is already clean)
@@ -1621,21 +1713,39 @@ async fn run_pipeline_job(
                         continue;
                     }
 
+                    let wh = crate::server::white_halo::expand_mask_for_white_halo(
+                        &working_img,
+                        &mask,
+                        Some(&safe),
+                        enclosed_bubble,
+                        crate::server::white_halo::WhiteHaloConfig {
+                            auto_white_halo,
+                            extra_expand,
+                        },
+                    );
                     let (med_color, is_solid) =
                         crate::server::clean_routes::analyze_background_ring(
                             &working_img,
-                            &mask,
+                            &wh.mask,
                             Some(&safe),
                         );
+                    let effective_solid = is_solid && !wh.touches_textured_art;
                     let use_solid = method_low == "white"
                         || method_low == "solid"
-                        || (method_low == "telea" && is_solid)
-                        || is_solid;
+                        || (method_low == "telea" && effective_solid)
+                        || effective_solid;
 
                     if use_solid {
+                        if extra_expand > 0 {
+                            for (dst, &src) in page_mask.as_mut().iter_mut().zip(wh.mask.as_raw().iter()) {
+                                if src > 0 {
+                                    *dst = 255;
+                                }
+                            }
+                        }
                         let changed = crate::server::clean_routes::apply_solid_fill(
                             &mut working_img,
-                            &mask,
+                            &wh.mask,
                             med_color,
                         );
                         if changed > 0 {
@@ -1645,25 +1755,29 @@ async fn run_pipeline_job(
                             skipped_count += 1;
                         }
                     } else {
-                        // Textured/illustrated/screentone background: build white-halo LaMa mask clamped to safe
-                        let lama_mask = crate::server::clean_routes::prepare_lama_text_mask(
-                            &working_img,
-                            rect,
-                            Some(&safe),
-                        );
-                        let use_mask = if crate::server::clean_routes::count_nonzero(&lama_mask) > 0
-                        {
-                            for (dst, &src) in
-                                page_mask.as_mut().iter_mut().zip(lama_mask.as_raw().iter())
-                            {
-                                if src > 0 {
-                                    *dst = 255;
-                                }
-                            }
-                            lama_mask
+                        // Textured/illustrated/screentone background: use localized white-halo mask
+                        // (plus legacy fallback only if auto_white_halo is off and no extra expand set).
+                        let use_mask = if wh.halo_pixels > 0 || extra_expand > 0 {
+                            wh.mask
                         } else {
-                            mask
+                            let lama_mask = crate::server::clean_routes::prepare_lama_text_mask(
+                                &working_img,
+                                rect,
+                                Some(&safe),
+                            );
+                            if crate::server::clean_routes::count_nonzero(&lama_mask) > 0 {
+                                lama_mask
+                            } else {
+                                wh.mask
+                            }
                         };
+                        for (dst, &src) in
+                            page_mask.as_mut().iter_mut().zip(use_mask.as_raw().iter())
+                        {
+                            if src > 0 {
+                                *dst = 255;
+                            }
+                        }
                         match crate::ai::inpaint::inpaint_lama(&working_img, &use_mask) {
                             Ok((inpainted, changed)) if changed > 0 => {
                                 working_img = inpainted;
@@ -1706,10 +1820,11 @@ async fn run_pipeline_job(
                     already_count,
                 ))) => {
                     processed_pages += 1;
-                    total_detected += out.boxes.len();
+                    total_detected += out.regions.len();
                     total_cleaned += cleaned_count;
                     total_skipped += skipped_count;
                     total_already += already_count;
+                    let effective_detector = out.detector.clone();
 
                     let mut guard = st_bg.store.write().unwrap();
                     if let Some(page) = guard
@@ -1718,10 +1833,10 @@ async fn run_pipeline_job(
                         .and_then(|c| c.pages.get_mut(&page_id))
                     {
                         page.push_undo();
-                        let mut bubbles = Vec::with_capacity(out.boxes.len());
-                        let mut regions = Vec::with_capacity(out.boxes.len());
-                        for (bi, (det, (rect, shape, corner_radius))) in
-                            out.boxes.iter().zip(fitted_meta.into_iter()).enumerate()
+                        let mut bubbles = Vec::with_capacity(out.regions.len());
+                        let mut regions = Vec::with_capacity(out.regions.len());
+                        for (bi, (det, (rect, shape, corner_radius, inner_rects))) in
+                            out.regions.iter().zip(fitted_meta.into_iter()).enumerate()
                         {
                             let b_id = short_id("b");
                             let r_id = short_id("tr");
@@ -1742,7 +1857,7 @@ async fn run_pipeline_job(
                                 prediction_rect: Some(rect),
                                 container_pixels: (rect[2].max(1) * rect[3].max(1)) as usize,
                                 confidence: Some(det.score),
-                                source: DETECTOR_NAME.to_string(),
+                                source: effective_detector.clone(),
                                 review: "Accepted".to_string(),
                                 kind: kind.to_string(),
                                 cleaning: if is_symbol {
@@ -1757,7 +1872,7 @@ async fn run_pipeline_job(
                                 } else {
                                     String::new()
                                 },
-                                text_regions: vec![rect],
+                                text_regions: inner_rects,
                                 shape: Some(shape.clone()),
                                 corner_radius,
                             });
@@ -1769,7 +1884,7 @@ async fn run_pipeline_job(
                                 origin: Some(if text_only {
                                     "automatic_text_detection".to_string()
                                 } else {
-                                    DETECTOR_NAME.to_string()
+                                    effective_detector.clone()
                                 }),
                                 source_edited: Some(false),
                                 kind: kind.to_string(),
@@ -1800,7 +1915,7 @@ async fn run_pipeline_job(
                         sort_page_rtl(page);
                         page.detection_runs.push(json!({
                             "provider": requested_provider,
-                            "effectiveProvider": DETECTOR_NAME,
+                            "effectiveProvider": effective_detector,
                             "device": requested_device,
                             "count": page.bubbles.len(),
                             "cleaned": cleaned_count

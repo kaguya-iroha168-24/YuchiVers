@@ -5,6 +5,7 @@ pub(crate) mod ocr_translate_routes;
 pub(crate) mod routes;
 pub(crate) mod state;
 pub(crate) mod typeset_export_routes;
+pub(crate) mod white_halo;
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};

@@ -490,11 +490,19 @@ pub fn ctc_greedy_decode(
     (trimmed, mean_conf)
 }
 
-fn detect_text_boxes(
+#[derive(Debug, Clone)]
+pub struct TextCropProbe {
+    pub det_box_count: usize,
+    pub det_max_prob: f32,
+    pub rec_text: String,
+    pub rec_conf: f32,
+}
+
+fn detect_text_boxes_with_stats(
     det: &mut Session,
     input_name: &str,
     rgb: &RgbImage,
-) -> Result<Vec<Rect>, String> {
+) -> Result<(Vec<Rect>, f32), String> {
     let (src_w, src_h) = rgb.dimensions();
     let max_side = src_w.max(src_h);
     let ratio = if max_side > 960 {
@@ -532,7 +540,14 @@ fn detect_text_boxes(
         .map_err(|e| format!("Failed extracting PP-OCR det output: {e}"))?;
 
     if prob_map.len() < plane {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0.0));
+    }
+
+    let mut max_prob = 0.0f32;
+    for &p in &prob_map[..plane] {
+        if p > max_prob {
+            max_prob = p;
+        }
     }
 
     // 8-connected components on thresholded probability map (> 0.30) + analytical unclip (1.60)
@@ -625,7 +640,7 @@ fn detect_text_boxes(
     }
 
     if boxes.is_empty() {
-        return Ok(boxes);
+        return Ok((boxes, max_prob));
     }
 
     // Sort top-to-bottom, grouping horizontal fragments on the same visual line left-to-right
@@ -664,7 +679,94 @@ fn detect_text_boxes(
         line.sort_by_key(|r| r.x);
         ordered.extend(line);
     }
-    Ok(ordered)
+    Ok((ordered, max_prob))
+}
+
+fn detect_text_boxes(
+    det: &mut Session,
+    input_name: &str,
+    rgb: &RgbImage,
+) -> Result<Vec<Rect>, String> {
+    detect_text_boxes_with_stats(det, input_name, rgb).map(|(boxes, _)| boxes)
+}
+
+/// Lightweight multilingual text verification probe (`ch_PP-OCRv4_det` DBNet++ + `en_PP-OCRv4_rec`)
+/// for verifying uncertain `text_free` candidates and identifying tiny margin page numbers.
+pub fn probe_text_crop(crop: &RgbImage) -> Result<TextCropProbe, String> {
+    let (cw, ch) = crop.dimensions();
+    if cw < 3 || ch < 3 {
+        return Ok(TextCropProbe {
+            det_box_count: 0,
+            det_max_prob: 0.0,
+            rec_text: String::new(),
+            rec_conf: 0.0,
+        });
+    }
+    let gray = rgb_to_gray_vec(crop);
+    let g_min = gray.iter().copied().min().unwrap_or(255);
+    let g_max = gray.iter().copied().max().unwrap_or(255);
+    if g_max.saturating_sub(g_min) < 12 {
+        return Ok(TextCropProbe {
+            det_box_count: 0,
+            det_max_prob: 0.0,
+            rec_text: String::new(),
+            rec_conf: 0.0,
+        });
+    }
+
+    // Pad with white border & upscale tiny crops cleanly without border-stripping (preserves thin edge letters)
+    let rgb = preprocess_ocr_crop(crop, 16, 48, false);
+
+    let mut engine_guard = lock_or_init_engine()?;
+    let engine = engine_guard
+        .as_mut()
+        .ok_or_else(|| "PP-OCRv4 engine failed to initialize.".to_string())?;
+    let PpOcrEngine {
+        det,
+        rec,
+        det_input_name,
+        rec_input_name,
+        vocab,
+    } = &mut *engine;
+
+    let (boxes, det_max_prob) = detect_text_boxes_with_stats(det, det_input_name, &rgb)?;
+
+    let mut best_text = String::new();
+    let mut best_conf = 0.0f32;
+    if !boxes.is_empty() {
+        let mut parts = Vec::new();
+        let mut conf_sum = 0.0f32;
+        let mut conf_n = 0usize;
+        for rect in boxes.iter().take(2) {
+            let sub = rgb.view(rect.x, rect.y, rect.w, rect.h).to_image();
+            if let Ok((txt, conf)) = recognize_strip(rec, rec_input_name, vocab, &sub, true) {
+                if !txt.is_empty() && conf >= 0.30 {
+                    parts.push(txt);
+                    conf_sum += conf;
+                    conf_n += 1;
+                }
+            }
+        }
+        if conf_n > 0 {
+            best_text = parts.join(" ");
+            best_conf = conf_sum / conf_n as f32;
+        }
+    }
+    if best_text.is_empty() {
+        if let Ok((txt, conf)) = recognize_strip(rec, rec_input_name, vocab, &rgb, false) {
+            if !txt.is_empty() && conf >= 0.30 {
+                best_text = txt;
+                best_conf = conf;
+            }
+        }
+    }
+
+    Ok(TextCropProbe {
+        det_box_count: boxes.len(),
+        det_max_prob,
+        rec_text: best_text,
+        rec_conf: best_conf,
+    })
 }
 
 fn recognize_strip(

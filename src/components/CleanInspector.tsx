@@ -42,6 +42,8 @@ export function CleanInspector({
   onBrushHardness,
   dilation,
   onDilation,
+  autoWhiteHalo = true,
+  onAutoWhiteHalo,
   autoHealOnRelease,
   onAutoHealOnRelease,
   protectBorder = true,
@@ -81,6 +83,8 @@ export function CleanInspector({
   onBrushHardness: (hardness: number) => void;
   dilation: number;
   onDilation: (px: number) => void;
+  autoWhiteHalo?: boolean;
+  onAutoWhiteHalo?: (next: boolean) => void;
   autoHealOnRelease: boolean;
   onAutoHealOnRelease: (next: boolean) => void;
   protectBorder?: boolean;
@@ -274,7 +278,7 @@ export function CleanInspector({
           onToggle={() => toggleCard('mask')}
         >
           <HfScrubber
-            label="Dilate / Feather"
+            label="Mask expand"
             value={dilation}
             min={0}
             max={12}
@@ -283,6 +287,14 @@ export function CleanInspector({
             disabled={disabled}
             onChange={onDilation}
           />
+          {onAutoWhiteHalo && (
+            <HfToggle
+              label="Auto White-Halo (screentone)"
+              checked={autoWhiteHalo}
+              disabled={disabled}
+              onChange={onAutoWhiteHalo}
+            />
+          )}
           <HfToggle
             label="Auto-Heal on release"
             checked={autoHealOnRelease}

@@ -45,7 +45,7 @@ import { ChapterNavigator, type PageRailStat } from './components/ChapterNavigat
 import { AtelierHomeScreen } from './components/AtelierHomeScreen';
 import { addOrUpdateRecentProject, createThumbnailDataUrl, getProjectOpenTargets, loadRecentProjects, normalizePath, updateProjectInfo } from './utils/recentProjectsStorage';
 import { extractDroppedFiles, isExternalFileDrag, naturalSortFiles } from './utils/fileDrop';
-import { loadAtelierSettings } from './utils/settingsStorage';
+import { loadAtelierSettings, saveAtelierSettings } from './utils/settingsStorage';
 import { ContextToolbar, DockResizeHandle, EngineStatusBar, FeatureBadge, InspectorDock, PageNavigator, StudioHeader, ToolRail, type WorkspaceStage } from './components/StudioShell';
 import { PreferencesDialog, QuickExportDialog, type ExportBatchFormat, type SettingsSectionId, type TranslationSettings } from './components/PreferencesDialog';
 import { GlossaryDialog } from './components/GlossaryDialog';
@@ -250,12 +250,13 @@ export default function App() {
   const [, setHealingMode] = useState<HealingToolMode>('ai-brush');
   const [inpaintEngine, setInpaintEngine] = useState<'lama' | 'opencv'>(() => initialAtelierSettings.inpainting.defaultEngine);
   const [healingDilation, setHealingDilation] = useState(() => initialAtelierSettings.inpainting.autoDilation ?? 2);
+  const [autoWhiteHalo, setAutoWhiteHalo] = useState(() => initialAtelierSettings.inpainting.autoWhiteHalo ?? true);
   const [healingContextPadding] = useState(64);
   const [autoHealOnRelease, setAutoHealOnRelease] = useState(true);
   const [pureColor, setPureColor] = useState<[number, number, number]>([255, 255, 255]);
   const [eyedropperActive, setEyedropperActive] = useState(false);
   const [method, setMethod] = useState(() => initialAtelierSettings.inpainting.defaultEngine === 'opencv' ? 'Telea Inpainting' : 'Auto / Recommended');
-  const [provider, setProvider] = useState('shima_v1');
+  const [provider, setProvider] = useState<string>(() => initialAtelierSettings.bubbleOcr.detectionModel || 'majime_v2');
   const [detectionMode, setDetectionMode] = useState<DetectionMode>(() => initialAtelierSettings.bubbleOcr.detectionModel === 'ogkalu' || localStorage.getItem('yuchi-tauri-detection-mode') === 'text' ? 'text' : 'bubble');
   const [includeFreeText, setIncludeFreeText] = useState<boolean>(() => localStorage.getItem('yuchi-tauri-include-free-text') !== 'false');
   const [onlyEmptyOrChanged, setOnlyEmptyOrChanged] = useState<boolean>(() => {
@@ -1160,8 +1161,23 @@ export default function App() {
     setOperationProgress(0);
     const inpaintMethodParam = inpaintEngine === 'opencv' ? 'telea' : 'lama';
     const job = detectionMode === 'text'
-      ? await api.post<Job>('/v1/detect-text', { ids, include_free_text: includeFreeText, inpaint_method: inpaintMethodParam })
-      : await api.post<Job>('/v1/process', { provider, ids, skip_ocr: true, output_mode: composition.text_mode ?? 'clean', inpaint_method: inpaintMethodParam });
+      ? await api.post<Job>('/v1/detect-text', {
+          provider,
+          ids,
+          include_free_text: includeFreeText,
+          inpaint_method: inpaintMethodParam,
+          dilation: healingDilation,
+          auto_white_halo: autoWhiteHalo,
+        })
+      : await api.post<Job>('/v1/process', {
+          provider,
+          ids,
+          skip_ocr: true,
+          output_mode: composition.text_mode ?? 'clean',
+          inpaint_method: inpaintMethodParam,
+          dilation: healingDilation,
+          auto_white_halo: autoWhiteHalo,
+        });
     setState(previous => ({...previous,job}));
   }); };
   const translate = (scope: 'bubble' | 'text' | 'page' | 'chapter') => {
@@ -1381,6 +1397,7 @@ export default function App() {
       method,
       radius:3,
       dilation: healingDilation,
+      autoWhiteHalo,
       contextPadding: healingContextPadding,
     });
     setPreview(null);setMaskUrl(null);setManualRect(null);setShowMask(false);setTool('select');await refresh(api,true);
@@ -1399,6 +1416,7 @@ export default function App() {
             pageId: document.pageId,
             rect,
             dilation: healingDilation,
+            autoWhiteHalo,
             contextPadding: healingContextPadding,
             method,
           });
@@ -2500,6 +2518,7 @@ export default function App() {
         })),
         radius: brushRadius,
         dilation: healingDilation,
+        autoWhiteHalo,
         contextPadding: healingContextPadding,
         method,
         engine: healEngineMode,
@@ -2746,6 +2765,15 @@ export default function App() {
         icon: <Save size={16} strokeWidth={1.5} />,
         disabled: !document || busy || running,
         run: () => download('project'),
+      },
+      {
+        id: 'save-yuipack',
+        group: 'Pipeline',
+        title: 'Simpan Semua Chapter (.yuipack)',
+        keywords: 'disk save all chapter yuipack pack bundle',
+        icon: <Save size={16} strokeWidth={1.5} />,
+        disabled: !document || busy || running,
+        run: () => exportChapterYuiPack(),
       },
       {
         id: 'open-files',
@@ -3099,6 +3127,7 @@ export default function App() {
           onOpen={choose}
           onOpenFolder={chooseFolder}
           onSave={() => download('project')}
+          onSaveYuiPack={() => exportChapterYuiPack()}
           onExport={() => { void flushEdits().then(() => setExportOpen(true), reportError); }}
           onUndo={undo}
           onRedo={redo}
@@ -3313,7 +3342,17 @@ export default function App() {
                       brushHardness={brushHardness}
                       onBrushHardness={setBrushHardness}
                       dilation={healingDilation}
-                      onDilation={setHealingDilation}
+                      onDilation={next => {
+                        setHealingDilation(next);
+                        const cur = loadAtelierSettings();
+                        saveAtelierSettings({ ...cur, inpainting: { ...cur.inpainting, autoDilation: next } });
+                      }}
+                      autoWhiteHalo={autoWhiteHalo}
+                      onAutoWhiteHalo={next => {
+                        setAutoWhiteHalo(next);
+                        const cur = loadAtelierSettings();
+                        saveAtelierSettings({ ...cur, inpainting: { ...cur.inpainting, autoWhiteHalo: next } });
+                      }}
                       autoHealOnRelease={autoHealOnRelease}
                       onAutoHealOnRelease={setAutoHealOnRelease}
                       protectBorder={protectBubbleBorder}
@@ -3561,7 +3600,7 @@ export default function App() {
       />
     )}
     {textEditor && <SourceTextDialog session={textEditor} busy={busy} error={textEditorError} onClose={() => { if (!busy) setTextEditor(null); }} onSave={value => void saveEditorText(value)} />}
-    {settings && <PreferencesDialog api={api} needsGeminiKey={Boolean(settings.needsGeminiKey)} initialSection={settings.section} onClose={() => setSettings(null)} density={density} onDensity={setDensity} exportFormat={exportFormat} onExportFormat={setExportFormat} provider={provider} onProvider={setProvider} detectionMode={detectionMode} onDetectionMode={mode => { setDetectionMode(mode); setShowBoxes(true); resetSelection(); if (tool.startsWith('mask-')) setTool('select'); }} textMode={composition.text_mode ?? 'clean'} onTextMode={document && api ? mode => changeComposition({text_mode:mode}) : undefined} includeFreeText={includeFreeText} onIncludeFreeText={setIncludeFreeText} busy={busy || jobActive || regionGesture || Boolean(textEditor)} onAtelierSettingsApplied={nextSettings => { setInpaintEngine(nextSettings.inpainting.defaultEngine); setHealingDilation(nextSettings.inpainting.autoDilation); setMethod(nextSettings.inpainting.defaultEngine === 'opencv' ? 'Telea Inpainting' : 'Auto / Recommended'); }} onReset={() => { setDensity('Balanced'); setLeftCollapsed(false); setRightCollapsed(false); setLeftWidth(192); setRightWidth(304); viewport.reset(); }} />}
+    {settings && <PreferencesDialog api={api} needsGeminiKey={Boolean(settings.needsGeminiKey)} initialSection={settings.section} onClose={() => setSettings(null)} density={density} onDensity={setDensity} exportFormat={exportFormat} onExportFormat={setExportFormat} provider={provider} onProvider={setProvider} detectionMode={detectionMode} onDetectionMode={mode => { setDetectionMode(mode); setShowBoxes(true); resetSelection(); if (tool.startsWith('mask-')) setTool('select'); }} textMode={composition.text_mode ?? 'clean'} onTextMode={document && api ? mode => changeComposition({text_mode:mode}) : undefined} includeFreeText={includeFreeText} onIncludeFreeText={setIncludeFreeText} busy={busy || jobActive || regionGesture || Boolean(textEditor)} onAtelierSettingsApplied={nextSettings => { setProvider(nextSettings.bubbleOcr.detectionModel); setInpaintEngine(nextSettings.inpainting.defaultEngine); setHealingDilation(nextSettings.inpainting.autoDilation); setMethod(nextSettings.inpainting.defaultEngine === 'opencv' ? 'Telea Inpainting' : 'Auto / Recommended'); }} onReset={() => { setDensity('Balanced'); setLeftCollapsed(false); setRightCollapsed(false); setLeftWidth(192); setRightWidth(304); viewport.reset(); }} />}
     {glossaryOpen && api && <GlossaryDialog api={api} onClose={() => setGlossaryOpen(false)} />}
     {exportOpen && document && api && (
       <QuickExportDialog

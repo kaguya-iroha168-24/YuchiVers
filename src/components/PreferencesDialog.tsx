@@ -79,9 +79,18 @@ export type TranslationSettings = {
 type SupportedProvider = 'gemini' | 'openai' | 'deepseek';
 type OpenPopover = null | 'language' | 'keyMenu' | 'model' | 'prompt' | 'detection' | 'inpainting' | 'uiLanguage' | 'font';
 
-const FALLBACK_APP_VERSION = '1.4.0';
+const FALLBACK_APP_VERSION = '1.5.0';
 
 const APP_CHANGELOG: ReadonlyArray<{ version: string; summary: string; items: string[] }> = [
+  {
+    version: '1.5.0',
+    summary: 'Detektor custom MajimeV2 + Post-Detection Verification, ShimejiV1, Auto White-Halo, & Synced Restore',
+    items: [
+      'Upgrade detektor default ke MajimeV2 (YOLO26l 1024px · 3 kelas) dengan Smart Tiling, interpolasi bilinear eksak, dan Post-Detection Verification (DBNet++/OCR + filter nomor halaman) serta opsi ShimejiV1 spesialis speech bubble.',
+      'Auto White-Halo Masking + slider Mask Expand (0–12 px) untuk teks bertepi putih di atas screentone, serta kursor cermin sinkron kiri–kanan pada alat Restore.',
+      'Split Save (.yui / .yuipack) pada bilah atas dan penguncian DevTools/F12 serta optimasi LTO/strip pada build rilis.',
+    ],
+  },
   {
     version: '1.4.0',
     summary: 'Checklist QA per halaman, scan sisa teks, tombol Siap Rilis, & slider Before/After di QA',
@@ -256,17 +265,37 @@ interface ManageableModelSpec {
   category: 'Deteksi' | 'OCR' | 'Inpainting';
   specMono: string;
   sizeLabel: string;
-  telemetryKey?: 'yolo' | 'ogkalu' | 'inpainter';
+  telemetryKey?: 'yolo' | 'majime' | 'shimeji' | 'ogkalu' | 'inpainter';
   defaultInstalled: boolean;
   requiresGpu: boolean;
 }
 
 const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
   {
-    id: 'ogkalu',
-    name: 'Ogkalu ONNX v4 (Bubble & Text)',
+    id: 'majime_v2',
+    name: 'MajimeV2 (All-in-One · 3 Kelas)',
     category: 'Deteksi',
-    specMono: '11 MB · RT-DETR INT8 (Rust ONNX)',
+    specMono: '95 MB · YOLO26l 1024px (Post-Detection Verification · YuchiVers Labs)',
+    sizeLabel: '95 MB',
+    telemetryKey: 'majime',
+    defaultInstalled: true,
+    requiresGpu: false,
+  },
+  {
+    id: 'shimeji_v1',
+    name: 'ShimejiV1 (Speech Bubble Only)',
+    category: 'Deteksi',
+    specMono: '78 MB · YOLO26m 1024px (High-Precision Bubble · YuchiVers Labs)',
+    sizeLabel: '78 MB',
+    telemetryKey: 'shimeji',
+    defaultInstalled: true,
+    requiresGpu: false,
+  },
+  {
+    id: 'ogkalu',
+    name: 'Ogkalu ONNX v4 (Ringan)',
+    category: 'Deteksi',
+    specMono: '11 MB · RT-DETR INT8 · Apache 2.0 (Rust ONNX)',
     sizeLabel: '11 MB',
     telemetryKey: 'ogkalu',
     defaultInstalled: true,
@@ -294,7 +323,7 @@ const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
     id: 'lama',
     name: 'Auto LaMa (ONNX)',
     category: 'Inpainting',
-    specMono: '111 MB · Manga Inpaint (Rust ONNX)',
+    specMono: '111 MB · Auto White-Halo + LaMa (Rust ONNX)',
     sizeLabel: '111 MB',
     telemetryKey: 'inpainter',
     defaultInstalled: true,
@@ -316,17 +345,24 @@ const FONT_PREVIEW_ID = 'Saking kagetnya semua, turun hujan deras.';
 
 const DETECTION_ENGINES = [
   {
-    id: 'yolo_shima' as const,
-    label: 'Shima',
+    id: 'majime_v2' as const,
+    label: 'MajimeV2 (All-in-One · Default)',
     status: 'Terpasang' as const,
-    meta: 'Bubble Mode · Balon penuh · 11 MB · Rust ONNX',
-    sizeLabel: '11 MB',
+    meta: 'Bubble + Teks + Post-Detection Verification · 1024px · 95 MB · YuchiVers Labs',
+    sizeLabel: '95 MB',
+  },
+  {
+    id: 'shimeji_v1' as const,
+    label: 'ShimejiV1 (Bubble Mode)',
+    status: 'Terpasang' as const,
+    meta: 'High-Precision Speech Bubble · YOLO26m 1024px · 78 MB · YuchiVers Labs',
+    sizeLabel: '78 MB',
   },
   {
     id: 'ogkalu' as const,
-    label: 'Text Mode (Ogkalu Tight)',
+    label: 'Ogkalu (Text Mode · Ringan)',
     status: 'Terpasang' as const,
-    meta: 'Ketat ikuti teks & SFX · 11 MB · Rust ONNX',
+    meta: 'Apache 2.0 · Ketat ikuti teks & SFX · 11 MB · Rust ONNX',
     sizeLabel: '11 MB',
   },
 ];
@@ -336,7 +372,7 @@ const INPAINTING_ENGINES = [
     id: 'lama' as const,
     label: 'Auto LaMa (ONNX)',
     status: 'Terpasang' as const,
-    meta: 'Cepat · 111 MB · Rust ONNX',
+    meta: 'Auto White-Halo · 111 MB · Rust ONNX',
     sizeLabel: '111 MB',
   },
   {
@@ -559,7 +595,7 @@ function buildNormalizedDraft(detectionMode: DetectionMode): AtelierSettings {
   const loadedShortcuts = loaded.shortcuts ?? defaultShortcuts;
 
   const defaultBubbleOcr: AtelierSettings['bubbleOcr'] = defaults.bubbleOcr ?? {
-    detectionModel: 'yolo_shima',
+    detectionModel: 'majime_v2',
     yoloConfidence: 0.45,
     boxPadding: 4,
     autoMergeOverlapping: true,
@@ -585,7 +621,12 @@ function buildNormalizedDraft(detectionMode: DetectionMode): AtelierSettings {
     bubbleOcr: {
       ...defaultBubbleOcr,
       ...loaded.bubbleOcr,
-      detectionModel: detectionMode === 'text' ? 'ogkalu' : (loaded.bubbleOcr?.detectionModel || 'yolo_shima'),
+      detectionModel:
+        detectionMode === 'text'
+          ? 'ogkalu'
+          : ((loaded.bubbleOcr?.detectionModel === 'yolo_shima' || loaded.bubbleOcr?.detectionModel === 'majime_v1')
+              ? 'majime_v2'
+              : (loaded.bubbleOcr?.detectionModel || 'majime_v2')),
     },
     inpainting: {
       ...defaultInpainting,
@@ -1650,6 +1691,9 @@ export function PreferencesDialog(props: {
         }
       }
 
+      if (props.provider !== nextSettings.bubbleOcr.detectionModel) {
+        props.onProvider(nextSettings.bubbleOcr.detectionModel);
+      }
       if (props.detectionMode !== nextDetectionMode) {
         props.onDetectionMode(nextDetectionMode);
       }

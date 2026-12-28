@@ -263,6 +263,7 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
   const brushFlatPoints = useRef<number[]>([]);
   const brushDraftLine = useRef<Konva.Line>(null);
   const brushCursor = useRef<Konva.Circle>(null);
+  const mirrorCursor = useRef<Konva.Group>(null);
   const [draft, setDraft] = useState<[number, number, number, number] | null>(null);
   const [painting, setPainting] = useState(false);
   const scale = props.scale;
@@ -270,6 +271,31 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
   const maskMode = props.tool.startsWith('mask-') || props.tool.startsWith('heal-');
   const touchUpMode = props.tool === 'heal-touchup';
   const brushEnabled = maskMode && props.onBrush && props.editable && !view.peek;
+  const restoreMirrorEnabled = props.source === 'original' && props.tool === 'heal-restore' && view.mode === 'dual' && !props.maskOnly;
+  useEffect(() => {
+    const syncMirror = () => {
+      const node = mirrorCursor.current;
+      if (!node) return;
+      if (!restoreMirrorEnabled) {
+        if (node.visible()) {
+          node.visible(false);
+          node.getLayer()?.batchDraw();
+        }
+        return;
+      }
+      const p = props.controller.getPointer();
+      if (p && p.source === 'editing') {
+        node.position(p.point);
+        node.visible(true);
+      } else {
+        node.visible(false);
+      }
+      node.getLayer()?.batchDraw();
+    };
+    syncMirror();
+    if (!restoreMirrorEnabled) return;
+    return props.controller.subscribePointer(syncMirror);
+  }, [props.controller, restoreMirrorEnabled]);
   const textMode = props.detectionMode === 'text';
   const showTextBoxes = textMode && props.showBoxes && (props.source === 'original' || view.mode !== 'dual');
   const selectedBubble = [...props.selected][0] ?? null;
@@ -421,7 +447,8 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
               }
             }}
             onPointerMove={event => {
-              const point = native(); if (point) props.controller.updatePointer({ point, source: props.source });
+              const point = native();
+              props.controller.updatePointer(point ? { point, source: props.source } : null);
               if (point) brushCursor.current?.position(point);
               brushCursor.current?.visible(Boolean(point));
               if (brushPoints.current.length && point) {
@@ -460,7 +487,12 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
               release(event.evt.pointerId);
             }}
             onPointerCancel={event => { resetGesture(); release(event.evt.pointerId); }}
-            onPointerLeave={() => brushCursor.current?.hide()}
+            onPointerLeave={() => {
+              brushCursor.current?.hide();
+              if (props.controller.getPointer()?.source === props.source) {
+                props.controller.updatePointer(null);
+              }
+            }}
             onLostPointerCapture={resetGesture}
           >
             <Layer listening={false}>
@@ -558,6 +590,30 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                   strokeWidth={(touchUpMode ? 1.25 : 1.5) / scale}
                   dash={touchUpMode ? [4 / scale, 3 / scale] : undefined}
                 />
+              </Layer>
+            )}
+
+            {restoreMirrorEnabled && (
+              <Layer listening={false}>
+                <Group ref={mirrorCursor} visible={false} listening={false}>
+                  <Circle
+                    radius={props.brushRadius}
+                    fill="rgba(52, 211, 153, 0.08)"
+                    stroke={canvasTheme.brushRestore}
+                    strokeWidth={1.6 / scale}
+                    dash={[5 / scale, 3 / scale]}
+                  />
+                  <Line
+                    points={[-4 / scale, 0, 4 / scale, 0]}
+                    stroke={canvasTheme.brushRestore}
+                    strokeWidth={1.25 / scale}
+                  />
+                  <Line
+                    points={[0, -4 / scale, 0, 4 / scale]}
+                    stroke={canvasTheme.brushRestore}
+                    strokeWidth={1.25 / scale}
+                  />
+                </Group>
               </Layer>
             )}
 
@@ -931,7 +987,7 @@ export function CanvasWorkspace(props: {
           mask={null}
           showMask={false}
           onion={false}
-          onBrush={props.tool.startsWith('heal-') ? props.onBrush : undefined}
+          onBrush={props.tool.startsWith('heal-') && props.tool !== 'heal-restore' ? props.onBrush : undefined}
         />
       )}
 

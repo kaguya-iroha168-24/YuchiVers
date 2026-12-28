@@ -118,6 +118,12 @@ pub(crate) fn collect_native_telemetry() -> Value {
         let (ram_total, ram_used, ram_pct) = win32::query_system_ram_gb();
         let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Studio PC".into());
 
+        let majime_ready = crate::ai::yolo26::majime_model_path()
+            .map(|p| p.is_file())
+            .unwrap_or(false);
+        let shimeji_ready = crate::ai::yolo26::shimeji_model_path()
+            .map(|p| p.is_file())
+            .unwrap_or(false);
         let ogkalu_ready = crate::ai::ogkalu::model_path()
             .map(|p| p.is_file())
             .unwrap_or(false);
@@ -153,7 +159,9 @@ pub(crate) fn collect_native_telemetry() -> Value {
             },
             "engines": {
                 "backend": "ready",
-                "yolo": status_of(ogkalu_ready),
+                "yolo": status_of(majime_ready || shimeji_ready || ogkalu_ready),
+                "majime": status_of(majime_ready),
+                "shimeji": status_of(shimeji_ready),
                 "ogkalu": status_of(ogkalu_ready),
                 "ppocr": status_of(ppocr_ready),
                 "inpainter": status_of(lama_ready),
@@ -164,6 +172,12 @@ pub(crate) fn collect_native_telemetry() -> Value {
     }
     #[cfg(not(windows))]
     {
+        let majime_ready = crate::ai::yolo26::majime_model_path()
+            .map(|p| p.is_file())
+            .unwrap_or(false);
+        let shimeji_ready = crate::ai::yolo26::shimeji_model_path()
+            .map(|p| p.is_file())
+            .unwrap_or(false);
         let ogkalu_ready = crate::ai::ogkalu::model_path()
             .map(|p| p.is_file())
             .unwrap_or(false);
@@ -178,7 +192,9 @@ pub(crate) fn collect_native_telemetry() -> Value {
         json!({
             "engines": {
                 "backend": "ready",
-                "yolo": status_of(ogkalu_ready),
+                "yolo": status_of(majime_ready || shimeji_ready || ogkalu_ready),
+                "majime": status_of(majime_ready),
+                "shimeji": status_of(shimeji_ready),
                 "ogkalu": status_of(ogkalu_ready),
                 "ppocr": status_of(ppocr_ready),
                 "inpainter": status_of(lama_ready),

@@ -61,7 +61,7 @@ export interface AtelierSettings {
     presets: StylePreset[];
   };
   bubbleOcr: {
-    detectionModel: 'yolo_shima' | 'ogkalu';
+    detectionModel: 'majime_v2' | 'majime_v1' | 'shimeji_v1' | 'ogkalu' | 'yolo_shima';
     yoloConfidence: number;
     boxPadding: number;
     autoMergeOverlapping: boolean;
@@ -70,6 +70,7 @@ export interface AtelierSettings {
   inpainting: {
     defaultEngine: 'lama' | 'opencv';
     autoDilation: number;
+    autoWhiteHalo?: boolean;
     vramPolicy: 'keep_in_vram' | 'sequential_low_vram';
   };
   appearance: {
@@ -186,7 +187,7 @@ export const DEFAULT_ATELIER_SETTINGS: AtelierSettings = {
     presets: DEFAULT_PRESETS,
   },
   bubbleOcr: {
-    detectionModel: 'yolo_shima',
+    detectionModel: 'majime_v2',
     yoloConfidence: 0.45,
     boxPadding: 4,
     autoMergeOverlapping: true,
@@ -195,6 +196,7 @@ export const DEFAULT_ATELIER_SETTINGS: AtelierSettings = {
   inpainting: {
     defaultEngine: 'lama',
     autoDilation: 2,
+    autoWhiteHalo: true,
     vramPolicy: 'keep_in_vram',
   },
   appearance: {
@@ -253,7 +255,14 @@ export function loadAtelierSettings(): AtelierSettings {
         customPrompt: typeof parsed.translate?.customPrompt === 'string' ? parsed.translate.customPrompt : '',
         presets: mergedPresets,
       },
-      bubbleOcr: { ...DEFAULT_ATELIER_SETTINGS.bubbleOcr, ...parsed.bubbleOcr },
+      bubbleOcr: {
+        ...DEFAULT_ATELIER_SETTINGS.bubbleOcr,
+        ...parsed.bubbleOcr,
+        detectionModel:
+          (parsed.bubbleOcr?.detectionModel === 'yolo_shima' || parsed.bubbleOcr?.detectionModel === 'majime_v1')
+            ? 'majime_v2'
+            : (parsed.bubbleOcr?.detectionModel ?? DEFAULT_ATELIER_SETTINGS.bubbleOcr.detectionModel),
+      },
       inpainting: { ...DEFAULT_ATELIER_SETTINGS.inpainting, ...parsed.inpainting },
       appearance: { ...DEFAULT_ATELIER_SETTINGS.appearance, ...parsed.appearance },
       typography: {

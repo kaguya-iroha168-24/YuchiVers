@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use crate::ai::inpaint::{dilate_mask, find_lama_model_path, inpaint_lama};
 use crate::server::routes::require_auth;
 use crate::server::state::{PreviewState, ServerState};
+use crate::server::white_halo::{expand_mask_for_white_halo, WhiteHaloConfig};
 
 fn api_error(status: StatusCode, detail: impl Into<String>) -> Response {
     (status, Json(json!({ "detail": detail.into() }))).into_response()
@@ -458,6 +459,16 @@ fn enclosed_bubble_interior(
 /// Separates structural lineart (bubble walls, panel borders, hair) from internal text glyphs,
 /// protects enclosed white bubble walls, and NEVER falls back to painting a solid white rectangle.
 pub(crate) fn build_rect_text_mask(working: &RgbImage, rect: [i32; 4]) -> (GrayImage, GrayImage) {
+    let (m, s, _enclosed) = build_rect_text_mask_with_info(working, rect);
+    (m, s)
+}
+
+/// Same as `build_rect_text_mask`, also returning `true` when the region sits inside an
+/// enclosed smooth white speech bubble interior.
+pub(crate) fn build_rect_text_mask_with_info(
+    working: &RgbImage,
+    rect: [i32; 4],
+) -> (GrayImage, GrayImage, bool) {
     let (img_w, img_h) = working.dimensions();
     let mut full_mask = GrayImage::new(img_w, img_h);
     let mut safe_mask = GrayImage::new(img_w, img_h);
@@ -467,7 +478,7 @@ pub(crate) fn build_rect_text_mask(working: &RgbImage, rect: [i32; 4]) -> (GrayI
     let bx1 = ((rect[0] + rect[2]).max(0) as usize).min(img_w as usize);
     let by1 = ((rect[1] + rect[3]).max(0) as usize).min(img_h as usize);
     if bx1 <= bx0 || by1 <= by0 {
-        return (full_mask, safe_mask);
+        return (full_mask, safe_mask, false);
     }
     let bw = bx1 - bx0;
     let bh = by1 - by0;
@@ -551,7 +562,7 @@ pub(crate) fn build_rect_text_mask(working: &RgbImage, rect: [i32; 4]) -> (GrayI
                 safe_mask.put_pixel(x as u32, y as u32, Luma([255]));
             }
         }
-        return (full_mask, safe_mask);
+        return (full_mask, safe_mask, false);
     }
     if has_dark_ink && (screentone_cnt as f32 / (bw * bh).max(1) as f32) >= 0.35 {
         thresh = thresh.min(165);
@@ -560,7 +571,7 @@ pub(crate) fn build_rect_text_mask(working: &RgbImage, rect: [i32; 4]) -> (GrayI
     let ink: Vec<u8> = gray.iter().map(|&g| if g <= thresh { 255 } else { 0 }).collect();
     let (labels, stats) = connected_components_8(&ink, rw, rh);
     if stats.len() <= 1 {
-        return (full_mask, safe_mask);
+        return (full_mask, safe_mask, false);
     }
 
     // Separate structural lineart (bubble borders, panel borders, hair) from isolated text glyphs
@@ -749,7 +760,40 @@ pub(crate) fn build_rect_text_mask(working: &RgbImage, rect: [i32; 4]) -> (GrayI
         }
     }
 
-    (full_mask, safe_mask)
+    // Distinguish a genuinely enclosed white speech bubble from free text with a white outline
+    // halo straddling white margin + screentone artwork.
+    let truly_enclosed_bubble = if let Some(ref si) = safe_interior {
+        let mut touches_top = false;
+        let mut touches_bot = false;
+        let mut touches_left = false;
+        let mut touches_right = false;
+        for x in 0..rw {
+            if si[x] > 0 {
+                touches_top = true;
+            }
+            if si[(rh - 1) * rw + x] > 0 {
+                touches_bot = true;
+            }
+        }
+        for y in 0..rh {
+            if si[y * rw] > 0 {
+                touches_left = true;
+            }
+            if si[y * rw + (rw - 1)] > 0 {
+                touches_right = true;
+            }
+        }
+        let open_edges = usize::from(touches_top)
+            + usize::from(touches_bot)
+            + usize::from(touches_left)
+            + usize::from(touches_right);
+        let screentone_frac = screentone_cnt as f32 / (bw * bh).max(1) as f32;
+        open_edges <= 1 && screentone_frac < 0.18
+    } else {
+        false
+    };
+
+    (full_mask, safe_mask, truly_enclosed_bubble)
 }
 
 /// Sample surrounding unmasked light pixels (filtered to exclude dark border lineart)
@@ -1013,7 +1057,7 @@ pub(crate) async fn preview_bubble(
     let Some(bubble) = page.bubbles.iter().find(|b| b.id == id) else {
         return api_error(StatusCode::NOT_FOUND, "Kandidat tidak ditemukan.");
     };
-    let (mask, safe) = build_rect_text_mask(&page.working, bubble.rect);
+    let (mask, safe, enclosed) = build_rect_text_mask_with_info(&page.working, bubble.rect);
     let prev = PreviewState {
         id: uuid::Uuid::new_v4().simple().to_string(),
         page_id: page.id.clone(),
@@ -1025,6 +1069,7 @@ pub(crate) async fn preview_bubble(
         text_region_id: None,
         analysis: json!({
             "strategy": "rust_enclosed_bubble_mask",
+            "enclosedBubble": enclosed,
             "warnings": [],
             "semantic_verification": true
         }),
@@ -1261,6 +1306,8 @@ pub(crate) struct CleanConfirmPayload {
     method: Option<String>,
     #[serde(default)]
     dilation: Option<u32>,
+    #[serde(default, alias = "auto_white_halo")]
+    auto_white_halo: Option<bool>,
     #[serde(default)]
     #[allow(dead_code)]
     radius: Option<f32>,
@@ -1277,7 +1324,15 @@ pub(crate) async fn clean_confirm(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let (working_clone, mask_clone, safe_clone, bubble_ids, requested_method, page_id_snap) = {
+    let (
+        working_clone,
+        mask_clone,
+        safe_clone,
+        bubble_ids,
+        requested_method,
+        page_id_snap,
+        touches_textured_art,
+    ) = {
         let guard = st.store.read().unwrap();
         let Some(page) = guard.chapter.as_ref().and_then(|c| c.active_page()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
@@ -1296,29 +1351,29 @@ pub(crate) async fn clean_confirm(
         if prev.page_id != page.id || prev.revision != page.revision || prev.mask.dimensions() != page.working.dimensions() {
             return api_error(StatusCode::CONFLICT, "Preview mask sudah tidak berlaku.");
         }
-        let mut mask = prev.mask.clone();
-        if let Some(dil) = payload.dilation {
-            let r = dil.min(12);
-            if r > 0 {
-                let expanded = dilate_mask(&mask, r);
-                for (dst, (&e, &s)) in mask
-                    .as_mut()
-                    .iter_mut()
-                    .zip(expanded.as_raw().iter().zip(prev.safe.as_raw().iter()))
-                {
-                    if e > 0 && s > 0 {
-                        *dst = 255;
-                    }
-                }
-            }
-        }
+        let enclosed_bubble = prev
+            .analysis
+            .get("enclosedBubble")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let wh = expand_mask_for_white_halo(
+            &page.working,
+            &prev.mask,
+            Some(&prev.safe),
+            enclosed_bubble,
+            WhiteHaloConfig {
+                auto_white_halo: payload.auto_white_halo.unwrap_or(true),
+                extra_expand: payload.dilation.unwrap_or(0).min(12),
+            },
+        );
         (
             page.working.clone(),
-            mask,
+            wh.mask,
             prev.safe.clone(),
             prev.bubble_ids.clone(),
             payload.method.unwrap_or_else(|| "auto".to_string()),
             page.id.clone(),
+            wh.touches_textured_art,
         )
     };
 
@@ -1335,7 +1390,10 @@ pub(crate) async fn clean_confirm(
         let method_low = requested_method.trim().to_ascii_lowercase();
         let is_auto = method_low.is_empty() || method_low.starts_with("auto");
         let is_white = method_low.contains("white") || method_low.contains("solid");
-        let use_solid = is_white || (is_auto && is_solid) || (method_low.contains("telea") && is_solid);
+        let effective_solid = is_solid && !touches_textured_art;
+        let use_solid = is_white
+            || (is_auto && effective_solid)
+            || (method_low.contains("telea") && effective_solid);
 
         if use_solid {
             let changed = apply_solid_fill(&mut out_img, &mask_for_worker, med_color);
@@ -1588,6 +1646,8 @@ pub(crate) struct HealingRoiPayload {
     radius: u32,
     #[serde(default)]
     dilation: Option<u32>,
+    #[serde(default, alias = "auto_white_halo")]
+    auto_white_halo: Option<bool>,
     #[serde(default)]
     #[allow(dead_code)]
     context_padding: Option<u32>,
@@ -1683,6 +1743,8 @@ pub(crate) async fn healing_roi(
         }
         let (w, h) = page.working.dimensions();
         let mut mask = GrayImage::new(w, h);
+        let mut rect_safe: Option<GrayImage> = None;
+        let mut enclosed_bubble = false;
 
         if let Some(ref strokes) = payload.strokes {
             for s in strokes {
@@ -1698,9 +1760,11 @@ pub(crate) async fn healing_roi(
         } else if let Some(ref pts) = payload.points {
             mask = rasterize_stroke(w, h, pts, payload.radius);
         } else if let Some(rect) = payload.rect {
-            let (m, _s) = build_rect_text_mask(&page.working, rect);
+            let (m, s, enc) = build_rect_text_mask_with_info(&page.working, rect);
             if count_nonzero(&m) > 0 {
                 mask = m;
+                rect_safe = Some(s);
+                enclosed_bubble = enc;
             } else {
                 // Explicit user ROI box healing on non-text artwork/SFX
                 let x0 = rect[0].max(0) as u32;
@@ -1715,11 +1779,28 @@ pub(crate) async fn healing_roi(
             }
         }
 
-        if let Some(dil) = payload.dilation {
-            let r = dil.min(16);
-            if r > 0 {
-                mask = dilate_mask(&mask, r);
+        let method = payload
+            .engine
+            .or(payload.method)
+            .unwrap_or_else(|| "lama".to_string());
+        let m_low = method.to_ascii_lowercase();
+        let extra_expand = payload.dilation.unwrap_or(0).min(12);
+        if m_low == "white" || m_low == "solid" {
+            if extra_expand > 0 {
+                mask = dilate_mask(&mask, extra_expand);
             }
+        } else {
+            let wh = expand_mask_for_white_halo(
+                &page.working,
+                &mask,
+                rect_safe.as_ref(),
+                enclosed_bubble,
+                WhiteHaloConfig {
+                    auto_white_halo: payload.auto_white_halo.unwrap_or(true),
+                    extra_expand,
+                },
+            );
+            mask = wh.mask;
         }
 
         if count_nonzero(&mask) == 0 {
@@ -1744,10 +1825,6 @@ pub(crate) async fn healing_roi(
             (max_x.saturating_sub(min_x) + 1) as i32,
             (max_y.saturating_sub(min_y) + 1) as i32,
         ];
-        let method = payload
-            .engine
-            .or(payload.method)
-            .unwrap_or_else(|| "lama".to_string());
         (page.working.clone(), mask, page.id.clone(), roi, method)
     };
 
