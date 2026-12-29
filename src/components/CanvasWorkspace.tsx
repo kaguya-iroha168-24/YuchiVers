@@ -633,14 +633,18 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
             )}
           </Stage>
 
-          {!props.maskOnly && !textMode && (props.showBoxes || props.selected.size > 0 || qol?.reorderMode) && !maskMode && (props.source === 'original' || view.mode !== 'dual' || layer === 'bubble' || qol?.reorderMode) && (
+          {!props.maskOnly && !textMode && (props.showBoxes || props.selected.size > 0 || qol?.reorderMode || props.bubbles.some(b => b.manualRegion && !b.hasAppliedMask && b.cleaning !== 'Cleaned')) && !maskMode && (props.source === 'original' || view.mode !== 'dual' || layer === 'bubble' || qol?.reorderMode || props.bubbles.some(b => b.manualRegion && !b.hasAppliedMask && b.cleaning !== 'Cleaned')) && (
             <div style={props.onion ? { position: 'absolute', inset: 0, clipPath: `inset(0 ${Math.max(0, size.width - curtain.dividerX)}px 0 0)`, pointerEvents: 'none' } : undefined}>
               <TextRegionOverlay
                 showHighlight={props.showSelection}
                 selectionOnly={Boolean(qol?.reorderMode) || props.source === 'original'}
                 candidate
                 regions={props.bubbles
-                  .filter(b => (props.showBoxes && (props.source === 'original' || view.mode !== 'dual' || qol?.reorderMode)) || props.selected.has(b.id))
+                  .filter(b =>
+                    (props.showBoxes && (props.source === 'original' || view.mode !== 'dual' || qol?.reorderMode))
+                    || props.selected.has(b.id)
+                    || Boolean(b.manualRegion && !b.hasAppliedMask && b.cleaning !== 'Cleaned')
+                  )
                   .map(b => ({
                     id: b.id,
                     rect: b.rect as RegionRect,
@@ -650,6 +654,8 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                     cornerRadius: b.cornerRadius,
                     status: props.bubbleStatuses?.[b.id] ?? (b.excluded ? 'excluded' : 'raw'),
                     overflow: props.source !== 'original' && Boolean(qol?.overflowIds?.has(b.id)),
+                    isManual: Boolean(b.manualRegion),
+                    isCleaned: Boolean(b.hasAppliedMask || b.cleaning === 'Cleaned'),
                   }))}
                 reviewIds={new Set(props.bubbles.filter(b => b.confidence != null && b.confidence < 0.25).map(b => b.id))}
                 selected={[...props.selected][0] ?? null}
@@ -681,15 +687,20 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
             </div>
           )}
 
-          {!props.maskOnly && props.showRegions && !maskMode && (showTextBoxes || (textMode && qol?.reorderMode) || (!qol?.reorderMode && props.source === 'editing' && props.activeLayer === 'source')) && (
+          {!props.maskOnly && props.showRegions && !maskMode && (showTextBoxes || (textMode && qol?.reorderMode) || (!qol?.reorderMode && props.source === 'editing' && (props.activeLayer === 'source' || (textMode && props.textRegions.some(r => r.origin === 'manual' && !props.bubbles.find(b => b.id === r.bubbleId)?.hasAppliedMask))))) && (
             <TextRegionOverlay
               numberedText={showTextBoxes || (textMode && Boolean(qol?.reorderMode))}
               selectionOnly={Boolean(qol?.reorderMode) || props.source === 'original'}
               showHighlight={props.showSelection && props.activeLayer === 'source'}
               regions={(showTextBoxes || (textMode && qol?.reorderMode)
                 ? props.textRegions.filter(region => region.origin === 'automatic_text_detection' || region.origin === 'manual' || region.id === props.selectedTextId || Boolean(qol?.selectedTextIds?.has(region.id)))
-                : props.textRegions.filter(region => region.id === props.selectedTextId || Boolean(qol?.selectedTextIds?.has(region.id)))
-              ).map(region => ({ ...region, number: qol?.readingOrderMap?.[region.id], overflow: false }))}
+                : props.textRegions.filter(region => region.id === props.selectedTextId || Boolean(qol?.selectedTextIds?.has(region.id)) || (textMode && region.origin === 'manual' && !props.bubbles.find(b => b.id === region.bubbleId)?.hasAppliedMask))
+              ).map(region => {
+                const linkedBubble = region.bubbleId ? props.bubbles.find(b => b.id === region.bubbleId) : undefined;
+                const isManual = region.origin === 'manual' || Boolean(linkedBubble?.manualRegion);
+                const isCleaned = Boolean(linkedBubble?.hasAppliedMask || linkedBubble?.cleaning === 'Cleaned');
+                return { ...region, number: qol?.readingOrderMap?.[region.id], overflow: false, isManual, isCleaned };
+              })}
               selected={props.selectedTextId}
               selectedIds={qol?.selectedTextIds}
               onMultiSelect={qol?.onTextMultiSelect}

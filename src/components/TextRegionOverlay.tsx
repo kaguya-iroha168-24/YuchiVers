@@ -21,7 +21,7 @@ type LiveTextPreview = {
   useLiveFallback: boolean;
 };
 
-type RegionObject = { id: string; rect: number[]; text: string; number?: number; locked?: boolean; bubbleBound?: boolean; shape?: 'rect' | 'rounded'; cornerRadius?: number; status?: 'raw' | 'draft' | 'done' | 'error' | 'excluded'; overflow?: boolean; reorderNumber?: number | null; livePreview?: LiveTextPreview };
+type RegionObject = { id: string; rect: number[]; text: string; number?: number; locked?: boolean; bubbleBound?: boolean; shape?: 'rect' | 'rounded'; cornerRadius?: number; status?: 'raw' | 'draft' | 'done' | 'error' | 'excluded'; overflow?: boolean; reorderNumber?: number | null; livePreview?: LiveTextPreview; isManual?: boolean; isCleaned?: boolean };
 
 export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
   regions: RegionObject[]; selected: string | null; scale: number; offset: Point; width: number; height: number; imageWidth: number; imageHeight: number;
@@ -98,8 +98,9 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
       const isReorderAssigned = Boolean(props.reorderMode && reorderStep !== null && reorderStep !== undefined);
       const isReorderPending = Boolean(props.reorderMode && (reorderStep === null || reorderStep === undefined));
       const statusClass = region.status ? `status-${region.status}` : 'status-raw';
-      return <div key={region.id} data-text-region={props.typography ? undefined : region.id} data-dialogue={props.typography ? region.id : undefined} role="button" aria-label={`${props.candidate ? 'Bubble' : props.typography ? 'Dialogue' : 'Text region'} ${String(region.number ?? index + 1).padStart(2, '0')}: ${region.text || 'empty text'}`} aria-pressed={active} tabIndex={props.enabled ? 0 : -1}
-        className={`text-region-box ${props.typography ? 'typography-region-box' : ''} ${props.candidate ? `candidate-region-box ${statusClass}` : ''} ${props.numberedText ? 'source-detection-box' : ''} ${props.reviewIds?.has(region.id) ? 'needs-review' : ''} ${active ? 'is-selected' : ''} ${isMulti ? 'is-multi-selected' : ''} ${props.typography && region.overflow ? 'is-overflowing' : ''} ${isReorderAssigned ? 'is-reorder-assigned' : ''} ${isReorderPending ? 'is-reorder-pending' : ''}`} style={{ left, top, width: w, height: h, borderRadius: borderRadiusStyle, pointerEvents: props.enabled ? 'auto' : 'none', zIndex: (props.candidate || props.numberedText) && (active || isReorderAssigned) ? 3 : undefined }}
+      const manualClass = region.isManual ? `is-manual-lasso ${region.isCleaned ? 'is-manual-cleaned' : ''}` : '';
+      return <div key={region.id} data-text-region={props.typography ? undefined : region.id} data-dialogue={props.typography ? region.id : undefined} role="button" aria-label={`${props.candidate ? (region.isManual ? 'Lasso Bubble' : 'Bubble') : props.typography ? 'Dialogue' : 'Text region'} ${String(region.number ?? index + 1).padStart(2, '0')}: ${region.text || 'empty text'}`} aria-pressed={active} tabIndex={props.enabled ? 0 : -1}
+        className={`text-region-box ${props.typography ? 'typography-region-box' : ''} ${props.candidate ? `candidate-region-box ${statusClass}` : ''} ${props.numberedText ? 'source-detection-box' : ''} ${manualClass} ${props.reviewIds?.has(region.id) ? 'needs-review' : ''} ${active ? 'is-selected' : ''} ${isMulti ? 'is-multi-selected' : ''} ${props.typography && region.overflow ? 'is-overflowing' : ''} ${isReorderAssigned ? 'is-reorder-assigned' : ''} ${isReorderPending ? 'is-reorder-pending' : ''}`} style={{ left, top, width: w, height: h, borderRadius: borderRadiusStyle, pointerEvents: props.enabled ? 'auto' : 'none', zIndex: (props.candidate || props.numberedText) && (active || isReorderAssigned || (region.isManual && !region.isCleaned)) ? 3 : undefined }}
         onPointerDown={event => begin(event, region, 'move')}
         onPointerMove={event => { const next = position(event); if (next && gesture.current?.moved) props.controller.update({ id: region.id, rect: next }); const bounds = event.currentTarget.getBoundingClientRect(); const native = { x: x + (event.clientX - bounds.left) / props.scale, y: y + (event.clientY - bounds.top) / props.scale }; if (!gesture.current) props.onPointer(native); }}
         onPointerUp={event => {
@@ -118,10 +119,10 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
         {props.reorderMode
           ? <span className={`candidate-number ${isReorderAssigned ? 'is-reorder-badge' : 'is-reorder-pending-badge'}`}>{isReorderAssigned ? `#${String(reorderStep).padStart(2, '0')} ✓` : 'Click'}</span>
           : <>
-              {props.candidate && <span className={`candidate-number ${statusClass}`}>{String(region.number ?? index+1).padStart(2,'0')}{props.reviewIds?.has(region.id) ? ' · Review' : ''}</span>}
+              {props.candidate && <span className={`candidate-number ${statusClass} ${region.isManual ? 'is-manual-badge' : ''}`}>{String(region.number ?? index+1).padStart(2,'0')}{region.isManual ? (region.isCleaned ? ' · L ✓' : ' · Lasso') : (props.reviewIds?.has(region.id) ? ' · Review' : '')}</span>}
               {props.typography && region.overflow && <span className="overflow-warning-badge" title="Text exceeds box bounds — resize box or click Fit Box to Text">!</span>}
             </>}
-        {props.numberedText && !props.reorderMode && <span className="source-detection-number">{String(region.number ?? index+1).padStart(2,'0')}</span>}
+        {props.numberedText && !props.reorderMode && <span className={`source-detection-number ${region.isManual ? 'is-manual-badge' : ''}`}>{String(region.number ?? index+1).padStart(2,'0')}{region.isManual ? (region.isCleaned ? ' · L ✓' : ' · Lasso') : ''}</span>}
         {cover && raster?.coverPng && <img className="typography-cover" src={`data:image/png;base64,${raster.coverPng}`} style={{ left: (cover[0] - x) * props.scale, top: (cover[1] - y) * props.scale, width: cover[2] * props.scale, height: cover[3] * props.scale, maxWidth: 'none', maxHeight: 'none' }} draggable={false} alt="" />}
         {useFallbackText && lp ? (() => {
           const rotDeg = lp.rotation ?? 0;

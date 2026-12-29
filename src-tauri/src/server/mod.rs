@@ -88,6 +88,7 @@ pub fn build_router(state: ServerState) -> Router {
         // Langkah 3: Cleaning, Preview, Brush & LaMa Healing
         .route("/v1/bubbles/{identifier}/preview", post(clean_routes::preview_bubble))
         .route("/v1/bubbles/preview", post(clean_routes::preview_bubbles_batch))
+        .route("/v1/bubbles/clean-batch", post(clean_routes::clean_bubbles_batch))
         .route("/v1/manual/preview", post(clean_routes::preview_manual))
         .route("/v1/text-regions/{identifier}/preview", post(clean_routes::preview_text_region))
         .route("/v1/preview/edit", post(clean_routes::edit_preview))

@@ -1313,6 +1313,26 @@ fn preview_json(prev: &PreviewState) -> Value {
     })
 }
 
+fn fill_manual_fallback_mask(w: u32, h: u32, rect: [i32; 4]) -> (GrayImage, GrayImage) {
+    let mut mask = GrayImage::new(w, h);
+    let mut safe = GrayImage::new(w, h);
+    let x0 = rect[0].max(0) as u32;
+    let y0 = rect[1].max(0) as u32;
+    let x1 = (rect[0] + rect[2]).min(w as i32).max(0) as u32;
+    let y1 = (rect[1] + rect[3]).min(h as i32).max(0) as u32;
+    let inset_x = if x1.saturating_sub(x0) > 6 { 1 } else { 0 };
+    let inset_y = if y1.saturating_sub(y0) > 6 { 1 } else { 0 };
+    for y in y0..y1 {
+        for x in x0..x1 {
+            safe.put_pixel(x, y, Luma([255]));
+            if x >= x0 + inset_x && x < x1 - inset_x && y >= y0 + inset_y && y < y1 - inset_y {
+                mask.put_pixel(x, y, Luma([255]));
+            }
+        }
+    }
+    (mask, safe)
+}
+
 pub(crate) async fn preview_bubble(
     State(st): State<ServerState>,
     headers: HeaderMap,
@@ -1331,7 +1351,14 @@ pub(crate) async fn preview_bubble(
     let Some(bubble) = page.bubbles.iter().find(|b| b.id == id) else {
         return api_error(StatusCode::NOT_FOUND, "Kandidat tidak ditemukan.");
     };
-    let (mask, safe, enclosed) = build_rect_text_mask_with_info(&page.working, bubble.rect);
+    let (mut mask, mut safe, mut enclosed) = build_rect_text_mask_with_info(&page.working, bubble.rect);
+    if bubble.manual_region.unwrap_or(false) && count_nonzero(&mask) == 0 {
+        let (w, h) = page.working.dimensions();
+        let (fb_mask, fb_safe) = fill_manual_fallback_mask(w, h, bubble.rect);
+        mask = fb_mask;
+        safe = fb_safe;
+        enclosed = false;
+    }
     let prev = PreviewState {
         id: uuid::Uuid::new_v4().simple().to_string(),
         page_id: page.id.clone(),
@@ -1379,7 +1406,12 @@ pub(crate) async fn preview_bubbles_batch(
 
     for bid in &payload.ids {
         if let Some(b) = page.bubbles.iter().find(|item| &item.id == bid) {
-            let (m, s) = build_rect_text_mask(&page.working, b.rect);
+            let (mut m, mut s) = build_rect_text_mask(&page.working, b.rect);
+            if b.manual_region.unwrap_or(false) && count_nonzero(&m) == 0 {
+                let (fb_mask, fb_safe) = fill_manual_fallback_mask(w, h, b.rect);
+                m = fb_mask;
+                s = fb_safe;
+            }
             for (dst, &src) in union_mask.as_mut().iter_mut().zip(m.as_raw().iter()) {
                 if src > 0 {
                     *dst = 255;
@@ -1487,7 +1519,20 @@ pub(crate) async fn preview_text_region(
     let Some(tr) = page.text_regions.iter().find(|r| r.id == id) else {
         return api_error(StatusCode::NOT_FOUND, "Text region not found.");
     };
-    let (mask, safe) = build_rect_text_mask(&page.working, tr.rect);
+    let (mut mask, mut safe) = build_rect_text_mask(&page.working, tr.rect);
+    let is_manual_tr = tr.origin.as_deref() == Some("manual")
+        || tr
+            .bubble_id
+            .as_deref()
+            .and_then(|bid| page.bubbles.iter().find(|b| b.id == bid))
+            .and_then(|b| b.manual_region)
+            .unwrap_or(false);
+    if is_manual_tr && count_nonzero(&mask) == 0 {
+        let (w, h) = page.working.dimensions();
+        let (fb_mask, fb_safe) = fill_manual_fallback_mask(w, h, tr.rect);
+        mask = fb_mask;
+        safe = fb_safe;
+    }
     let prev = PreviewState {
         id: uuid::Uuid::new_v4().simple().to_string(),
         page_id: page.id.clone(),
@@ -1588,6 +1633,188 @@ pub(crate) struct CleanConfirmPayload {
     #[serde(default)]
     #[allow(dead_code)]
     context_padding: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CleanBubblesBatchPayload {
+    #[serde(default)]
+    page_id: Option<String>,
+    ids: Vec<String>,
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    dilation: Option<u32>,
+    #[serde(default, alias = "auto_white_halo")]
+    auto_white_halo: Option<bool>,
+}
+
+pub(crate) async fn clean_bubbles_batch(
+    State(st): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<CleanBubblesBatchPayload>,
+) -> Response {
+    if let Err(err) = require_auth(&headers, &st.token) {
+        return err;
+    }
+    if payload.ids.is_empty() {
+        return api_error(StatusCode::UNPROCESSABLE_ENTITY, "Pilih minimal satu kotak untuk dibersihkan.");
+    }
+
+    let (working_clone, targets, page_id_snap, requested_method, extra_expand, auto_white_halo) = {
+        let guard = st.store.read().unwrap();
+        let Some(page) = guard.chapter.as_ref().and_then(|c| c.active_page()) else {
+            return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
+        };
+        if let Some(ref pid) = payload.page_id {
+            if pid != &page.id {
+                return api_error(StatusCode::CONFLICT, "Halaman berubah sebelum pembersihan selesai.");
+            }
+        }
+        if page.composition.artwork_locked {
+            return api_error(StatusCode::CONFLICT, "Unlock the working artwork before cleaning.");
+        }
+        let mut items: Vec<(String, [i32; 4], bool)> = Vec::new();
+        for bid in &payload.ids {
+            if let Some(b) = page.bubbles.iter().find(|item| &item.id == bid) {
+                items.push((b.id.clone(), b.rect, b.manual_region.unwrap_or(false)));
+            }
+        }
+        if items.is_empty() {
+            return api_error(StatusCode::NOT_FOUND, "Kotak target tidak ditemukan.");
+        }
+        (
+            page.working.clone(),
+            items,
+            page.id.clone(),
+            payload.method.unwrap_or_else(|| "auto".to_string()),
+            payload.dilation.unwrap_or(0).min(12),
+            payload.auto_white_halo.unwrap_or(true),
+        )
+    };
+
+    let worker = tokio::task::spawn_blocking(
+        move || -> Result<(RgbImage, GrayImage, Vec<String>, usize, usize, usize), String> {
+            let mut out_img = working_clone;
+            let (w, h) = out_img.dimensions();
+            let mut combined_mask = GrayImage::new(w, h);
+            let mut cleaned_ids = Vec::new();
+            let mut total_changed = 0usize;
+            let mut solid_count = 0usize;
+            let mut lama_count = 0usize;
+
+            let method_low = requested_method.trim().to_ascii_lowercase();
+            let is_auto = method_low.is_empty() || method_low.starts_with("auto");
+            let is_white = method_low.contains("white") || method_low.contains("solid");
+
+            for (bid, rect, is_manual) in targets {
+                let (mut mask, mut safe, mut enclosed) = build_rect_text_mask_with_info(&out_img, rect);
+                if is_manual && count_nonzero(&mask) == 0 {
+                    let (fb_mask, fb_safe) = fill_manual_fallback_mask(w, h, rect);
+                    mask = fb_mask;
+                    safe = fb_safe;
+                    enclosed = false;
+                }
+                if count_nonzero(&mask) == 0 {
+                    continue;
+                }
+                let wh = expand_mask_for_white_halo(
+                    &out_img,
+                    &mask,
+                    Some(&safe),
+                    enclosed,
+                    WhiteHaloConfig {
+                        auto_white_halo,
+                        extra_expand,
+                    },
+                );
+                if count_nonzero(&wh.mask) == 0 {
+                    continue;
+                }
+                let (med_color, is_solid) = analyze_background_ring(&out_img, &wh.mask, Some(&safe));
+                let effective_solid = is_solid && !wh.touches_textured_art;
+                let use_solid = is_white
+                    || (is_auto && effective_solid)
+                    || (method_low.contains("telea") && effective_solid);
+
+                let changed = if use_solid {
+                    solid_count += 1;
+                    apply_solid_fill(&mut out_img, &wh.mask, med_color)
+                } else {
+                    lama_count += 1;
+                    let (inpainted, ch) = inpaint_lama(&out_img, &wh.mask)?;
+                    out_img = inpainted;
+                    ch
+                };
+                total_changed += changed;
+                for (dst, &src) in combined_mask.as_mut().iter_mut().zip(wh.mask.as_raw().iter()) {
+                    if src > 0 {
+                        *dst = 255;
+                    }
+                }
+                cleaned_ids.push(bid);
+            }
+
+            if cleaned_ids.is_empty() {
+                return Err("Tidak ada area teks/mask yang valid di dalam kotak yang dipilih.".to_string());
+            }
+            Ok((out_img, combined_mask, cleaned_ids, total_changed, solid_count, lama_count))
+        },
+    )
+    .await;
+
+    let (new_working, applied_mask, cleaned_ids, changed_pixels, solid_count, lama_count) = match worker {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => return api_error(StatusCode::UNPROCESSABLE_ENTITY, e),
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Clean batch worker failed: {e}")),
+    };
+
+    {
+        let mut guard = st.store.write().unwrap();
+        if let Some(page) = guard
+            .chapter
+            .as_mut()
+            .and_then(|c| c.pages.get_mut(&page_id_snap))
+        {
+            page.push_undo();
+            page.working = new_working;
+            page.thumbnail = crate::server::state::encode_thumbnail_data_url(&page.working);
+            for (dst, &src) in page.mask.as_mut().iter_mut().zip(applied_mask.as_raw().iter()) {
+                if src > 0 {
+                    *dst = 255;
+                }
+            }
+            for b in &mut page.bubbles {
+                if cleaned_ids.contains(&b.id) {
+                    b.cleaning = "Cleaned".to_string();
+                    b.has_applied_mask = Some(true);
+                }
+            }
+            page.revision += 1;
+            page.dirty = true;
+        }
+        guard.preview = None;
+    }
+
+    let used_method = if lama_count > 0 && solid_count > 0 {
+        "hybrid_solid_lama"
+    } else if lama_count > 0 {
+        "lama_onnx_rust"
+    } else {
+        "solid_fill_rust"
+    };
+
+    Json(json!({
+        "state": st.public_state(false, true, false),
+        "result": {
+            "method": used_method,
+            "cleanedCount": cleaned_ids.len(),
+            "changedPixels": changed_pixels,
+            "solidCount": solid_count,
+            "lamaCount": lama_count
+        }
+    }))
+    .into_response()
 }
 
 pub(crate) async fn clean_confirm(

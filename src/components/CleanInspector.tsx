@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import {
   Eraser,
+  Lasso,
   Layers,
   Link2,
   Link2Off,
@@ -9,6 +10,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -34,6 +36,14 @@ export function CleanInspector({
   onClearStrokes,
   canReCleanRegion,
   onReCleanRegion,
+  lassoActiveTool = false,
+  onActivateLasso,
+  selectedLasso = null,
+  uncleanedLassoCount = 0,
+  totalLassoCount = 0,
+  onCleanSelectedLasso,
+  onCleanAllLasso,
+  onDeleteSelectedLasso,
   healBrushMode,
   onHealBrushMode,
   brushRadius,
@@ -75,6 +85,14 @@ export function CleanInspector({
   onClearStrokes: () => void;
   canReCleanRegion: boolean;
   onReCleanRegion: () => void;
+  lassoActiveTool?: boolean;
+  onActivateLasso?: () => void;
+  selectedLasso?: { id: string; number: number; cleaned: boolean } | null;
+  uncleanedLassoCount?: number;
+  totalLassoCount?: number;
+  onCleanSelectedLasso?: () => void;
+  onCleanAllLasso?: () => void;
+  onDeleteSelectedLasso?: () => void;
   healBrushMode: 'add' | 'erase' | 'restore';
   onHealBrushMode: (mode: 'add' | 'erase' | 'restore') => void;
   brushRadius: number;
@@ -200,6 +218,105 @@ export function CleanInspector({
             <span>{scanBusy ? (scopeAll ? 'Cleaning All Pages…' : 'Cleaning Page…') : (scopeAll ? 'Auto-Clean All Pages' : 'Auto-Clean Page')}</span>
           </HfButton>
         )}
+
+        {/* Dedicated Lasso / Manual Bubble Box Section */}
+        {onActivateLasso && (
+          selectedLasso || uncleanedLassoCount > 0 ? (
+            <div className="hf-lasso-card">
+              <div className="hf-lasso-card-head">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Lasso size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>
+                    {selectedLasso
+                      ? `Lasso #${String(selectedLasso.number).padStart(2, '0')}`
+                      : `${uncleanedLassoCount} Kotak Lasso`}
+                  </span>
+                </span>
+                <span className="hf-lasso-card-status">
+                  {selectedLasso
+                    ? (selectedLasso.cleaned ? 'Sudah bersih' : 'Atur & hapus')
+                    : 'Siap dihapus'}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <HfButton
+                  variant="secondary"
+                  disabled={disabled}
+                  onClick={selectedLasso && onCleanSelectedLasso ? onCleanSelectedLasso : onCleanAllLasso}
+                  shortcut="H"
+                  style={{ flex: 1, borderColor: 'rgba(56, 189, 248, 0.55)', color: '#E0F2FE' }}
+                  title={
+                    selectedLasso
+                      ? (selectedLasso.cleaned ? 'Bersihkan ulang kotak Lasso ini (H)' : 'Hapus teks/isi di dalam kotak Lasso yang dipilih (H)')
+                      : 'Hapus isi semua kotak Lasso yang belum dibersihkan (H)'
+                  }
+                >
+                  <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>
+                    {selectedLasso
+                      ? (selectedLasso.cleaned ? 'Hapus Ulang Lasso' : 'Hapus Isi Lasso')
+                      : `Hapus Semua Lasso (${uncleanedLassoCount})`}
+                  </span>
+                </HfButton>
+                <HfButton
+                  variant="ghost"
+                  disabled={disabled}
+                  onClick={onActivateLasso}
+                  aria-label="Tambah kotak Lasso baru (L)"
+                  title="Gambar kotak Lasso baru (L)"
+                  style={{ width: 34, height: 34, minHeight: 34, padding: 0 }}
+                >
+                  <Lasso size={14} strokeWidth={1.6} aria-hidden="true" />
+                </HfButton>
+                {selectedLasso && onDeleteSelectedLasso && (
+                  <HfButton
+                    variant="ghost"
+                    disabled={disabled}
+                    onClick={onDeleteSelectedLasso}
+                    aria-label="Hapus kotak Lasso"
+                    title={selectedLasso.cleaned ? 'Hapus kotak Lasso & kembalikan piksel asli' : 'Hapus penanda kotak Lasso'}
+                    style={{ width: 34, height: 34, minHeight: 34, padding: 0 }}
+                  >
+                    <Trash2 size={14} strokeWidth={1.6} aria-hidden="true" />
+                  </HfButton>
+                )}
+              </div>
+              {selectedLasso && uncleanedLassoCount > 1 && onCleanAllLasso && (
+                <HfButton
+                  variant="ghost"
+                  disabled={disabled}
+                  onClick={onCleanAllLasso}
+                  style={{ width: '100%', height: 28, minHeight: 28, fontSize: 11.5 }}
+                  title="Bersihkan semua kotak Lasso yang belum dihapus dalam satu klik"
+                >
+                  <Sparkles size={12} strokeWidth={1.6} aria-hidden="true" />
+                  <span>Hapus Semua Lasso ({uncleanedLassoCount})</span>
+                </HfButton>
+              )}
+            </div>
+          ) : (
+            <HfButton
+              variant="secondary"
+              disabled={disabled}
+              onClick={onActivateLasso}
+              shortcut="L"
+              style={{
+                width: '100%',
+                borderColor: lassoActiveTool ? 'rgba(56, 189, 248, 0.75)' : undefined,
+                background: lassoActiveTool ? 'rgba(56, 189, 248, 0.14)' : undefined,
+                color: lassoActiveTool ? '#E0F2FE' : undefined,
+              }}
+              title="Gambar kotak penanda Lasso (L), atur ukurannya, lalu klik Hapus Isi Lasso"
+            >
+              <Lasso size={14} strokeWidth={1.6} aria-hidden="true" />
+              <span>
+                {lassoActiveTool
+                  ? 'Mode Lasso Aktif — Tarik Kotak…'
+                  : (totalLassoCount > 0 ? `Tambah Kotak Lasso (${totalLassoCount})` : 'Kotak Lasso Manual')}
+              </span>
+            </HfButton>
+          )
+        )}
       </div>
 
       <div className="hf-inspector-divider" />
@@ -296,7 +413,7 @@ export function CleanInspector({
             />
           )}
           <HfToggle
-            label="Auto-Heal on release"
+            label="Instant erase on Lasso release"
             checked={autoHealOnRelease}
             disabled={disabled}
             onChange={onAutoHealOnRelease}

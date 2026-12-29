@@ -1447,6 +1447,109 @@ body {
   color: var(--text-primary) !important;
 }
 
+/* ---------- Manual Lasso ("Bubble ke-2") Visual Distinction ---------- */
+.candidate-region-box.is-manual-lasso,
+.source-detection-box.is-manual-lasso {
+  border: 1.5px dashed #38BDF8 !important;
+  background: rgba(56, 189, 248, 0.08) !important;
+}
+
+.candidate-region-box.is-manual-lasso.is-manual-cleaned,
+.source-detection-box.is-manual-lasso.is-manual-cleaned {
+  border: 1.5px solid rgba(52, 211, 153, 0.78) !important;
+  background: rgba(52, 211, 153, 0.04) !important;
+}
+
+.candidate-region-box.is-manual-lasso.is-selected,
+.source-detection-box.is-manual-lasso.is-selected {
+  border: 2px solid #38BDF8 !important;
+  background: rgba(56, 189, 248, 0.14) !important;
+}
+
+.candidate-number.is-manual-badge,
+.source-detection-number.is-manual-badge {
+  border-color: rgba(56, 189, 248, 0.75) !important;
+  background: rgba(12, 34, 52, 0.94) !important;
+  color: #BAE6FD !important;
+}
+
+.is-manual-cleaned > .candidate-number.is-manual-badge,
+.is-manual-cleaned > .source-detection-number.is-manual-badge {
+  border-color: rgba(52, 211, 153, 0.72) !important;
+  background: rgba(10, 42, 34, 0.92) !important;
+  color: #A7F3D0 !important;
+}
+
+/* ---------- Floating On-Canvas Lasso Action Pill (Clean stage) ---------- */
+.hf-lasso-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 66px;
+  transform: translateX(-50%);
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 999px;
+  background: var(--bg-panel);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: var(--shadow-overlay);
+  max-width: calc(100% - 32px);
+  white-space: nowrap;
+}
+
+.hf-lasso-pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #38BDF8;
+  flex-shrink: 0;
+}
+
+.hf-lasso-pill-dot.is-cleaned {
+  background: #34D399;
+}
+
+.hf-lasso-pill-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-right: 2px;
+}
+
+.hf-lasso-pill-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.hf-lasso-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-control);
+  background: rgba(56, 189, 248, 0.06);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.hf-lasso-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #BAE6FD;
+}
+
+.hf-lasso-card-status {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
 /* ---------- On-Canvas Quick-Edit HUD (416px, --bg-surface, radius 12px) ---------- */
 .hf-oncanvas-hud {
   position: absolute;

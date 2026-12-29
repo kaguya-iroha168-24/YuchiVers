@@ -252,7 +252,7 @@ export default function App() {
   const [healingDilation, setHealingDilation] = useState(() => initialAtelierSettings.inpainting.autoDilation ?? 2);
   const [autoWhiteHalo, setAutoWhiteHalo] = useState(() => initialAtelierSettings.inpainting.autoWhiteHalo ?? true);
   const [healingContextPadding] = useState(64);
-  const [autoHealOnRelease, setAutoHealOnRelease] = useState(true);
+  const [autoHealOnRelease, setAutoHealOnRelease] = useState(false);
   const [pureColor, setPureColor] = useState<[number, number, number]>([255, 255, 255]);
   const [eyedropperActive, setEyedropperActive] = useState(false);
   const [method, setMethod] = useState(() => initialAtelierSettings.inpainting.defaultEngine === 'opencv' ? 'Telea Inpainting' : 'Auto / Recommended');
@@ -662,6 +662,8 @@ export default function App() {
       if (shortcut === 'pan') {
         if (stage === 'clean') {
           if (healingStrokes.some(s => s.mode === 'add')) applyHealingRemove();
+          else if (selectedLassoInfo) cleanLassoBubbles([selectedLassoInfo.id]);
+          else if (uncleanedLassoBubbles.length > 0) cleanLassoBubbles(uncleanedLassoBubbles.map(b => b.id));
           else if (canCleanSelected) clean();
         } else {
           activateTool('pan');
@@ -1290,6 +1292,44 @@ export default function App() {
       resetSelection();
     });
   };
+  const cleanLassoBubbles = (ids: string[]) => {
+    if (!api || !document || !ids.length || composition.artwork_locked || busy || running || jobActive) return;
+    void action(async () => {
+      await flushEdits();
+      const res = await api.post<{
+        state: State;
+        result: { method: string; cleanedCount: number; changedPixels: number; solidCount: number; lamaCount: number };
+      }>('/v1/bubbles/clean-batch', {
+        pageId: document.pageId,
+        ids,
+        method,
+        dilation: healingDilation,
+        autoWhiteHalo,
+      });
+      setPreview(null);
+      setMaskUrl(null);
+      setShowMask(false);
+      setTool('select');
+      await refresh(api, true, res.state, undefined, true);
+      const count = res.result?.cleanedCount ?? ids.length;
+      const detail =
+        res.result?.lamaCount && res.result?.solidCount
+          ? 'Solid + LaMa'
+          : res.result?.lamaCount
+            ? 'LaMa ONNX'
+            : 'Solid Fill cepat';
+      setSaveNotice(`Lasso dibersihkan (${count} kotak · ${detail}). Kotak tetap aktif untuk Translate/Typeset.`);
+    }, ids.length > 1 ? `Membersihkan ${ids.length} kotak Lasso…` : 'Membersihkan kotak Lasso…');
+  };
+  const removeLassoBubble = (id: string) => {
+    if (!api || !document || busy || running || jobActive) return;
+    void action(async () => {
+      await flushEdits();
+      const next = await api.post<State>(`/v1/bubbles/${encodeURIComponent(id)}/delete`, { pageId: document.pageId });
+      resetSelection();
+      await refresh(api, true, next, undefined, true);
+    }, 'Menghapus kotak Lasso…');
+  };
   const saveSource = () => {
     if (!api || busy || running) return;
     const value = activeText ? manualDraft : text;
@@ -1420,15 +1460,44 @@ export default function App() {
             contextPadding: healingContextPadding,
             method,
           });
+          setManualRect(null);
           await refresh(api, true);
         }, 'Smart ROI Rect Repair…');
       } else {
         void action(async () => {
           await flushEdits();
-          setPreview(await api.post<Preview>('/v1/healing/preview', { pageId: document.pageId, rect }));
+          const next = await api.post<State>('/v1/bubbles/manual', { pageId: document.pageId, rect });
+          setState(next);
+          setManualRect(null);
+          setPreview(null);
           setMaskUrl(null);
-          setShowMask(true);
-          setTool('mask-add');
+          setShowMask(false);
+          setShowBoxes(true);
+          setTool('select');
+          const createdBubble = next.document?.bubbles.at(-1);
+          const createdRegion = createdBubble
+            ? next.document?.textRegions.find(r => r.bubbleId === createdBubble.id) ?? next.document?.textRegions.at(-1)
+            : next.document?.textRegions.at(-1);
+          if (detectionMode === 'text' && createdRegion) {
+            setActiveLayer('source');
+            setSelectedDialogueId(null);
+            typography.select(null);
+            setActiveTextId(createdRegion.id);
+            setSelectedTextIds(new Set([createdRegion.id]));
+            setSelected(new Set(createdBubble ? [createdBubble.id] : []));
+            setRightCollapsed(false);
+          } else if (createdBubble) {
+            setActiveLayer('bubble');
+            setSelectedDialogueId(null);
+            typography.select(null);
+            setText('');
+            setNewDialogue('');
+            setSelected(new Set([createdBubble.id]));
+            setActiveTextId(createdRegion?.id ?? null);
+            setSelectedTextIds(createdRegion ? new Set([createdRegion.id]) : new Set());
+            setRightCollapsed(false);
+          }
+          setSaveNotice('Kotak Lasso dibuat — atur panjang/lebar di kanvas, lalu klik "Hapus Isi Lasso" (H).');
         });
       }
     }
@@ -1755,13 +1824,13 @@ export default function App() {
     void action(async () => {
       await flushEdits();
       const next = await api.post<State>(`/v1/bubbles/${encodeURIComponent(id)}/delete`, { pageId: document.pageId });
-      await refresh(api, false, next, () => {
+      await refresh(api, true, next, () => {
         setSelected(prev => {
           const copy = new Set(prev);
           copy.delete(id);
           return copy;
         });
-      });
+      }, true);
     }, 'Removing bubble…');
   };
   const reorderBubbleByOffset = (id: string, direction: 'up' | 'down') => {
@@ -2498,6 +2567,14 @@ export default function App() {
   const applyHealingRemove = () => {
     if (!api || !document || busy || running) return;
     if (!healingStrokes.some(s => s.mode === 'add')) {
+      if (selectedLassoInfo) {
+        cleanLassoBubbles([selectedLassoInfo.id]);
+        return;
+      }
+      if (uncleanedLassoBubbles.length > 0) {
+        cleanLassoBubbles(uncleanedLassoBubbles.map(b => b.id));
+        return;
+      }
       if (canCleanSelected) clean();
       return;
     }
@@ -2577,6 +2654,33 @@ export default function App() {
 
   const zenHidden = zenCollapse && isPaintingStroke;
 
+  const manualLassoBubbles = useMemo(
+    () => (document?.bubbles ?? []).filter(b => Boolean(b.manualRegion)),
+    [document?.bubbles],
+  );
+  const uncleanedLassoBubbles = useMemo(
+    () => manualLassoBubbles.filter(b => !b.hasAppliedMask && b.cleaning !== 'Cleaned'),
+    [manualLassoBubbles],
+  );
+  const activeManualBubble = useMemo(() => {
+    if (!document) return null;
+    if (active?.manualRegion) return active;
+    if (activeText?.bubbleId) {
+      const linked = document.bubbles.find(b => b.id === activeText.bubbleId);
+      if (linked?.manualRegion) return linked;
+    }
+    return null;
+  }, [document, active, activeText]);
+  const selectedLassoInfo = useMemo(() => {
+    if (!document || !activeManualBubble) return null;
+    const idx = document.bubbles.findIndex(b => b.id === activeManualBubble.id);
+    return {
+      id: activeManualBubble.id,
+      number: idx >= 0 ? idx + 1 : document.bubbles.length,
+      cleaned: Boolean(activeManualBubble.hasAppliedMask || activeManualBubble.cleaning === 'Cleaned'),
+    };
+  }, [document, activeManualBubble]);
+
   const verticalToolDockNode = (stage === 'clean' || stage === 'typeset') && document ? (
     <nav className="hf-vertical-tooldock" aria-label={stage === 'clean' ? 'Clean tools' : 'Typeset quick touch-up tools'} onPointerDown={e => e.stopPropagation()}>
       <button
@@ -2639,11 +2743,11 @@ export default function App() {
           <button
             type="button"
             className={`hf-dock-tool-btn ${tool === 'manual' ? 'is-active' : ''}`}
-            aria-label="Manual ROI Rect (L)"
+            aria-label="Lasso / Manual Bubble Box (L)"
             aria-pressed={tool === 'manual'}
-            title="Manual ROI Rect (L)"
+            title="Lasso / Manual Bubble Box (L) · Buat kotak penanda dulu, atur ukuran, lalu klik Hapus"
             disabled={!api || busy || running}
-            onClick={() => activateTool('manual')}
+            onClick={() => activateTool(tool === 'manual' ? 'select' : 'manual')}
           >
             <Lasso size={18} strokeWidth={1.5} />
           </button>
@@ -2660,9 +2764,9 @@ export default function App() {
           <button
             type="button"
             className="hf-dock-tool-btn"
-            aria-label="Magic Heal (H)"
-            title="Magic Heal / Remove Mask (H)"
-            disabled={!api || busy || running || (!healingStrokes.some(s => s.mode === 'add') && !canCleanSelected)}
+            aria-label="Magic Heal / Hapus Lasso (H)"
+            title="Magic Heal / Hapus Isi Lasso (H)"
+            disabled={!api || busy || running || (!healingStrokes.some(s => s.mode === 'add') && !canCleanSelected && !selectedLassoInfo && uncleanedLassoBubbles.length === 0)}
             onClick={applyHealingRemove}
           >
             <Wand2 size={18} strokeWidth={1.5} />
@@ -2682,7 +2786,80 @@ export default function App() {
   const activeSelectionApproved = Boolean(activeSelectionId && approvedBubbles.has(activeSelectionId));
 
   const onCanvasHudNode =
-    document && (stage === 'typeset' || stage === 'translate') && tool !== 'heal-touchup' && tool !== 'heal-restore' && (active || activeText || activeDialogue || manualRect) ? (
+    document && stage === 'clean' && !isPaintingStroke && tool !== 'heal-touchup' && tool !== 'heal-restore' && (selectedLassoInfo || uncleanedLassoBubbles.length > 0) ? (
+      <div
+        className="hf-lasso-pill"
+        role="toolbar"
+        aria-label="Lasso manual box actions"
+        onPointerDown={e => e.stopPropagation()}
+      >
+        <span className={`hf-lasso-pill-dot ${selectedLassoInfo?.cleaned ? 'is-cleaned' : ''}`} aria-hidden="true" />
+        <span className="hf-lasso-pill-label">
+          {selectedLassoInfo
+            ? `Lasso #${String(selectedLassoInfo.number).padStart(2, '0')}`
+            : `${uncleanedLassoBubbles.length} Kotak Lasso`}
+        </span>
+        <span className="hf-lasso-pill-meta">
+          {selectedLassoInfo
+            ? (selectedLassoInfo.cleaned ? 'Bersih' : 'Atur handle lalu hapus')
+            : 'Siap dihapus'}
+        </span>
+        <button
+          type="button"
+          className="hf-btn hf-btn-primary"
+          style={{ height: 28, minHeight: 28, padding: '0 10px', fontSize: 12, borderRadius: 999 }}
+          disabled={!api || busy || running || Boolean(composition.artwork_locked)}
+          onClick={() => {
+            if (selectedLassoInfo) cleanLassoBubbles([selectedLassoInfo.id]);
+            else cleanLassoBubbles(uncleanedLassoBubbles.map(b => b.id));
+          }}
+          title={selectedLassoInfo ? 'Hapus teks/isi kotak Lasso ini (H)' : 'Hapus isi semua kotak Lasso (H)'}
+        >
+          <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" />
+          <span>
+            {selectedLassoInfo
+              ? (selectedLassoInfo.cleaned ? 'Hapus Ulang' : 'Hapus Lasso')
+              : `Hapus Semua (${uncleanedLassoBubbles.length})`}
+          </span>
+        </button>
+        {selectedLassoInfo && uncleanedLassoBubbles.length > 1 && (
+          <button
+            type="button"
+            className="hf-btn hf-btn-secondary"
+            style={{ height: 28, minHeight: 28, padding: '0 9px', fontSize: 11.5, borderRadius: 999 }}
+            disabled={!api || busy || running || Boolean(composition.artwork_locked)}
+            onClick={() => cleanLassoBubbles(uncleanedLassoBubbles.map(b => b.id))}
+            title="Hapus semua kotak Lasso yang belum dibersihkan sekaligus"
+          >
+            <span>Semua ({uncleanedLassoBubbles.length})</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="hf-icon-btn"
+          style={{ width: 28, height: 28, minHeight: 28, borderRadius: 999 }}
+          disabled={!api || busy || running}
+          onClick={() => activateTool('manual')}
+          aria-label="Tambah kotak Lasso baru (L)"
+          title="Gambar kotak Lasso baru (L)"
+        >
+          <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+        {selectedLassoInfo && (
+          <button
+            type="button"
+            className="hf-icon-btn"
+            style={{ width: 28, height: 28, minHeight: 28, borderRadius: 999 }}
+            disabled={!api || busy || running}
+            onClick={() => removeLassoBubble(selectedLassoInfo.id)}
+            aria-label="Hapus kotak Lasso"
+            title={selectedLassoInfo.cleaned ? 'Hapus kotak & kembalikan piksel asli' : 'Batalkan & hapus penanda kotak Lasso'}
+          >
+            <Trash2 size={14} strokeWidth={1.6} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    ) : document && (stage === 'typeset' || stage === 'translate') && tool !== 'heal-touchup' && tool !== 'heal-restore' && (active || activeText || activeDialogue || manualRect) ? (
       <OnCanvasHud
         badgeLabel={activeBadgeLabel}
         sourceText={activeText ? manualDraft : text}
@@ -3156,7 +3333,8 @@ export default function App() {
         {document && (tool === 'manual' || tool === 'text' || tool.startsWith('mask-')) && (
           <div className="context-toolbar">
             <div className="context-controls">
-              {(tool === 'manual' || tool === 'text') && <><span className="context-rect">{manualRect ? `Native area: ${manualRect.join(', ')}` : 'Draw a rectangle directly on the canvas'}</span><FeatureBadge>BOX</FeatureBadge></>}
+              {tool === 'manual' && <><span className="context-rect">{autoHealOnRelease ? 'Tarik kotak di kanvas untuk langsung inpaint (Instant Mode)' : 'Tarik kotak Lasso di kanvas — atur ukuran/posisinya lalu klik Hapus Lasso (H)'}</span><FeatureBadge>LASSO</FeatureBadge></>}
+              {tool === 'text' && <><span className="context-rect">{manualRect ? `Native area: ${manualRect.join(', ')}` : 'Draw a rectangle directly on the canvas'}</span><FeatureBadge>BOX</FeatureBadge></>}
               {tool.startsWith('mask-') && <><label>Radius <input aria-label="Mask brush radius" type="range" min="1" max="40" value={brushRadius} onChange={event => setBrushRadius(Number(event.target.value))} />{brushRadius}px</label><select aria-label="Preview brush mode" value={tool} onChange={event => activateTool(event.target.value as Tool)}><option value="mask-add">Add to preview mask</option><option value="mask-erase">Erase from preview mask</option></select></>}
             </div>
           </div>
@@ -3327,7 +3505,26 @@ export default function App() {
                       onApplyStrokes={applyHealingRemove}
                       onClearStrokes={() => setHealingStrokes([])}
                       canReCleanRegion={canCleanSelected}
-                      onReCleanRegion={clean}
+                      onReCleanRegion={() => {
+                        if (selectedLassoInfo) cleanLassoBubbles([selectedLassoInfo.id]);
+                        else clean();
+                      }}
+                      lassoActiveTool={tool === 'manual'}
+                      onActivateLasso={() => activateTool(tool === 'manual' ? 'select' : 'manual')}
+                      selectedLasso={selectedLassoInfo}
+                      uncleanedLassoCount={uncleanedLassoBubbles.length}
+                      totalLassoCount={manualLassoBubbles.length}
+                      onCleanSelectedLasso={() => {
+                        if (selectedLassoInfo) cleanLassoBubbles([selectedLassoInfo.id]);
+                      }}
+                      onCleanAllLasso={() => {
+                        if (uncleanedLassoBubbles.length > 0) {
+                          cleanLassoBubbles(uncleanedLassoBubbles.map(b => b.id));
+                        }
+                      }}
+                      onDeleteSelectedLasso={() => {
+                        if (selectedLassoInfo) removeLassoBubble(selectedLassoInfo.id);
+                      }}
                       healBrushMode={tool === 'heal-restore' ? 'restore' : healBrushMode}
                       onHealBrushMode={mode => {
                         if (mode === 'restore') {
