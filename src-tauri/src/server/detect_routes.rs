@@ -335,6 +335,30 @@ pub(crate) async fn start_detect(
                                 corner_radius,
                             });
                         }
+                        let preserved_manual_bubbles: Vec<BubbleDto> = page
+                            .bubbles
+                            .iter()
+                            .filter(|b| b.manual_region.unwrap_or(false))
+                            .cloned()
+                            .collect();
+                        let preserved_manual_ids: HashSet<String> = preserved_manual_bubbles
+                            .iter()
+                            .map(|b| b.id.clone())
+                            .collect();
+                        let preserved_manual_regions: Vec<TextRegionDto> = page
+                            .text_regions
+                            .iter()
+                            .filter(|r| {
+                                r.origin.as_deref() == Some("manual")
+                                    || r.bubble_id
+                                        .as_deref()
+                                        .map(|bid| preserved_manual_ids.contains(bid))
+                                        .unwrap_or(false)
+                            })
+                            .cloned()
+                            .collect();
+                        bubbles.extend(preserved_manual_bubbles);
+                        regions.extend(preserved_manual_regions);
                         page.bubbles = bubbles;
                         page.text_regions = regions;
                         page.bubble_masks.clear();
@@ -2124,9 +2148,33 @@ async fn run_pipeline_job(
                                 *dst = 255;
                             }
                         }
+                        let preserved_manual_bubbles: Vec<BubbleDto> = page
+                            .bubbles
+                            .iter()
+                            .filter(|b| b.manual_region.unwrap_or(false))
+                            .cloned()
+                            .collect();
+                        let preserved_manual_ids: HashSet<String> = preserved_manual_bubbles
+                            .iter()
+                            .map(|b| b.id.clone())
+                            .collect();
+                        let preserved_manual_regions: Vec<TextRegionDto> = page
+                            .text_regions
+                            .iter()
+                            .filter(|r| {
+                                r.origin.as_deref() == Some("manual")
+                                    || r.bubble_id
+                                        .as_deref()
+                                        .map(|bid| preserved_manual_ids.contains(bid))
+                                        .unwrap_or(false)
+                            })
+                            .cloned()
+                            .collect();
                         if !text_only {
+                            bubbles.extend(preserved_manual_bubbles);
                             page.bubbles = bubbles;
                         }
+                        regions.extend(preserved_manual_regions);
                         page.text_regions = regions;
                         sort_page_rtl(page);
                         page.detection_runs.push(json!({

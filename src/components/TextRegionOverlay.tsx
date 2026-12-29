@@ -89,7 +89,13 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
       const nativeRadius = !props.typography && region.shape === 'rounded'
         ? Math.max(0, Math.min(region.cornerRadius ?? Math.round(Math.min(width, height) * 0.24), Math.min(width, height) * 0.50))
         : 0;
-      const borderRadiusStyle = !props.typography ? `${(nativeRadius * props.scale).toFixed(1)}px` : undefined;
+      const borderRadiusStyle = !props.typography
+        ? (nativeRadius > 0
+            ? `${(nativeRadius * props.scale).toFixed(1)}px`
+            : `${Math.min(5, Math.max(2, Math.min(w, h) * 0.1)).toFixed(1)}px`)
+        : undefined;
+      const isDraggingThis = draft?.id === region.id;
+      const badgeNum = String(region.number ?? index + 1);
       const intersects = (a: number, b: number, c: number, d: number) => a + c >= 0 && b + d >= 0 && a <= props.width && b <= props.height;
       if (!intersects(left, top, w, h) && !(cover && intersects(props.offset.x + cover[0] * props.scale, props.offset.y + cover[1] * props.scale, cover[2] * props.scale, cover[3] * props.scale))) return null;
       const active = (props.selectedIds ? props.selectedIds.has(region.id) : region.id === props.selected) && (props.showHighlight ?? props.showSelection);
@@ -100,7 +106,7 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
       const statusClass = region.status ? `status-${region.status}` : 'status-raw';
       const manualClass = region.isManual ? `is-manual-lasso ${region.isCleaned ? 'is-manual-cleaned' : ''}` : '';
       return <div key={region.id} data-text-region={props.typography ? undefined : region.id} data-dialogue={props.typography ? region.id : undefined} role="button" aria-label={`${props.candidate ? (region.isManual ? 'Lasso Bubble' : 'Bubble') : props.typography ? 'Dialogue' : 'Text region'} ${String(region.number ?? index + 1).padStart(2, '0')}: ${region.text || 'empty text'}`} aria-pressed={active} tabIndex={props.enabled ? 0 : -1}
-        className={`text-region-box ${props.typography ? 'typography-region-box' : ''} ${props.candidate ? `candidate-region-box ${statusClass}` : ''} ${props.numberedText ? 'source-detection-box' : ''} ${manualClass} ${props.reviewIds?.has(region.id) ? 'needs-review' : ''} ${active ? 'is-selected' : ''} ${isMulti ? 'is-multi-selected' : ''} ${props.typography && region.overflow ? 'is-overflowing' : ''} ${isReorderAssigned ? 'is-reorder-assigned' : ''} ${isReorderPending ? 'is-reorder-pending' : ''}`} style={{ left, top, width: w, height: h, borderRadius: borderRadiusStyle, pointerEvents: props.enabled ? 'auto' : 'none', zIndex: (props.candidate || props.numberedText) && (active || isReorderAssigned || (region.isManual && !region.isCleaned)) ? 3 : undefined }}
+        className={`text-region-box ${props.typography ? 'typography-region-box' : ''} ${props.candidate ? `candidate-region-box ${statusClass}` : ''} ${props.numberedText ? 'source-detection-box' : ''} ${manualClass} ${props.reviewIds?.has(region.id) ? 'needs-review' : ''} ${active ? 'is-selected' : ''} ${isDraggingThis ? 'is-resizing' : ''} ${isMulti ? 'is-multi-selected' : ''} ${props.typography && region.overflow ? 'is-overflowing' : ''} ${isReorderAssigned ? 'is-reorder-assigned' : ''} ${isReorderPending ? 'is-reorder-pending' : ''}`} style={{ left, top, width: w, height: h, borderRadius: borderRadiusStyle, pointerEvents: props.enabled ? 'auto' : 'none', zIndex: (props.candidate || props.numberedText) && (active || isDraggingThis || isReorderAssigned || (region.isManual && !region.isCleaned)) ? 4 : undefined }}
         onPointerDown={event => begin(event, region, 'move')}
         onPointerMove={event => { const next = position(event); if (next && gesture.current?.moved) props.controller.update({ id: region.id, rect: next }); const bounds = event.currentTarget.getBoundingClientRect(); const native = { x: x + (event.clientX - bounds.left) / props.scale, y: y + (event.clientY - bounds.top) / props.scale }; if (!gesture.current) props.onPointer(native); }}
         onPointerUp={event => {
@@ -119,10 +125,11 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
         {props.reorderMode
           ? <span className={`candidate-number ${isReorderAssigned ? 'is-reorder-badge' : 'is-reorder-pending-badge'}`}>{isReorderAssigned ? `#${String(reorderStep).padStart(2, '0')} ✓` : 'Click'}</span>
           : <>
-              {props.candidate && <span className={`candidate-number ${statusClass} ${region.isManual ? 'is-manual-badge' : ''}`}>{String(region.number ?? index+1).padStart(2,'0')}{region.isManual ? (region.isCleaned ? ' · L ✓' : ' · Lasso') : (props.reviewIds?.has(region.id) ? ' · Review' : '')}</span>}
+              {props.candidate && <span className={`candidate-number ${statusClass} ${region.isManual ? 'is-manual-badge' : ''}`}>{badgeNum}{region.isManual ? (region.isCleaned ? ' · L ✓' : ' · L') : (props.reviewIds?.has(region.id) ? ' · ?' : '')}</span>}
               {props.typography && region.overflow && <span className="overflow-warning-badge" title="Text exceeds box bounds — resize box or click Fit Box to Text">!</span>}
             </>}
-        {props.numberedText && !props.reorderMode && <span className={`source-detection-number ${region.isManual ? 'is-manual-badge' : ''}`}>{String(region.number ?? index+1).padStart(2,'0')}{region.isManual ? (region.isCleaned ? ' · L ✓' : ' · Lasso') : ''}</span>}
+        {props.numberedText && !props.reorderMode && <span className={`source-detection-number ${region.isManual ? 'is-manual-badge' : ''}`}>{badgeNum}{region.isManual ? (region.isCleaned ? ' · L ✓' : ' · L') : ''}</span>}
+        {isDraggingThis && !props.typography && <span className="region-resize-dims" aria-hidden="true">{Math.round(width)} × {Math.round(height)}</span>}
         {cover && raster?.coverPng && <img className="typography-cover" src={`data:image/png;base64,${raster.coverPng}`} style={{ left: (cover[0] - x) * props.scale, top: (cover[1] - y) * props.scale, width: cover[2] * props.scale, height: cover[3] * props.scale, maxWidth: 'none', maxHeight: 'none' }} draggable={false} alt="" />}
         {useFallbackText && lp ? (() => {
           const rotDeg = lp.rotation ?? 0;

@@ -1392,22 +1392,43 @@ body {
   }
 }
 
-/* ---------- Refined Canvas Bounding Boxes (1.5px 70% opacity, neutral inactive badges) ---------- */
+/* ---------- Studio-Grade Canvas Detection Boxes (Chisa-inspired crisp contours + dual-contrast halo + pro handles) ---------- */
 .candidate-region-box,
 .source-detection-box {
-  border: 1.5px solid var(--status-warn-70) !important;
-  box-shadow: none !important;
+  border: 1.5px solid rgba(239, 68, 68, 0.9) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.48), 0 0 0 1.5px rgba(15, 23, 42, 0.14) !important;
   background: transparent;
+  transition: border-color 110ms ease, background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.candidate-region-box:hover,
+.source-detection-box:hover {
+  border-color: #EF4444 !important;
+  background: rgba(239, 68, 68, 0.065) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 0 0 3px rgba(239, 68, 68, 0.2) !important;
 }
 
 .candidate-region-box.status-done,
 .source-detection-box.status-done {
-  border-color: var(--status-ok-70) !important;
+  border-color: rgba(16, 185, 129, 0.88) !important;
+}
+
+.candidate-region-box.status-done:hover,
+.source-detection-box.status-done:hover {
+  border-color: #10B981 !important;
+  background: rgba(16, 185, 129, 0.065) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 0 0 3px rgba(16, 185, 129, 0.2) !important;
 }
 
 .candidate-region-box.status-draft,
 .source-detection-box.status-draft {
-  border-color: var(--status-warn-70) !important;
+  border-color: rgba(239, 68, 68, 0.9) !important;
+}
+
+.candidate-region-box.status-excluded {
+  border: 1.5px dashed rgba(148, 163, 184, 0.65) !important;
+  box-shadow: none !important;
+  opacity: 0.48;
 }
 
 .candidate-region-box.status-error,
@@ -1415,69 +1436,195 @@ body {
 .candidate-region-box.is-overflowing,
 .source-detection-box.is-overflowing,
 .typography-region-box.is-overflowing {
-  border: 1.5px dashed var(--status-error-70) !important;
-  box-shadow: none !important;
+  border: 1.5px dashed #F59E0B !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5), 0 0 0 2.5px rgba(245, 158, 11, 0.22) !important;
 }
 
 .candidate-region-box.is-selected,
 .source-detection-box.is-selected,
 .text-region-box.is-selected {
-  border: 1.5px solid var(--accent) !important;
-  box-shadow: none !important;
-  background: var(--accent-selection) !important;
+  border: 2px solid #2563EB !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 2px 10px rgba(37, 99, 235, 0.26) !important;
+  background: rgba(37, 99, 235, 0.08) !important;
 }
 
 .candidate-number,
 .source-detection-number {
-  background: var(--bg-control) !important;
-  color: var(--text-primary) !important;
-  border: 1px solid var(--border-control);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 18px;
+  height: 18px;
+  background: #E11D48 !important;
+  color: #FFFFFF !important;
+  border: 1px solid rgba(255, 255, 255, 0.34) !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.38);
   font-family: var(--font-mono);
-  font-size: 11px !important;
-  line-height: 16px !important;
+  font-size: 10.5px !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
+  letter-spacing: -0.01em;
   padding: 0 5px !important;
-  border-radius: 4px !important;
-  top: -19px !important;
+  border-radius: 5px !important;
+  top: -21px !important;
+  left: -1px !important;
+  transition: transform 110ms ease, background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.candidate-region-box:hover > .candidate-number,
+.source-detection-box:hover > .source-detection-number {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.candidate-number.status-done,
+.status-done > .source-detection-number {
+  background: #059669 !important;
+  color: #FFFFFF !important;
+}
+
+.candidate-number.status-error,
+.is-overflowing > .candidate-number,
+.is-overflowing > .source-detection-number {
+  background: #D97706 !important;
+  color: #FFFFFF !important;
+}
+
+.candidate-number.status-excluded {
+  background: #475569 !important;
+  color: #E2E8F0 !important;
 }
 
 .is-selected > .candidate-number,
 .is-selected > .source-detection-number {
-  border: 1.5px solid var(--accent) !important;
-  background: var(--bg-panel) !important;
-  color: var(--text-primary) !important;
+  border: 1px solid rgba(255, 255, 255, 0.55) !important;
+  background: #2563EB !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.48);
 }
 
 /* ---------- Manual Lasso ("Bubble ke-2") Visual Distinction ---------- */
 .candidate-region-box.is-manual-lasso,
 .source-detection-box.is-manual-lasso {
-  border: 1.5px dashed #38BDF8 !important;
-  background: rgba(56, 189, 248, 0.08) !important;
+  border: 1.75px dashed #0EA5E9 !important;
+  background: rgba(14, 165, 233, 0.08) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55), 0 0 0 2px rgba(14, 165, 233, 0.16) !important;
+}
+
+.candidate-region-box.is-manual-lasso:hover,
+.source-detection-box.is-manual-lasso:hover {
+  border-color: #38BDF8 !important;
+  background: rgba(14, 165, 233, 0.12) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 0 0 3px rgba(14, 165, 233, 0.24) !important;
 }
 
 .candidate-region-box.is-manual-lasso.is-manual-cleaned,
 .source-detection-box.is-manual-lasso.is-manual-cleaned {
-  border: 1.5px solid rgba(52, 211, 153, 0.78) !important;
-  background: rgba(52, 211, 153, 0.04) !important;
+  border: 1.5px solid rgba(20, 184, 166, 0.9) !important;
+  background: rgba(20, 184, 166, 0.045) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45) !important;
 }
 
 .candidate-region-box.is-manual-lasso.is-selected,
 .source-detection-box.is-manual-lasso.is-selected {
-  border: 2px solid #38BDF8 !important;
-  background: rgba(56, 189, 248, 0.14) !important;
+  border: 2px solid #0EA5E9 !important;
+  background: rgba(14, 165, 233, 0.13) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.75), 0 2px 12px rgba(14, 165, 233, 0.34) !important;
 }
 
 .candidate-number.is-manual-badge,
 .source-detection-number.is-manual-badge {
-  border-color: rgba(56, 189, 248, 0.75) !important;
-  background: rgba(12, 34, 52, 0.94) !important;
-  color: #BAE6FD !important;
+  border-color: rgba(255, 255, 255, 0.42) !important;
+  background: #0284C7 !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 1px 5px rgba(2, 132, 199, 0.45);
 }
 
 .is-manual-cleaned > .candidate-number.is-manual-badge,
 .is-manual-cleaned > .source-detection-number.is-manual-badge {
-  border-color: rgba(52, 211, 153, 0.72) !important;
-  background: rgba(10, 42, 34, 0.92) !important;
-  color: #A7F3D0 !important;
+  border-color: rgba(255, 255, 255, 0.4) !important;
+  background: #0D9488 !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 1px 4px rgba(13, 148, 136, 0.42);
+}
+
+.is-manual-lasso.is-selected > .candidate-number.is-manual-badge,
+.is-manual-lasso.is-selected > .source-detection-number.is-manual-badge {
+  background: #0EA5E9 !important;
+  color: #FFFFFF !important;
+}
+
+/* ---------- Pro-Grade Figma / Photoshop Resize Handles ---------- */
+.text-region-handle {
+  width: 24px !important;
+  height: 24px !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  z-index: 6;
+}
+
+.text-region-handle:after {
+  content: '' !important;
+  position: absolute !important;
+  top: 50% !important;
+  left: 50% !important;
+  inset: auto !important;
+  width: 9px !important;
+  height: 9px !important;
+  transform: translate(-50%, -50%) !important;
+  border-radius: 999px !important;
+  background: #FFFFFF !important;
+  border: 2px solid #2563EB !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.48) !important;
+  transition: transform 100ms ease, background-color 100ms ease, border-color 100ms ease !important;
+}
+
+.text-region-handle.handle-n:after,
+.text-region-handle.handle-s:after {
+  width: 14px !important;
+  height: 5px !important;
+  border-radius: 999px !important;
+}
+
+.text-region-handle.handle-e:after,
+.text-region-handle.handle-w:after {
+  width: 5px !important;
+  height: 14px !important;
+  border-radius: 999px !important;
+}
+
+.text-region-handle:hover:after {
+  transform: translate(-50%, -50%) scale(1.22) !important;
+  background: #EFF6FF !important;
+}
+
+.is-manual-lasso > .text-region-handle:after {
+  border-color: #0EA5E9 !important;
+}
+
+.is-manual-lasso > .text-region-handle:hover:after {
+  background: #E0F2FE !important;
+}
+
+.region-resize-dims {
+  position: absolute;
+  right: 0;
+  bottom: -22px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #F8FAFC;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+  z-index: 7;
 }
 
 /* ---------- Floating On-Canvas Lasso Action Pill (Clean stage) ---------- */
