@@ -4,8 +4,9 @@ use ort::session::Session;
 use ort::value::Tensor;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ai::build_ort_session;
 use crate::backend::workspace;
@@ -35,11 +36,37 @@ struct LamaEngine {
 }
 
 static LAMA_ENGINE: Mutex<Option<LamaEngine>> = Mutex::new(None);
+static LAMA_LAST_USED_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 pub(crate) fn reset_session() {
     if let Ok(mut guard) = LAMA_ENGINE.lock() {
         *guard = None;
     }
+    LAMA_LAST_USED_MS.store(0, Ordering::Relaxed);
+}
+
+/// Drop the cached ~350 MB LaMa ONNX session if it has been idle longer than `idle_ms`.
+/// Non-blocking (`try_lock`) so it never stalls an active inpaint job.
+pub(crate) fn unload_if_idle(idle_ms: u64) -> bool {
+    let last = LAMA_LAST_USED_MS.load(Ordering::Relaxed);
+    if last == 0 || now_ms().saturating_sub(last) < idle_ms {
+        return false;
+    }
+    if let Ok(mut guard) = LAMA_ENGINE.try_lock() {
+        if guard.is_some() {
+            *guard = None;
+            LAMA_LAST_USED_MS.store(0, Ordering::Relaxed);
+            return true;
+        }
+    }
+    false
 }
 
 pub fn find_lama_model_path() -> Result<PathBuf, String> {
@@ -93,6 +120,7 @@ fn lock_or_init_engine() -> Result<std::sync::MutexGuard<'static, Option<LamaEng
     let mut guard = LAMA_ENGINE
         .lock()
         .map_err(|_| "LaMa engine lock poisoned.".to_string())?;
+    LAMA_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
     if guard.is_some() {
         return Ok(guard);
     }

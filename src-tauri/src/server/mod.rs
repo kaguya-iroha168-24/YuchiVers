@@ -162,6 +162,20 @@ pub(crate) async fn ensure_rust_server() -> Result<Session, String> {
         let _ = axum::serve(listener, router).await;
     });
 
+    // Background lifecycle helper:
+    // 1) Pre-warm the default MajimeV2 detector after window startup (~1.5s delay) to eliminate cold-start.
+    // 2) Periodically release idle LaMa (~350 MB RAM) after 3 minutes of non-use.
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let _ = tokio::task::spawn_blocking(crate::ai::yolo26::warmup_default_detector).await;
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let _ = crate::ai::inpaint::unload_if_idle(180_000);
+        }
+    });
+
     let session = Session {
         base_url: format!("http://127.0.0.1:{port}"),
         token,

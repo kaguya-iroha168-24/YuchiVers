@@ -744,7 +744,7 @@ pub(crate) async fn ocr_text_region(
     {
         let mut guard = st.store.write().unwrap();
         if let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) {
-            page.push_undo();
+            page.push_undo_meta();
             if let Some(tr) = page.text_regions.iter_mut().find(|r| r.id == id) {
                 if !proposal.edited_text.is_empty() && tr.text.trim().is_empty() {
                     tr.text = proposal.edited_text.clone();
@@ -798,7 +798,7 @@ pub(crate) async fn ocr_bubble(
     {
         let mut guard = st.store.write().unwrap();
         if let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) {
-            page.push_undo();
+            page.push_undo_meta();
             if let Some(tr) = page
                 .text_regions
                 .iter_mut()
@@ -861,7 +861,7 @@ pub(crate) async fn ocr_review_text_region(
         if !page.text_regions.iter().any(|r| r.id == id) {
             return api_error(StatusCode::NOT_FOUND, "TextRegion tidak ditemukan.");
         }
-        page.push_undo();
+        page.push_undo_meta();
         if let Some(tr) = page.text_regions.iter_mut().find(|r| r.id == id) {
             let decision = payload.decision.unwrap_or_else(|| "Accepted".to_string());
             let is_rejected = decision.eq_ignore_ascii_case("rejected");
@@ -1963,7 +1963,7 @@ pub(crate) async fn translation_start(
                     .as_mut()
                     .and_then(|c| c.pages.get_mut(&pid))
                 {
-                    page.push_undo();
+                    page.push_undo_meta();
                     for (rid, bid, rect, opt_src, translated) in page_updates {
                         if let Some(tr) = page.text_regions.iter_mut().find(|r| r.id == rid) {
                             tr.source_edited = Some(false);
@@ -2578,7 +2578,7 @@ pub(crate) async fn manual_bridge_import(
         let mut affected: Vec<String> = Vec::new();
         for (pid, items) in updates_by_page {
             if let Some(page) = ch.pages.get_mut(&pid) {
-                page.push_undo();
+                page.push_undo_meta();
                 for (slot, translated) in items {
                     if let Some(existing) = page
                         .dialogues

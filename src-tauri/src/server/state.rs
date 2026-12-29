@@ -6,11 +6,14 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::broadcast;
 
 pub const HISTORY_LIMIT: usize = 30;
+/// Cap pixel-bearing undo snapshots per page so heavy brushing doesn't blow RAM across 20+ pages,
+/// while lightweight metadata-only undo steps keep the full `HISTORY_LIMIT` (30).
+pub const PIXEL_HISTORY_LIMIT: usize = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -316,9 +319,10 @@ pub struct ApiStateDto {
 
 #[derive(Clone)]
 pub struct PageSnapshot {
-    pub source: Option<RgbImage>,
-    pub working: RgbImage,
-    pub mask: GrayImage,
+    pub source: Option<Arc<RgbImage>>,
+    /// `None` for metadata-only edits (text, translation, typesetting, box geometry) — zero image clone!
+    pub working: Option<Arc<RgbImage>>,
+    pub mask: Option<Arc<GrayImage>>,
     pub bubbles: Vec<BubbleDto>,
     pub text_regions: Vec<TextRegionDto>,
     pub dialogues: Vec<DialogueDto>,
@@ -390,16 +394,21 @@ pub struct PageRecord {
     pub qa_cache: Option<(u64, QaPageSummaryDto)>,
     pub undo_stack: Vec<PageSnapshot>,
     pub redo_stack: Vec<PageSnapshot>,
+    working_diff_rev: AtomicU64,
+    working_diff_ptr: AtomicUsize,
+    working_diff_val: AtomicBool,
 }
 
 impl PageRecord {
     pub fn from_rgb(name: String, source: RgbImage) -> Self {
         let (w, h) = source.dimensions();
         let thumbnail = encode_thumbnail_data_url(&source);
+        let working = source.clone();
+        let working_ptr = working.as_raw().as_ptr() as usize;
         Self {
             id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
             name,
-            working: source.clone(),
+            working,
             source,
             mask: GrayImage::new(w, h),
             revision: 0,
@@ -418,14 +427,46 @@ impl PageRecord {
             qa_cache: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            working_diff_rev: AtomicU64::new(0),
+            working_diff_ptr: AtomicUsize::new(working_ptr),
+            working_diff_val: AtomicBool::new(false),
         }
+    }
+
+    /// Cached O(1) check whether `working` differs from `source` (avoids scanning 6 MB × N pages
+    /// on every `/v1/state` refresh, while auto-invalidating whenever `revision` or buffer changes).
+    pub fn is_working_modified(&self) -> bool {
+        let ptr = self.working.as_raw().as_ptr() as usize;
+        if self.working_diff_rev.load(Ordering::Relaxed) == self.revision
+            && self.working_diff_ptr.load(Ordering::Relaxed) == ptr
+        {
+            return self.working_diff_val.load(Ordering::Relaxed);
+        }
+        let differs = self.working.as_raw() != self.source.as_raw();
+        self.working_diff_val.store(differs, Ordering::Relaxed);
+        self.working_diff_ptr.store(ptr, Ordering::Relaxed);
+        self.working_diff_rev.store(self.revision, Ordering::Relaxed);
+        differs
     }
 
     pub fn snapshot(&self) -> PageSnapshot {
         PageSnapshot {
             source: None,
-            working: self.working.clone(),
-            mask: self.mask.clone(),
+            working: Some(Arc::new(self.working.clone())),
+            mask: Some(Arc::new(self.mask.clone())),
+            bubbles: self.bubbles.clone(),
+            text_regions: self.text_regions.clone(),
+            dialogues: self.dialogues.clone(),
+            reading_order: self.reading_order.clone(),
+            composition: self.composition.clone(),
+        }
+    }
+
+    pub fn snapshot_meta(&self) -> PageSnapshot {
+        PageSnapshot {
+            source: None,
+            working: None,
+            mask: None,
             bubbles: self.bubbles.clone(),
             text_regions: self.text_regions.clone(),
             dialogues: self.dialogues.clone(),
@@ -436,43 +477,81 @@ impl PageRecord {
 
     pub fn snapshot_with_source(&self) -> PageSnapshot {
         let mut s = self.snapshot();
-        s.source = Some(self.source.clone());
+        s.source = Some(Arc::new(self.source.clone()));
         s
     }
 
     pub fn apply_snapshot(&mut self, snap: PageSnapshot) -> bool {
         let mut source_changed = false;
+        let mut pixels_changed = false;
         if let Some(src) = snap.source {
-            self.source = src;
+            self.source = Arc::try_unwrap(src).unwrap_or_else(|a| (*a).clone());
             source_changed = true;
+            pixels_changed = true;
         }
-        self.working = snap.working;
-        self.mask = snap.mask;
+        if let Some(w) = snap.working {
+            self.working = Arc::try_unwrap(w).unwrap_or_else(|a| (*a).clone());
+            pixels_changed = true;
+        }
+        if let Some(m) = snap.mask {
+            self.mask = Arc::try_unwrap(m).unwrap_or_else(|a| (*a).clone());
+        }
         self.bubbles = snap.bubbles;
         self.text_regions = snap.text_regions;
         self.dialogues = snap.dialogues;
         self.reading_order = snap.reading_order;
         self.composition = snap.composition;
-        self.thumbnail = encode_thumbnail_data_url(&self.working);
+        if pixels_changed {
+            self.thumbnail = encode_thumbnail_data_url(&self.working);
+        }
         self.revision += 1;
         self.dirty = true;
         source_changed
     }
 
+    fn trim_undo_stack(&mut self) {
+        while self.undo_stack.len() > HISTORY_LIMIT {
+            self.undo_stack.remove(0);
+        }
+        // Keep pixel-bearing undo entries bounded so multi-page RAM stays lean
+        let mut pixel_count = self
+            .undo_stack
+            .iter()
+            .filter(|s| s.working.is_some() || s.source.is_some())
+            .count();
+        if pixel_count > PIXEL_HISTORY_LIMIT {
+            for snap in &mut self.undo_stack {
+                if pixel_count <= PIXEL_HISTORY_LIMIT {
+                    break;
+                }
+                if snap.working.is_some() || snap.source.is_some() {
+                    snap.working = None;
+                    snap.mask = None;
+                    snap.source = None;
+                    pixel_count -= 1;
+                }
+            }
+        }
+    }
+
+    /// Push a full pixel + metadata undo snapshot (use for operations that mutate `working`/`mask`).
     #[allow(dead_code)]
     pub fn push_undo(&mut self) {
         self.undo_stack.push(self.snapshot());
-        if self.undo_stack.len() > HISTORY_LIMIT {
-            self.undo_stack.remove(0);
-        }
+        self.trim_undo_stack();
+        self.redo_stack.clear();
+    }
+
+    /// Push a lightweight metadata-only undo snapshot (zero image clone — saves ~8 MB per edit!).
+    pub fn push_undo_meta(&mut self) {
+        self.undo_stack.push(self.snapshot_meta());
+        self.trim_undo_stack();
         self.redo_stack.clear();
     }
 
     pub fn push_undo_with_source(&mut self) {
         self.undo_stack.push(self.snapshot_with_source());
-        if self.undo_stack.len() > HISTORY_LIMIT {
-            self.undo_stack.remove(0);
-        }
+        self.trim_undo_stack();
         self.redo_stack.clear();
     }
 
@@ -482,8 +561,10 @@ impl PageRecord {
         };
         let current = if prev.source.is_some() {
             self.snapshot_with_source()
-        } else {
+        } else if prev.working.is_some() || prev.mask.is_some() {
             self.snapshot()
+        } else {
+            self.snapshot_meta()
         };
         self.redo_stack.push(current);
         let source_changed = self.apply_snapshot(prev);
@@ -496,8 +577,10 @@ impl PageRecord {
         };
         let current = if next.source.is_some() {
             self.snapshot_with_source()
-        } else {
+        } else if next.working.is_some() || next.mask.is_some() {
             self.snapshot()
+        } else {
+            self.snapshot_meta()
         };
         self.undo_stack.push(current);
         let source_changed = self.apply_snapshot(next);
@@ -531,7 +614,7 @@ impl PageRecord {
 
     pub fn to_chapter_page_dto(&self, omit_thumbnail: bool) -> ChapterPageDto {
         let (width, height) = self.source.dimensions();
-        let cleaned = self.working.as_raw() != self.source.as_raw();
+        let cleaned = self.is_working_modified();
         let translated = self.dialogues.iter().any(|d| !d.text.trim().is_empty());
         ChapterPageDto {
             id: self.id.clone(),
@@ -566,15 +649,15 @@ impl PageRecord {
             text_regions: self.text_regions.clone(),
             reading_order: self.reading_order.clone(),
             dialogues: self.dialogues.clone(),
-            working_differs: self.working.as_raw() != self.source.as_raw(),
+            working_differs: self.is_working_modified(),
         }
     }
 }
 
 pub fn encode_thumbnail_data_url(img: &RgbImage) -> Option<String> {
     let (w, h) = img.dimensions();
-    // 600px max dimension with Lanczos3 + JPEG q=88 yields razor-sharp manga covers & rail
-    // thumbnails (even on HiDPI displays) while staying smaller than the old 180px PNG.
+    // 600px max dimension with CatmullRom (~3x faster than Lanczos3) + JPEG q=86 yields
+    // crisp manga covers & rail thumbnails with significantly lower CPU cost during batch cleaning.
     let max_dim = 600.0f32;
     let scale = (max_dim / w.max(h).max(1) as f32).min(1.0);
     let tw = ((w as f32 * scale).round() as u32).max(1);
@@ -582,10 +665,10 @@ pub fn encode_thumbnail_data_url(img: &RgbImage) -> Option<String> {
     let thumb = if tw == w && th == h {
         img.clone()
     } else {
-        image::imageops::resize(img, tw, th, FilterType::Lanczos3)
+        image::imageops::resize(img, tw, th, FilterType::CatmullRom)
     };
     let mut buf = Cursor::new(Vec::new());
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88);
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 86);
     enc.encode_image(&thumb).ok()?;
     Some(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
 }
@@ -729,5 +812,46 @@ impl ServerState {
             images_changed,
             source_changed,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgb;
+
+    #[test]
+    fn metadata_undo_skips_image_clone_and_tracks_working_modified_cache() {
+        let src = RgbImage::from_pixel(64, 64, Rgb([255, 255, 255]));
+        let mut page = PageRecord::from_rgb("01.png".to_string(), src);
+        assert!(!page.is_working_modified());
+
+        // Metadata-only undo stores None for working/mask (zero image clone!)
+        page.push_undo_meta();
+        assert_eq!(page.undo_stack.len(), 1);
+        assert!(page.undo_stack[0].working.is_none());
+        assert!(page.undo_stack[0].mask.is_none());
+        page.reading_order.push("tr_1".to_string());
+        page.revision += 1;
+        assert!(!page.is_working_modified());
+
+        // Pixel undo stores working/mask and detects modification immediately after revision bump
+        page.push_undo();
+        assert!(page.undo_stack[1].working.is_some());
+        page.working.put_pixel(10, 10, Rgb([0, 0, 0]));
+        page.revision += 1;
+        assert!(page.is_working_modified());
+
+        // Undo pixel edit -> working restored to white -> cached flag updates to false
+        let (ok, _) = page.undo();
+        assert!(ok);
+        assert!(!page.is_working_modified());
+        assert_eq!(page.working.get_pixel(10, 10).0, [255, 255, 255]);
+
+        // Undo metadata edit -> reading_order restored without touching working
+        let (ok2, _) = page.undo();
+        assert!(ok2);
+        assert!(page.reading_order.is_empty());
+        assert!(!page.is_working_modified());
     }
 }

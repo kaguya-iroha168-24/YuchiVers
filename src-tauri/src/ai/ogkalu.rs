@@ -78,6 +78,8 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String>
 }
 
 fn lock_or_init_session() -> Result<std::sync::MutexGuard<'static, Option<Session>>, String> {
+    // Release heavier YOLO26 sessions when switching to Ogkalu (single active detector slot)
+    crate::ai::yolo26::reset_sessions();
     let mut guard = OGKALU_SESSION
         .lock()
         .map_err(|_| "Ogkalu ONNX session lock poisoned.".to_string())?;

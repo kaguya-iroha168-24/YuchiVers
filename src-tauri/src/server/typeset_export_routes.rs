@@ -1420,7 +1420,7 @@ pub(crate) async fn create_dialogue(
         let Some(page) = guard.chapter.as_mut().and_then(|c| c.active_page_mut()) else {
             return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
         };
-        page.push_undo();
+        page.push_undo_meta();
         page.dialogues.push(payload);
         page.revision += 1;
         page.dirty = true;
@@ -1458,7 +1458,7 @@ pub(crate) async fn update_dialogue(
         if existing_locked && !unlocking {
             return api_error(StatusCode::CONFLICT, "Dialogue terkunci; buka kunci terlebih dahulu.");
         }
-        page.push_undo();
+        page.push_undo_meta();
         if let Some(dlg) = page.dialogues.iter_mut().find(|d| d.id == id) {
             if let Some(obj) = patch.as_object() {
                 if let Some(v) = obj.get("text").and_then(|v| v.as_str()) {
@@ -1556,7 +1556,7 @@ pub(crate) async fn delete_dialogue(
         if locked {
             return api_error(StatusCode::CONFLICT, "Dialogue terkunci; buka kunci sebelum menghapus.");
         }
-        page.push_undo();
+        page.push_undo_meta();
         page.dialogues.retain(|d| d.id != id);
         page.revision += 1;
         page.dirty = true;
@@ -1597,7 +1597,7 @@ pub(crate) async fn auto_fit_dialogues_batch(
                 return api_error(StatusCode::CONFLICT, "Page changed before auto-fit batch applied.");
             }
         }
-        page.push_undo();
+        page.push_undo_meta();
         for item in payload.updates {
             if let Some(d) = page.dialogues.iter_mut().find(|d| d.id == item.id) {
                 if d.locked.unwrap_or(false) || !d.auto_fit {
@@ -1653,7 +1653,7 @@ pub(crate) async fn update_composition(
                     "Unlock working artwork before adjusting brightness or contrast.",
                 );
             }
-            page.push_undo();
+            page.push_undo_meta();
             if let Some(v) = obj.get("artwork").and_then(Value::as_str) {
                 if page.composition.artwork != v {
                     page.composition.artwork = v.to_string();
@@ -1741,7 +1741,7 @@ pub(crate) async fn patch_layer(
         if payload.move_dir.is_some() && page.dialogues[idx].locked.unwrap_or(false) {
             return api_error(StatusCode::CONFLICT, "Layer dialog terkunci; tidak dapat dipindahkan.");
         }
-        page.push_undo();
+        page.push_undo_meta();
         if let Some(l) = payload.locked {
             page.dialogues[idx].locked = Some(l);
         }

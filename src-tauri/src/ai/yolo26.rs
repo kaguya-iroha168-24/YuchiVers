@@ -3,6 +3,7 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -99,6 +100,44 @@ pub(crate) fn reset_sessions() {
     }
     if let Ok(mut g) = SHIMEJI_SESSION.lock() {
         *g = None;
+    }
+}
+
+/// Unload inactive detector sessions so switching between MajimeV2 / ShimejiV1 / Ogkalu
+/// never keeps multiple large ONNX graphs pinned in RAM/VRAM simultaneously.
+fn release_other_detectors(active: Yolo26Variant) {
+    match active {
+        Yolo26Variant::MajimeV2 => {
+            if let Ok(mut g) = SHIMEJI_SESSION.lock() {
+                *g = None;
+            }
+        }
+        Yolo26Variant::ShimejiV1 => {
+            if let Ok(mut g) = MAJIME_SESSION.lock() {
+                *g = None;
+            }
+        }
+    }
+    crate::ai::ogkalu::reset_session();
+}
+
+/// Pre-load the default MajimeV2 detector session in the background at app startup
+/// to eliminate the ~4-6s DirectML/ONNX cold-start on the user's first Auto-Clean click.
+pub(crate) fn warmup_default_detector() {
+    let Ok(path) = majime_model_path() else {
+        return;
+    };
+    if !path.is_file() || std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) <= 1024 {
+        return;
+    }
+    let Ok(mut guard) = MAJIME_SESSION.lock() else {
+        return;
+    };
+    if guard.is_some() {
+        return;
+    }
+    if let Ok(sess) = load_session(Yolo26Variant::MajimeV2, true) {
+        *guard = Some(sess);
     }
 }
 
@@ -514,8 +553,15 @@ pub fn detect_yolo26_in_image(
     iou_threshold: f32,
 ) -> Result<Yolo26Output, String> {
     let (w, h) = img.dimensions();
-    let rgb = img.to_rgb8();
+    let rgb_cow: Cow<'_, RgbImage> = match img.as_rgb8() {
+        Some(r) => Cow::Borrowed(r),
+        None => Cow::Owned(img.to_rgb8()),
+    };
+    let rgb: &RgbImage = rgb_cow.as_ref();
     let tiles = compute_inference_tiles(w, h);
+
+    // Free any other detector session before allocating this one (single active detector slot)
+    release_other_detectors(variant);
 
     let mut guard = session_mutex(variant)
         .lock()
@@ -527,21 +573,12 @@ pub fn detect_yolo26_in_image(
     let run_tiles_with_session = |sess: &mut Session| -> Result<Vec<Yolo26Detection>, String> {
         let mut all = Vec::new();
         for &(x1, y1, x2, y2) in &tiles {
-            let tile_img = if x1 == 0 && y1 == 0 && x2 == w && y2 == h {
-                rgb.clone()
+            let dets = if x1 == 0 && y1 == 0 && x2 == w && y2 == h {
+                run_single_tile(sess, variant, rgb, x1, y1, w, h, conf_per_class)?
             } else {
-                image::imageops::crop_imm(&rgb, x1, y1, x2 - x1, y2 - y1).to_image()
+                let tile_img = image::imageops::crop_imm(rgb, x1, y1, x2 - x1, y2 - y1).to_image();
+                run_single_tile(sess, variant, &tile_img, x1, y1, w, h, conf_per_class)?
             };
-            let dets = run_single_tile(
-                sess,
-                variant,
-                &tile_img,
-                x1,
-                y1,
-                w,
-                h,
-                conf_per_class,
-            )?;
             all.extend(dets);
         }
         Ok(all)
@@ -646,7 +683,11 @@ pub fn filter_majime_v2_text_free(
         return non_tf;
     }
 
-    let rgb = img.to_rgb8();
+    let rgb_cow: Cow<'_, RgbImage> = match img.as_rgb8() {
+        Some(r) => Cow::Borrowed(r),
+        None => Cow::Owned(img.to_rgb8()),
+    };
+    let rgb: &RgbImage = rgb_cow.as_ref();
 
     for cand in deduped_tf {
         let r = cand.rect;
@@ -670,7 +711,7 @@ pub fn filter_majime_v2_text_free(
         let cy1 = (r.y + r.h + pad).min(img_h);
         let cw = cx1.saturating_sub(cx0).max(1);
         let ch = cy1.saturating_sub(cy0).max(1);
-        let crop = image::imageops::crop_imm(&rgb, cx0, cy0, cw, ch).to_image();
+        let crop = image::imageops::crop_imm(rgb, cx0, cy0, cw, ch).to_image();
 
         let probe = match crate::ai::ppocr::probe_text_crop(&crop) {
             Ok(p) => p,
@@ -1143,114 +1184,66 @@ mod tests {
             .collect();
         files.sort();
         let total_pages = files.len();
-        eprintln!("=== 11-PAGE END-TO-END AUTO-CLEAN BENCHMARK (MajimeV2 + Post-Detection Verification + Clustered LaMa) ===");
+        let pages: Vec<RgbImage> = files
+            .iter()
+            .map(|p| image::open(p).expect("open page").to_rgb8())
+            .collect();
+
+        // Warmup MajimeV2 (simulates background pre-warm after app launch)
+        let tw = std::time::Instant::now();
+        warmup_default_detector();
+        eprintln!("Pre-warm MajimeV2: {:.2}s", tw.elapsed().as_secs_f64());
+
+        eprintln!("=== 11-PAGE PIPELINED ROI AUTO-CLEAN BENCHMARK (GPU Detect || CPU ROI Clean + Clustered LaMa + CatmullRom Thumb) ===");
         let t_all = std::time::Instant::now();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, RgbImage, UnifiedDetectionOutput, u128)>(2);
+        let pages_prod = pages.clone();
+        let prod = std::thread::spawn(move || {
+            for (i, img) in pages_prod.into_iter().enumerate() {
+                let td = std::time::Instant::now();
+                let dyn_img = DynamicImage::ImageRgb8(img);
+                let out = detect_unified("majime_v2", &dyn_img, false, true, false).expect("detect_unified");
+                let dt_det = td.elapsed().as_millis();
+                tx.send((i, dyn_img.into_rgb8(), out, dt_det)).unwrap();
+            }
+        });
+
         let mut sum_detect_ms = 0u128;
-        let mut sum_mask_ms = 0u128;
-        let mut sum_lama_ms = 0u128;
-        let mut sum_patches = 0usize;
-        let mut sum_solid = 0usize;
-        let mut sum_lama_regs = 0usize;
-
-        for (i, path) in files.iter().enumerate() {
-            let t_p = std::time::Instant::now();
-            let img = image::open(path).expect("open page");
-            let mut working = img.to_rgb8();
-            let (w, h) = working.dimensions();
-
-            let td = std::time::Instant::now();
-            let out = detect_unified("majime_v2", &img, false, true, false).expect("detect_unified");
-            let dt_det = td.elapsed().as_millis();
+        let mut sum_clean_ms = 0u128;
+        let mut sum_cleaned = 0usize;
+        for (i, src, out, dt_det) in rx {
             sum_detect_ms += dt_det;
-
-            let tm = std::time::Instant::now();
-            let mut lama_mask = image::GrayImage::new(w, h);
-            let mut lama_rects: Vec<[i32; 4]> = Vec::new();
-            let mut solid_cnt = 0usize;
-            for det in &out.regions {
-                let rect = [det.rect.x as i32, det.rect.y as i32, det.rect.w as i32, det.rect.h as i32];
-                let targets: Vec<[i32; 4]> = if det.text_rects.is_empty() {
-                    vec![rect]
-                } else {
-                    det.text_rects
-                        .iter()
-                        .map(|r| [r.x as i32, r.y as i32, r.w as i32, r.h as i32])
-                        .collect()
-                };
-                let mut mask = image::GrayImage::new(w, h);
-                let mut safe = image::GrayImage::new(w, h);
-                let mut enc = true;
-                for &tr in &targets {
-                    let (m, s, e) = crate::server::clean_routes::build_rect_text_mask_with_info(&working, tr);
-                    enc = enc && e;
-                    for (dst, &src) in mask.as_mut().iter_mut().zip(m.as_raw().iter()) {
-                        if src > 0 { *dst = 255; }
-                    }
-                    for (dst, &src) in safe.as_mut().iter_mut().zip(s.as_raw().iter()) {
-                        if src > 0 { *dst = 255; }
-                    }
-                }
-                if crate::server::clean_routes::count_nonzero(&mask) == 0 {
-                    continue;
-                }
-                let wh = crate::server::white_halo::expand_mask_for_white_halo(
-                    &working,
-                    &mask,
-                    Some(&safe),
-                    enc,
-                    crate::server::white_halo::WhiteHaloConfig {
-                        auto_white_halo: true,
-                        extra_expand: 0,
-                    },
-                );
-                let (med, is_solid) = crate::server::clean_routes::analyze_background_ring(&working, &wh.mask, Some(&safe));
-                if enc || (is_solid && !wh.touches_textured_art) {
-                    let _ = crate::server::clean_routes::apply_solid_fill(&mut working, &wh.mask, med);
-                    solid_cnt += 1;
-                } else {
-                    for (dst, &src) in lama_mask.as_mut().iter_mut().zip(wh.mask.as_raw().iter()) {
-                        if src > 0 { *dst = 255; }
-                    }
-                    lama_rects.push(rect);
-                }
-            }
-            let dt_mask = tm.elapsed().as_millis();
-            sum_mask_ms += dt_mask;
-            sum_solid += solid_cnt;
-            sum_lama_regs += lama_rects.len();
-
-            let tl = std::time::Instant::now();
-            let mut patches = 0usize;
-            if !lama_rects.is_empty() {
-                let (inpainted, _changed, p) = crate::ai::inpaint::inpaint_lama_clusters(&working, &lama_mask, &lama_rects)
-                    .expect("lama clusters");
-                working = inpainted;
-                patches = p;
-            }
-            let dt_lama = tl.elapsed().as_millis();
-            sum_lama_ms += dt_lama;
-            sum_patches += patches;
-
+            let tc = std::time::Instant::now();
+            let res = crate::server::detect_routes::clean_detected_page_roi_fast(
+                &src,
+                src.clone(),
+                out,
+                false,
+                true,
+                "auto",
+                true,
+                0,
+            );
+            let dt_clean = tc.elapsed().as_millis();
+            sum_clean_ms += dt_clean;
+            sum_cleaned += res.cleaned_count;
             eprintln!(
-                "  Page {:2}/{}: total={:4}ms (det={:4}ms, mask={:3}ms, lama={:4}ms) | regions={:2} (solid={:2}, lama_regs={:2} -> {} patches)",
+                "  Page {:2}/{}: det={:4}ms | roi_clean+lama+thumb={:4}ms | regions={:2} cleaned={:2} skipped={:2}",
                 i + 1,
                 total_pages,
-                t_p.elapsed().as_millis(),
                 dt_det,
-                dt_mask,
-                dt_lama,
-                out.regions.len(),
-                solid_cnt,
-                lama_rects.len(),
-                patches
+                dt_clean,
+                res.out.regions.len(),
+                res.cleaned_count,
+                res.skipped_count
             );
         }
+        prod.join().unwrap();
         eprintln!(
-            "=== TOTAL ({total_pages} pages): {:.2}s | detect={:.2}s, mask={:.2}s, lama={:.2}s (solid={sum_solid}, lama_regs={sum_lama_regs} packed into {sum_patches} patches) ===",
+            "=== TOTAL WALL-CLOCK ({total_pages} pages, pipelined warm): {:.2}s (sum_det={:.2}s + sum_clean={:.2}s overlapped, cleaned={sum_cleaned}) ===",
             t_all.elapsed().as_secs_f64(),
             sum_detect_ms as f64 / 1000.0,
-            sum_mask_ms as f64 / 1000.0,
-            sum_lama_ms as f64 / 1000.0
+            sum_clean_ms as f64 / 1000.0
         );
     }
 }
