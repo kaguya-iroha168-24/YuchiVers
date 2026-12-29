@@ -532,11 +532,14 @@ pub(crate) fn build_rect_text_mask_with_info(
     }
     let mut thresh = best_t.clamp(40, 205);
 
-    // Screentone guard: if dark ink exists alongside >=35% light-gray tones (175..=240), cap thresh
+    // Screentone guard + polarity check (supports white/light text on black/dark panels & black bubbles)
     let mut has_dark_ink = false;
     let mut screentone_cnt = 0usize;
     let mut inner_min = 255u8;
     let mut inner_max = 0u8;
+    let mut inner_dark_cnt = 0usize;
+    let mut inner_dark_130_cnt = 0usize;
+    let mut inner_midtone_cnt = 0usize;
     for y in ry0..ry1 {
         let row = y * rw;
         for x in rx0..rx1 {
@@ -550,13 +553,22 @@ pub(crate) fn build_rect_text_mask_with_info(
             if g < 140 {
                 has_dark_ink = true;
             }
+            if g < 95 {
+                inner_dark_cnt += 1;
+            }
+            if g < 130 {
+                inner_dark_130_cnt += 1;
+            }
+            if (85..=165).contains(&g) {
+                inner_midtone_cnt += 1;
+            }
             if (175..=240).contains(&g) {
                 screentone_cnt += 1;
             }
         }
     }
-    // If inner region is already uniform/clean (no dark contrast), do not invent any mask!
-    if inner_max.saturating_sub(inner_min) < 24 && inner_min >= 185 {
+    // If inner region is already uniform/clean (solid light paper OR solid dark panel), do not invent any mask!
+    if inner_max.saturating_sub(inner_min) < 24 && (inner_min >= 185 || inner_max <= 70) {
         for y in by0..by1 {
             for x in bx0..bx1 {
                 safe_mask.put_pixel(x as u32, y as u32, Luma([255]));
@@ -564,11 +576,137 @@ pub(crate) fn build_rect_text_mask_with_info(
         }
         return (full_mask, safe_mask, false);
     }
-    if has_dark_ink && (screentone_cnt as f32 / (bw * bh).max(1) as f32) >= 0.35 {
-        thresh = thresh.min(165);
-    }
 
-    let ink: Vec<u8> = gray.iter().map(|&g| if g <= thresh { 255 } else { 0 }).collect();
+    // Measure immediate outer ring (1..=5px outside box) and inner core to detect light text on dark backgrounds
+    let r_pad = 5usize;
+    let ox0 = rx0.saturating_sub(r_pad);
+    let oy0 = ry0.saturating_sub(r_pad);
+    let ox1 = (rx1 + r_pad).min(rw);
+    let oy1 = (ry1 + r_pad).min(rh);
+    let mut ring_total = 0usize;
+    let mut ring_dark = 0usize;
+    let mut ring_dark_130 = 0usize;
+    let mut ring_sum = 0u64;
+    for y in oy0..oy1 {
+        let row = y * rw;
+        for x in ox0..ox1 {
+            if x >= rx0 && x < rx1 && y >= ry0 && y < ry1 {
+                continue;
+            }
+            let g = gray[row + x];
+            ring_total += 1;
+            ring_sum += g as u64;
+            if g < 95 {
+                ring_dark += 1;
+            }
+            if g < 130 {
+                ring_dark_130 += 1;
+            }
+        }
+    }
+    let inset_x = if bw >= 12 { (bw as f32 * 0.15) as usize } else { 0 };
+    let inset_y = if bh >= 12 { (bh as f32 * 0.15) as usize } else { 0 };
+    let mut core_total = 0usize;
+    let mut core_dark = 0usize;
+    let mut core_bright = 0usize;
+    for y in (ry0 + inset_y)..(ry1.saturating_sub(inset_y).max(ry0 + inset_y + 1).min(ry1)) {
+        let row = y * rw;
+        for x in (rx0 + inset_x)..(rx1.saturating_sub(inset_x).max(rx0 + inset_x + 1).min(rx1)) {
+            core_total += 1;
+            let g = gray[row + x];
+            if g < 85 {
+                core_dark += 1;
+            }
+            if g >= 175 {
+                core_bright += 1;
+            }
+        }
+    }
+    let inner_area = (bw * bh).max(1) as f32;
+    let inner_dark_frac = inner_dark_cnt as f32 / inner_area;
+    let inner_dark_130_frac = inner_dark_130_cnt as f32 / inner_area;
+    let outer_ring_dark_frac = if ring_total > 0 {
+        ring_dark as f32 / ring_total as f32
+    } else {
+        inner_dark_frac
+    };
+    let outer_ring_dark_130_frac = if ring_total > 0 {
+        ring_dark_130 as f32 / ring_total as f32
+    } else {
+        inner_dark_130_frac
+    };
+    let outer_ring_mean = if ring_total > 0 {
+        ring_sum as f32 / ring_total as f32
+    } else {
+        255.0
+    };
+    let core_dark_frac = core_dark as f32 / core_total.max(1) as f32;
+    let core_bright_frac = core_bright as f32 / core_total.max(1) as f32;
+
+    let is_inverted = (outer_ring_dark_frac >= 0.60
+        && inner_dark_frac >= 0.45
+        && inner_max >= 165
+        && inner_max.saturating_sub(inner_min) >= 48)
+        || (outer_ring_dark_130_frac >= 0.75
+            && outer_ring_mean <= 105.0
+            && inner_dark_130_frac >= 0.50
+            && inner_max >= 190
+            && inner_max.saturating_sub(inner_min) >= 80)
+        || (core_dark_frac >= 0.62
+            && core_bright_frac >= 0.015
+            && core_bright_frac <= 0.42
+            && inner_max >= 180
+            && inner_max.saturating_sub(inner_min) >= 64);
+
+    let (work_gray, work_thresh): (Vec<u8>, u8) = if is_inverted {
+        let inv: Vec<u8> = gray.iter().map(|&g| 255u8.saturating_sub(g)).collect();
+        // Midpoint Otsu on inverted ROI cleanly splits bright glyphs from dark/charcoal background
+        let mut ihist = [0u64; 256];
+        for &v in &inv {
+            ihist[v as usize] += 1;
+        }
+        let itotal = inv.len() as f64;
+        let isum_all: f64 = ihist.iter().enumerate().map(|(i, &c)| i as f64 * c as f64).sum();
+        let (mut isum_b, mut iw_b, mut imax_var) = (0.0f64, 0.0f64, -1.0f64);
+        let (mut first_t, mut last_t) = (127u8, 127u8);
+        for (t, &c) in ihist.iter().enumerate() {
+            iw_b += c as f64;
+            if iw_b <= 0.0 {
+                continue;
+            }
+            let iw_f = itotal - iw_b;
+            if iw_f <= 0.0 {
+                break;
+            }
+            isum_b += t as f64 * c as f64;
+            let diff = (isum_b / iw_b) - ((isum_all - isum_b) / iw_f);
+            let var = iw_b * iw_f * diff * diff;
+            if var > imax_var + 1e-6 {
+                imax_var = var;
+                first_t = t as u8;
+                last_t = t as u8;
+            } else if (var - imax_var).abs() <= 1e-6 {
+                last_t = t as u8;
+            }
+        }
+        let mut inv_t = ((((first_t as u16) + (last_t as u16)) / 2) as u8).clamp(65, 185);
+        // Dark-screentone guard: when dark mid-gray texture (85..=165) occupies >=25% of the box
+        // alongside crisp bright white text, cap inverted threshold so dark halftone dots stay background!
+        if inner_max >= 190 && (inner_midtone_cnt as f32 / inner_area) >= 0.25 {
+            inv_t = inv_t.min(90);
+        }
+        (inv, inv_t)
+    } else {
+        if has_dark_ink && (screentone_cnt as f32 / (bw * bh).max(1) as f32) >= 0.35 {
+            thresh = thresh.min(165);
+        }
+        (gray, thresh)
+    };
+
+    let ink: Vec<u8> = work_gray
+        .iter()
+        .map(|&g| if g <= work_thresh { 255 } else { 0 })
+        .collect();
     let (labels, stats) = connected_components_8(&ink, rw, rh);
     if stats.len() <= 1 {
         return (full_mask, safe_mask, false);
@@ -614,7 +752,7 @@ pub(crate) fn build_rect_text_mask_with_info(
         .map(|&l| if l > 0 && structural[l as usize] { 255 } else { 0 })
         .collect();
 
-    let safe_interior = enclosed_bubble_interior(&gray, rw, rh, rx0, ry0, rx1, ry1, thresh);
+    let safe_interior = enclosed_bubble_interior(&work_gray, rw, rh, rx0, ry0, rx1, ry1, work_thresh);
 
     let (safe_local, struct_buf) = if let Some(ref si) = safe_interior {
         let wall_struct: Vec<u8> = struct_mask
@@ -853,6 +991,13 @@ pub(crate) fn analyze_background_ring(
     let mut bright_gs = Vec::new();
     let mut bright_bs = Vec::new();
     let mut bright_lumas = Vec::new();
+    let mut dark_rs = Vec::new();
+    let mut dark_gs = Vec::new();
+    let mut dark_bs = Vec::new();
+    let mut dark_lumas = Vec::new();
+    let mut deep_dark_rs = Vec::new();
+    let mut deep_dark_gs = Vec::new();
+    let mut deep_dark_bs = Vec::new();
 
     for ly in 0..rh {
         let gy = (y0 + ly) as u32;
@@ -879,15 +1024,59 @@ pub(crate) fn analyze_background_ring(
                         bright_bs.push(p[2]);
                         bright_lumas.push(luma);
                     }
+                } else if luma <= 95 {
+                    dark_rs.push(p[0]);
+                    dark_gs.push(p[1]);
+                    dark_bs.push(p[2]);
+                    dark_lumas.push(luma);
+                    if p[0] <= 75 && p[1] <= 75 && p[2] <= 75 {
+                        deep_dark_rs.push(p[0]);
+                        deep_dark_gs.push(p[1]);
+                        deep_dark_bs.push(p[2]);
+                    }
                 }
             }
         }
     }
+
+    let light_fraction = rs.len() as f32 / total_vicinity.max(1) as f32;
+    let dark_fraction = dark_rs.len() as f32 / total_vicinity.max(1) as f32;
+
+    // Uniform dark/black background (e.g. white text on solid black panel, black gutter, or black speech bubble)
+    if dark_fraction > light_fraction && dark_fraction >= 0.65 && dark_rs.len() >= 12 {
+        let (mut dr, mut dg, mut db) = if deep_dark_rs.len() >= 12 {
+            (deep_dark_rs, deep_dark_gs, deep_dark_bs)
+        } else {
+            (dark_rs, dark_gs, dark_bs)
+        };
+        dr.sort_unstable();
+        dg.sort_unstable();
+        db.sort_unstable();
+        dark_lumas.sort_unstable();
+        let mid = dr.len() / 2;
+        let mut med = [dr[mid], dg[mid], db[mid]];
+        let med_dark = dark_lumas[dark_lumas.len() / 2] as f32;
+        let spread = if dr.len() >= 5 {
+            let p5 = dr.len() * 5 / 100;
+            let p95 = (dr.len() * 95 / 100).min(dr.len() - 1);
+            let sr_d = dr[p95].saturating_sub(dr[p5]);
+            let sg_d = dg[p95].saturating_sub(dg[p5]);
+            let sb_d = db[p95].saturating_sub(db[p5]);
+            sr_d.max(sg_d).max(sb_d) as f32
+        } else {
+            0.0
+        };
+        let is_uniform_dark = spread <= 45.0
+            && (dark_fraction >= 0.78 || (dark_fraction >= 0.65 && med_dark <= 30.0));
+        if med[0] <= 12 && med[1] <= 12 && med[2] <= 12 {
+            med = [0, 0, 0];
+        }
+        return (med, is_uniform_dark);
+    }
+
     if rs.is_empty() {
         return ([255, 255, 255], false);
     }
-
-    let light_fraction = rs.len() as f32 / total_vicinity.max(1) as f32;
     let (mut sr, mut sg, mut sb) = if !bright_rs.is_empty() {
         (bright_rs, bright_gs, bright_bs)
     } else {
@@ -954,6 +1143,9 @@ pub(crate) fn prepare_lama_text_mask(
     let mut hist = [0u64; 256];
     let mut has_dark = false;
     let mut tone_cnt = 0usize;
+    let mut inner_dark_130_cnt = 0usize;
+    let mut inner_midtone_cnt = 0usize;
+    let mut inner_max = 0u8;
     for y in y0..y1 {
         for x in x0..x1 {
             let p = working.get_pixel(x as u32, y as u32).0;
@@ -964,6 +1156,15 @@ pub(crate) fn prepare_lama_text_mask(
             if g < 140 {
                 has_dark = true;
             }
+            if g < 130 {
+                inner_dark_130_cnt += 1;
+            }
+            if (85..=165).contains(&g) {
+                inner_midtone_cnt += 1;
+            }
+            if g > inner_max {
+                inner_max = g;
+            }
             if (175..=240).contains(&g) {
                 tone_cnt += 1;
             }
@@ -971,9 +1172,42 @@ pub(crate) fn prepare_lama_text_mask(
         }
     }
 
+    // Measure outer ring brightness first so white text on dark textured artwork uses inverted ink polarity
+    let mut ring_vals = Vec::new();
+    let mut ring_sum = 0u64;
+    let rx0 = x0.saturating_sub(12);
+    let ry0 = y0.saturating_sub(12);
+    let rx1 = (x1 + 12).min(img_w as usize);
+    let ry1 = (y1 + 12).min(img_h as usize);
+    for y in ry0..ry1 {
+        for x in rx0..rx1 {
+            if x >= x0 && x < x1 && y >= y0 && y < y1 {
+                continue;
+            }
+            let p = working.get_pixel(x as u32, y as u32).0;
+            let g = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) as u8;
+            ring_sum += g as u64;
+            ring_vals.push(g);
+        }
+    }
+    let outer_med = if !ring_vals.is_empty() {
+        ring_vals.sort_unstable();
+        ring_vals[ring_vals.len() / 2] as f32
+    } else {
+        255.0
+    };
+    let outer_mean = if !ring_vals.is_empty() {
+        ring_sum as f32 / ring_vals.len() as f32
+    } else {
+        255.0
+    };
+    let is_inverted = (outer_med < 95.0 || outer_mean <= 105.0)
+        && (inner_dark_130_cnt as f32 / (w * h).max(1) as f32) >= 0.45
+        && inner_max >= 165;
+
     let total = (w * h) as f64;
     let sum_all: f64 = hist.iter().enumerate().map(|(i, &c)| i as f64 * c as f64).sum();
-    let (mut sum_b, mut w_b, mut max_var, mut best_t) = (0.0f64, 0.0f64, -1.0f64, 145u8);
+    let (mut sum_b, mut w_b, mut max_var, mut first_t, mut last_t) = (0.0f64, 0.0f64, -1.0f64, 145u8, 145u8);
     for (t, &c) in hist.iter().enumerate() {
         w_b += c as f64;
         if w_b <= 0.0 {
@@ -986,17 +1220,32 @@ pub(crate) fn prepare_lama_text_mask(
         sum_b += t as f64 * c as f64;
         let diff = (sum_b / w_b) - ((sum_all - sum_b) / w_f);
         let var = w_b * w_f * diff * diff;
-        if var > max_var {
+        if var > max_var + 1e-6 {
             max_var = var;
-            best_t = t as u8;
+            first_t = t as u8;
+            last_t = t as u8;
+        } else if (var - max_var).abs() <= 1e-6 {
+            last_t = t as u8;
         }
     }
-    let mut thresh = best_t.clamp(50, 195);
-    if has_dark && (tone_cnt as f32 / (w * h).max(1) as f32) >= 0.35 {
+    let mut thresh = if is_inverted {
+        let mut t = ((((first_t as u16) + (last_t as u16)) / 2) as u8).clamp(80, 195);
+        if inner_max >= 190 && (inner_midtone_cnt as f32 / (w * h).max(1) as f32) >= 0.25 {
+            t = t.max(165);
+        }
+        t
+    } else {
+        first_t.clamp(50, 195)
+    };
+    if !is_inverted && has_dark && (tone_cnt as f32 / (w * h).max(1) as f32) >= 0.35 {
         thresh = thresh.min(165);
     }
 
-    let ink: Vec<u8> = inner.iter().map(|&g| if g <= thresh { 255 } else { 0 }).collect();
+    let ink: Vec<u8> = if is_inverted {
+        inner.iter().map(|&g| if g >= thresh { 255 } else { 0 }).collect()
+    } else {
+        inner.iter().map(|&g| if g <= thresh { 255 } else { 0 }).collect()
+    };
     if !ink.iter().any(|&v| v > 0) {
         return full;
     }
@@ -1004,28 +1253,7 @@ pub(crate) fn prepare_lama_text_mask(
     let mut local = morph_box_dilate(&ink, w, h, 4);
 
     // Detect bright white stroke outlines hugging dark SFX lettering over halftone/art
-    let mut ring_vals = Vec::new();
-    let rx0 = x0.saturating_sub(12);
-    let ry0 = y0.saturating_sub(12);
-    let rx1 = (x1 + 12).min(img_w as usize);
-    let ry1 = (y1 + 12).min(img_h as usize);
-    for y in ry0..ry1 {
-        for x in rx0..rx1 {
-            if x >= x0 && x < x1 && y >= y0 && y < y1 {
-                continue;
-            }
-            let p = working.get_pixel(x as u32, y as u32).0;
-            let g = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) as u8;
-            ring_vals.push(g);
-        }
-    }
-    let outer_med = if !ring_vals.is_empty() {
-        ring_vals.sort_unstable();
-        ring_vals[ring_vals.len() / 2] as f32
-    } else {
-        255.0
-    };
-    if outer_med < 238.0 {
+    if !is_inverted && outer_med < 238.0 {
         let near_ink = morph_box_dilate(&ink, w, h, 9);
         let white_halo: Vec<u8> = inner
             .iter()
@@ -1946,4 +2174,141 @@ pub(crate) async fn healing_warmup(State(st): State<ServerState>, headers: Heade
     }
     let available = find_lama_model_path().is_ok();
     Json(json!({ "ok": true, "available": available, "engine": "lama_onnx_rust" })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_white_text_on_solid_black_panel_near_white_border() {
+        // Reproduces user screenshot: white panel above y=36, pure black panel below y=36,
+        // with vertical white Japanese-like text strokes at x=50..110, y=44..140.
+        let (w, h) = (180u32, 180u32);
+        let mut img = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
+        for y in 0..36 {
+            for x in 0..w {
+                img.put_pixel(x, y, Rgb([255, 255, 255]));
+            }
+        }
+        // Draw 3 vertical columns of white glyphs inside rect [48, 42, 64, 100]
+        let mut glyph_px = 0usize;
+        for col in [58u32, 78, 98] {
+            for row in [52u32, 72, 92, 112] {
+                for dy in 0..10 {
+                    for dx in 0..8 {
+                        if dy < 3 || dy >= 7 || dx < 3 {
+                            img.put_pixel(col + dx, row + dy, Rgb([255, 255, 255]));
+                            glyph_px += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let rect = [48, 42, 64, 100];
+        let (mask, safe, _enc) = build_rect_text_mask_with_info(&img, rect);
+        assert!(
+            count_nonzero(&mask) >= glyph_px,
+            "White text on black panel must be masked (got {} vs {} glyph px)",
+            count_nonzero(&mask),
+            glyph_px
+        );
+        // White panel above y=36 must stay 100% protected!
+        for y in 0..36 {
+            for x in 0..w {
+                assert_eq!(mask.get_pixel(x, y).0[0], 0, "Upper white panel must not be masked at ({x},{y})");
+            }
+        }
+
+        let wh = expand_mask_for_white_halo(
+            &img,
+            &mask,
+            Some(&safe),
+            false,
+            WhiteHaloConfig::default(),
+        );
+        assert!(
+            !wh.touches_textured_art,
+            "Pure solid black panel should use fast solid black fill, not LaMa"
+        );
+        let (med, is_solid) = analyze_background_ring(&img, &wh.mask, Some(&safe));
+        assert!(is_solid, "Solid black background must be recognized as uniform solid");
+        assert_eq!(med, [0, 0, 0], "Sampled fill color must be pure black");
+
+        let changed = apply_solid_fill(&mut img, &wh.mask, med);
+        assert!(changed >= glyph_px);
+        // Every pixel inside the text box is now cleanly wiped to pure black!
+        for y in 42..142 {
+            for x in 48..112 {
+                assert_eq!(img.get_pixel(x, y).0, [0, 0, 0], "Remaining white pixel at ({x},{y})");
+            }
+        }
+        // Re-running on already-cleaned pure black panel produces an empty mask (alreadyProcessed)
+        let (mask2, _, _) = build_rect_text_mask_with_info(&img, rect);
+        assert_eq!(count_nonzero(&mask2), 0, "Already-cleaned solid black panel must not invent a new mask");
+    }
+
+    #[test]
+    fn cleans_white_text_inside_enclosed_black_bubble_on_white_page() {
+        let (w, h) = (180u32, 180u32);
+        let mut img = RgbImage::from_pixel(w, h, Rgb([255, 255, 255]));
+        // Draw solid black oval bubble centered at (90, 90), rx=44, ry=54
+        for y in 0..h {
+            for x in 0..w {
+                let dx = (x as f32 - 90.0) / 44.0;
+                let dy = (y as f32 - 90.0) / 54.0;
+                if dx * dx + dy * dy <= 1.0 {
+                    img.put_pixel(x, y, Rgb([8, 8, 8]));
+                }
+            }
+        }
+        // White text inside black bubble
+        for y in 65..115 {
+            for x in 76..104 {
+                if (y % 12 < 4) || (x >= 87 && x <= 91) {
+                    img.put_pixel(x, y, Rgb([250, 250, 250]));
+                }
+            }
+        }
+        let rect = [46, 36, 88, 108];
+        let (mask, safe, enc) = build_rect_text_mask_with_info(&img, rect);
+        assert!(count_nonzero(&mask) > 200, "White text inside black bubble must be masked");
+        assert!(enc, "Enclosed black speech bubble should be recognized as enclosed uniform bubble");
+        // Exterior white page must remain untouched
+        assert_eq!(mask.get_pixel(20, 90).0[0], 0);
+        let (med, is_solid) = analyze_background_ring(&img, &mask, Some(&safe));
+        assert!(is_solid);
+        assert_eq!(med, [0, 0, 0]);
+        apply_solid_fill(&mut img, &mask, med);
+        assert_eq!(img.get_pixel(89, 89).0, [0, 0, 0]);
+        assert_eq!(img.get_pixel(20, 90).0, [255, 255, 255]);
+    }
+
+    #[test]
+    fn dark_textured_background_routes_white_text_to_lama() {
+        let (w, h) = (160u32, 160u32);
+        let mut img = RgbImage::from_pixel(w, h, Rgb([20, 20, 20]));
+        // High-contrast dark screentone / shaded hair texture (alternating 10 and 115)
+        for y in 0..h {
+            for x in 0..w {
+                let v = if ((x / 2) + (y / 2)) % 2 == 0 { 12u8 } else { 112u8 };
+                img.put_pixel(x, y, Rgb([v, v, v]));
+            }
+        }
+        for y in 50..110 {
+            for x in 60..100 {
+                if (y % 14 < 5) || (x >= 77 && x <= 82) {
+                    img.put_pixel(x, y, Rgb([250, 250, 250]));
+                }
+            }
+        }
+        let rect = [54, 44, 52, 72];
+        let (mask, safe, enc) = build_rect_text_mask_with_info(&img, rect);
+        assert!(!enc);
+        assert!(count_nonzero(&mask) > 150, "White text on dark texture must be masked");
+        let (_med, is_solid) = analyze_background_ring(&img, &mask, Some(&safe));
+        assert!(!is_solid, "Dark textured background must route to LaMa rather than solid fill");
+        let lama_m = prepare_lama_text_mask(&img, rect, Some(&safe));
+        assert!(count_nonzero(&lama_m) > 150, "LaMa mask must capture inverted white text strokes");
+    }
 }

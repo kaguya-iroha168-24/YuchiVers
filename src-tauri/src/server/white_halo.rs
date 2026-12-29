@@ -259,6 +259,62 @@ pub(crate) fn expand_mask_for_white_halo(
         }
     }
 
+    // Fast path for inverted light/white text sitting on a uniform solid dark/black background
+    // (e.g. white narration on a pure black panel or black gutter): there is NO white-outline halo
+    // around dark ink, and pure black must NOT trigger LaMa as "textured artwork".
+    {
+        let mut base_cnt = 0usize;
+        let mut base_bright = 0usize;
+        for i in 0..(rw * rh) {
+            if base_local[i] > 0 {
+                base_cnt += 1;
+                if gray[i] >= 150 {
+                    base_bright += 1;
+                }
+            }
+        }
+        if base_cnt > 0 && (base_bright as f32 / base_cnt as f32) >= 0.30 {
+            let ring_dil = box_dilate_local(&base_local, rw, rh, 4);
+            let mut ring_vals: Vec<u8> = Vec::with_capacity(256);
+            let mut dark_cnt = 0usize;
+            for i in 0..(rw * rh) {
+                if ring_dil[i] > 0 && base_local[i] == 0 && safe_local[i] > 0 {
+                    let g = gray[i];
+                    ring_vals.push(g);
+                    if g <= 60 {
+                        dark_cnt += 1;
+                    }
+                }
+            }
+            if ring_vals.len() >= 16 && (dark_cnt as f32 / ring_vals.len() as f32) >= 0.75 {
+                ring_vals.sort_unstable();
+                let p5 = ring_vals[ring_vals.len() * 5 / 100];
+                let p95 = ring_vals[(ring_vals.len() * 95 / 100).min(ring_vals.len() - 1)];
+                if p95.saturating_sub(p5) <= 40 {
+                    let mut out = base_mask.clone();
+                    if extra > 0 {
+                        let expanded = box_dilate_local(&base_local, rw, rh, extra);
+                        for ly in 0..rh {
+                            let gy = (y0 + ly) as u32;
+                            let l_row = ly * rw;
+                            for lx in 0..rw {
+                                let idx = l_row + lx;
+                                if expanded[idx] > 0 && safe_local[idx] > 0 {
+                                    out.put_pixel((x0 + lx) as u32, gy, Luma([255]));
+                                }
+                            }
+                        }
+                    }
+                    return WhiteHaloResult {
+                        mask: out,
+                        halo_pixels: 0,
+                        touches_textured_art: false,
+                    };
+                }
+            }
+        }
+    }
+
     // Build broad screentone / shaded artwork support map outside the immediate masked ink.
     // Using a 5x5 local mean merges fine manga halftone dots (~100-180 + white dot gaps)
     // into a continuous ~150-225 tone region while pure white paper stays >= 244.
