@@ -7,20 +7,24 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Cpu,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   FileArchive,
   FileText,
+  Languages,
   Layers,
   Loader2,
   MoreHorizontal,
+  Palette,
   Pencil,
   RefreshCw,
   Search,
   SlidersHorizontal,
   Trash2,
+  Type,
   Upload,
   X,
 } from 'lucide-react';
@@ -251,12 +255,12 @@ const UI_LANGUAGE_OPTIONS: ReadonlyArray<{ value: 'id' | 'en' | 'ja'; label: str
   { value: 'ja', label: '日本語' },
 ];
 
-const JUMP_BAR_ITEMS: ReadonlyArray<{ id: SettingsSectionId; label: string; anchorId: string }> = [
-  { id: 'translation', label: 'Terjemahan', anchorId: 'section-translation' },
-  { id: 'engine', label: 'Engine', anchorId: 'section-engine' },
-  { id: 'fonts', label: 'Font komik', anchorId: 'section-fonts' },
-  { id: 'display', label: 'Tampilan', anchorId: 'section-display' },
-  { id: 'advanced', label: 'Lanjutan', anchorId: 'section-advanced' },
+const JUMP_BAR_ITEMS: ReadonlyArray<{ id: SettingsSectionId; label: string; subtitle: string; anchorId: string }> = [
+  { id: 'translation', label: 'Terjemahan', subtitle: 'Penyedia AI, kunci API, model, gaya bahasa, dan uji cepat', anchorId: 'section-translation' },
+  { id: 'engine', label: 'Engine & AI', subtitle: 'Detektor balon, inpainting lokal, akselerasi GPU, dan model', anchorId: 'section-engine' },
+  { id: 'fonts', label: 'Font Komik', subtitle: 'Font default, slot preset tipografi 1–5, dan impor font lokal', anchorId: 'section-fonts' },
+  { id: 'display', label: 'Tampilan', subtitle: 'Tema, format & folder ekspor, bahasa UI, dan Auto-Save', anchorId: 'section-display' },
+  { id: 'advanced', label: 'Lanjutan', subtitle: 'Auto-Fit default, pintasan keyboard, cache lokal, dan versi', anchorId: 'section-advanced' },
 ];
 
 const DEFAULT_FONTS = [
@@ -889,7 +893,7 @@ export function PreferencesDialog(props: {
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(resolvedInitialSection);
   const [flashedSection, setFlashedSection] = useState<SettingsSectionId | null>(null);
   const [modelsOpen, setModelsOpen] = useState(() => resolvedInitialSection === 'engine');
-  const [advancedOpen, setAdvancedOpen] = useState(() => resolvedInitialSection === 'advanced');
+  const [advancedOpen, setAdvancedOpen] = useState(true);
   const [activeSubDialog, setActiveSubDialog] = useState<null | 'prompt' | 'shortcuts'>(null);
   const [appVersion, setAppVersion] = useState<string>(FALLBACK_APP_VERSION);
   const [changelogOpen, setChangelogOpen] = useState(false);
@@ -912,7 +916,7 @@ export function PreferencesDialog(props: {
   }, []);
 
   useEffect(() => {
-    if (!advancedOpen || !props.api) return;
+    if ((activeSection !== 'advanced' && !advancedOpen) || !props.api) return;
     let cancelled = false;
     void props.api
       .getSystemCache()
@@ -923,7 +927,7 @@ export function PreferencesDialog(props: {
     return () => {
       cancelled = true;
     };
-  }, [advancedOpen, props.api]);
+  }, [activeSection, advancedOpen, props.api]);
 
   const handleClearCache = async () => {
     if (!props.api || cacheBusy) return;
@@ -974,7 +978,6 @@ export function PreferencesDialog(props: {
   const jumpBarRef = useRef<HTMLElement>(null);
   const verifySeqRef = useRef(0);
   const userEditedTranslateRef = useRef(false);
-  const programmaticScrollUntilRef = useRef(0);
   const cancelScrollRef = useRef<(() => void) | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const downloadTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -999,30 +1002,26 @@ export function PreferencesDialog(props: {
     sectionId: SettingsSectionId,
     options: { focusFirstControl?: boolean; highlight?: boolean; instant?: boolean } = {},
   ) => {
-    const body = bodyRef.current;
-    const anchor = JUMP_BAR_ITEMS.find(item => item.id === sectionId)?.anchorId;
-    const targetEl = anchor ? dialogRef.current?.querySelector<HTMLElement>(`#${anchor}`) : null;
+    setOpenPopover(null);
+    setPopoverAnchorEl(null);
     setActiveSection(sectionId);
-    if (body && targetEl) {
+    if (sectionId === 'advanced') setAdvancedOpen(true);
+    if (bodyRef.current) {
       cancelScrollRef.current?.();
-      const targetTop =
-        sectionId === 'translation'
-          ? 0
-          : Math.max(0, targetEl.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 12);
-      const duration = options.instant ? 0 : 200;
-      programmaticScrollUntilRef.current = Date.now() + (duration > 0 ? 280 : 80);
-      cancelScrollRef.current = scrollBodyTo(body, targetTop, duration);
+      cancelScrollRef.current = scrollBodyTo(bodyRef.current, 0, options.instant ? 0 : 0);
     }
     if (options.highlight) {
       triggerSectionFlash(sectionId);
     }
     if (options.focusFirstControl) {
-      const firstControl = dialogRef.current?.querySelector<HTMLElement>(
-        `[data-section-first-control="${sectionId}"]:not(:disabled)`,
-      );
-      if (firstControl) {
-        firstControl.focus({ preventScroll: true });
-      }
+      requestAnimationFrame(() => {
+        const firstControl = dialogRef.current?.querySelector<HTMLElement>(
+          `[data-section-first-control="${sectionId}"]:not(:disabled)`,
+        );
+        if (firstControl) {
+          firstControl.focus({ preventScroll: true });
+        }
+      });
     }
   };
 
@@ -1043,7 +1042,7 @@ export function PreferencesDialog(props: {
         ? requestAnimationFrame(() => {
             scrollToSectionRef.current(resolvedInitialSection, {
               focusFirstControl: true,
-              highlight: true,
+              highlight: false,
             });
           })
         : null;
@@ -1061,74 +1060,7 @@ export function PreferencesDialog(props: {
     };
   }, []);
 
-  // Scroll-spy via IntersectionObserver on all 5 sections
-  useEffect(() => {
-    const body = bodyRef.current;
-    if (!body) return;
-    const sectionEls = JUMP_BAR_ITEMS.map(item => ({
-      id: item.id,
-      el: dialogRef.current?.querySelector<HTMLElement>(`#${item.anchorId}`) ?? null,
-    })).filter((entry): entry is { id: SettingsSectionId; el: HTMLElement } => Boolean(entry.el));
-    if (!sectionEls.length) return;
-
-    const visibleMap = new Map<SettingsSectionId, number>();
-
-    const updateFromVisibility = () => {
-      if (Date.now() < programmaticScrollUntilRef.current) return;
-      if (body.scrollTop <= 4) {
-        setActiveSection('translation');
-        return;
-      }
-      const nearBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 6;
-      if (nearBottom) {
-        setActiveSection('advanced');
-        return;
-      }
-      const bodyTop = body.getBoundingClientRect().top;
-      let bestId: SettingsSectionId | null = null;
-      let bestDistance = Number.POSITIVE_INFINITY;
-      for (const { id, el } of sectionEls) {
-        const ratio = visibleMap.get(id) ?? 0;
-        if (ratio <= 0) continue;
-        const distance = Math.abs(el.getBoundingClientRect().top - bodyTop - 12);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestId = id;
-        }
-      }
-      if (bestId) setActiveSection(bestId);
-    };
-
-    let observer: IntersectionObserver | null = null;
-    if (typeof IntersectionObserver !== 'undefined') {
-      observer = new IntersectionObserver(
-        entries => {
-          for (const entry of entries) {
-            const matched = sectionEls.find(item => item.el === entry.target);
-            if (matched) {
-              visibleMap.set(matched.id, entry.isIntersecting ? entry.intersectionRatio : 0);
-            }
-          }
-          updateFromVisibility();
-        },
-        {
-          root: body,
-          rootMargin: '-4px 0px -60% 0px',
-          threshold: [0, 0.1, 0.25, 0.5, 0.75, 1],
-        },
-      );
-      for (const { el } of sectionEls) observer.observe(el);
-    }
-
-    const onScroll = () => updateFromVisibility();
-    body.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      observer?.disconnect();
-      body.removeEventListener('scroll', onScroll);
-    };
-  }, []);
-
-  // Keep active jump-bar chip visible when jump bar overflows horizontally
+  // Keep active sidebar/jump item visible when overflowing on compact screens
   useEffect(() => {
     const chip = jumpBarRef.current?.querySelector<HTMLElement>(`[data-jump-section="${activeSection}"]`);
     if (chip && typeof chip.scrollIntoView === 'function') {
@@ -1799,6 +1731,21 @@ export function PreferencesDialog(props: {
   };
 
   const activePromptDisplay = isCustomPrompt ? 'Kustom' : selectedPreset.name;
+  const activeNavMeta = JUMP_BAR_ITEMS.find(item => item.id === activeSection) ?? JUMP_BAR_ITEMS[0];
+  const renderNavIcon = (id: SettingsSectionId) => {
+    switch (id) {
+      case 'translation':
+        return <Languages size={15} strokeWidth={1.65} aria-hidden="true" />;
+      case 'engine':
+        return <Cpu size={15} strokeWidth={1.65} aria-hidden="true" />;
+      case 'fonts':
+        return <Type size={15} strokeWidth={1.65} aria-hidden="true" />;
+      case 'display':
+        return <Palette size={15} strokeWidth={1.65} aria-hidden="true" />;
+      case 'advanced':
+        return <SlidersHorizontal size={15} strokeWidth={1.65} aria-hidden="true" />;
+    }
+  };
 
   return (
     <ModalFrame
@@ -1808,57 +1755,85 @@ export function PreferencesDialog(props: {
       onClose={handleClose}
       className="atelier-settings-modal"
     >
-      <div className="hf-settings-dialog" ref={dialogRef} data-settings-dialog="v2">
-        {/* STICKY HEADER (48px) */}
-        <div className="hf-set-header">
-          <div className="hf-set-header-brand">
-            <MangaCleanLogo size={22} />
-            <h2 id="hf-set-dialog-title" className="hf-set-header-title">
-              Pengaturan
-            </h2>
-          </div>
-          <button
-            type="button"
-            className="hf-set-icon-btn"
-            aria-label="Tutup Pengaturan"
-            onClick={handleClose}
-          >
-            <X size={16} strokeWidth={1.5} />
-          </button>
-        </div>
+      <div className="hf-settings-dialog hf-settings-v3" ref={dialogRef} data-settings-dialog="v3">
+        <div className="hf-set-shell">
+          {/* LEFT MINIMAL NAVIGATION RAIL */}
+          <aside className="hf-set-sidebar" aria-label="Kategori pengaturan">
+            <div className="hf-set-sidebar-brand">
+              <MangaCleanLogo size={20} />
+              <div className="hf-set-sidebar-brand-copy">
+                <h2 id="hf-set-dialog-title" className="hf-set-header-title">
+                  Pengaturan
+                </h2>
+                <span className="hf-set-version-pill">v{appVersion}</span>
+              </div>
+            </div>
 
-        {/* STICKY JUMP BAR (36px section anchor nav — NOT role="tablist") */}
-        <nav className="hf-set-jumpbar" ref={jumpBarRef} aria-label="Navigasi bagian pengaturan">
-          {JUMP_BAR_ITEMS.map(item => {
-            const active = activeSection === item.id;
-            return (
-              <a
-                key={item.id}
-                href={`#${item.anchorId}`}
-                data-jump-section={item.id}
-                className={`hf-set-jump-chip ${active ? 'is-active' : ''}`}
-                aria-current={active ? 'location' : undefined}
-                onClick={event => {
-                  event.preventDefault();
-                  scrollToSection(item.id, { highlight: true });
-                }}
+            <nav className="hf-set-nav" ref={jumpBarRef} role="tablist" aria-orientation="vertical" aria-label="Navigasi bagian pengaturan">
+              {JUMP_BAR_ITEMS.map(item => {
+                const active = activeSection === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-jump-section={item.id}
+                    className={`hf-set-nav-item ${active ? 'is-active' : ''}`}
+                    onClick={() => scrollToSection(item.id, { highlight: false, instant: true })}
+                  >
+                    {renderNavIcon(item.id)}
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="hf-set-sidebar-foot" role="status" aria-live="polite">
+              {dirtyCount > 0 ? (
+                <>
+                  <span className="hf-set-dirty-dot" aria-hidden="true" />
+                  <span className="hf-set-dirty-text">{dirtyCount} belum disimpan</span>
+                </>
+              ) : (
+                <>
+                  <Check size={13} strokeWidth={1.75} className="hf-set-saved-icon" aria-hidden="true" />
+                  <span className="hf-set-saved-text">Tersimpan</span>
+                </>
+              )}
+            </div>
+          </aside>
+
+          {/* RIGHT FOCUSED CONTENT STAGE */}
+          <div className="hf-set-main">
+            <div className="hf-set-header">
+              <div className="hf-set-stage-head">
+                <h3 className="hf-set-stage-title">{activeNavMeta.label}</h3>
+                <span className="hf-set-stage-subtitle">{activeNavMeta.subtitle}</span>
+              </div>
+              <button
+                type="button"
+                className="hf-set-icon-btn"
+                aria-label="Tutup Pengaturan"
+                onClick={handleClose}
               >
-                {item.label}
-              </a>
-            );
-          })}
-        </nav>
+                <X size={16} strokeWidth={1.5} />
+              </button>
+            </div>
 
-        {/* SCROLL BODY (560×640 single-column, sticky header + jump bar + footer) */}
-        <div className="hf-set-body" ref={bodyRef}>
-          {/* SECTION 1 — TERJEMAHAN (100% visible without scroll when opened from top) */}
-          <section id="section-translation" className="hf-set-section" aria-labelledby="set-sec-translation">
-            <h3
-              id="set-sec-translation"
-              className={`hf-set-section-title ${flashedSection === 'translation' ? 'is-highlighted' : ''}`}
-            >
-              Terjemahan
-            </h3>
+            {/* FOCUSED SINGLE-CATEGORY SCROLL BODY (all controls preserved 100%) */}
+            <div className="hf-set-body" ref={bodyRef}>
+              {/* SECTION 1 — TERJEMAHAN */}
+              <section
+                id="section-translation"
+                role="tabpanel"
+                hidden={activeSection !== 'translation'}
+                className="hf-set-section"
+                aria-labelledby="set-sec-translation"
+              >
+                <span id="set-sec-translation" className="sr-only">
+                  Terjemahan
+                </span>
 
             {/* Row 1: Penyedia + Bahasa target */}
             <div className="hf-set-row-split">
@@ -2325,17 +2300,21 @@ export function PreferencesDialog(props: {
             </div>
           </section>
 
-          <hr className="hf-set-divider" />
-
           {/* SECTION 2 — ENGINE (2 equal columns + GPU chip + Kelola model accordion) */}
-          <section id="section-engine" className="hf-set-section" aria-labelledby="set-sec-engine">
+          <section
+            id="section-engine"
+            role="tabpanel"
+            hidden={activeSection !== 'engine'}
+            className="hf-set-section"
+            aria-labelledby="set-sec-engine"
+          >
             <div className="hf-set-section-header">
-              <h3
+              <span
                 id="set-sec-engine"
                 className={`hf-set-section-title ${flashedSection === 'engine' ? 'is-highlighted' : ''}`}
               >
-                Engine
-              </h3>
+                Perangkat &amp; Model Lokal
+              </span>
               <span
                 className={`hf-set-hw-chip ${gpuDetected ? 'is-gpu' : ''}`}
                 title={gpuTooltip}
@@ -2586,16 +2565,17 @@ export function PreferencesDialog(props: {
             </div>
           </section>
 
-          <hr className="hf-set-divider" />
-
-          {/* SECTION 3 — FONT KOMIK (Standalone section moved out of Lanjutan) */}
-          <section id="section-fonts" className="hf-set-section" aria-labelledby="set-sec-fonts">
-            <h3
-              id="set-sec-fonts"
-              className={`hf-set-section-title ${flashedSection === 'fonts' ? 'is-highlighted' : ''}`}
-            >
+          {/* SECTION 3 — FONT KOMIK */}
+          <section
+            id="section-fonts"
+            role="tabpanel"
+            hidden={activeSection !== 'fonts'}
+            className="hf-set-section"
+            aria-labelledby="set-sec-fonts"
+          >
+            <span id="set-sec-fonts" className="sr-only">
               Font komik
-            </h3>
+            </span>
 
             {/* Dropdown Font default (renders font name in its own font) */}
             <div className="hf-set-field" data-settings-popover-root="true">
@@ -2734,16 +2714,17 @@ export function PreferencesDialog(props: {
             </div>
           </section>
 
-          <hr className="hf-set-divider" />
-
-          {/* SECTION 4 — TAMPILAN & EKSPOR (4 uniform 40px rows) */}
-          <section id="section-display" className="hf-set-section" aria-labelledby="set-sec-display">
-            <h3
-              id="set-sec-display"
-              className={`hf-set-section-title ${flashedSection === 'display' ? 'is-highlighted' : ''}`}
-            >
+          {/* SECTION 4 — TAMPILAN & EKSPOR */}
+          <section
+            id="section-display"
+            role="tabpanel"
+            hidden={activeSection !== 'display'}
+            className="hf-set-section"
+            aria-labelledby="set-sec-display"
+          >
+            <span id="set-sec-display" className="sr-only">
               Tampilan &amp; Ekspor
-            </h3>
+            </span>
 
             <div className="hf-set-list-rows">
               {/* Row 1: Tema */}
@@ -2930,55 +2911,19 @@ export function PreferencesDialog(props: {
             </div>
           </section>
 
-          <hr className="hf-set-divider" />
-
-          {/* SECTION 5 — LANJUTAN (Auto-Fit default, Atur pintasan, Tentang) */}
-          <section id="section-advanced" className="hf-set-section hf-set-section-last" aria-label="Pengaturan lanjutan">
-            {!advancedOpen ? (
-              <button
-                type="button"
-                data-section-first-control="advanced"
-                className="hf-set-adv-trigger"
-                aria-expanded={false}
-                onClick={() => setAdvancedOpen(true)}
-              >
-                <span className="hf-set-adv-trigger-left">
-                  <SlidersHorizontal size={16} strokeWidth={1.5} className="hf-set-muted-icon" />
-                  <span className="hf-set-adv-trigger-copy">
-                    <span
-                      id="set-sec-advanced"
-                      className={`hf-set-adv-title ${flashedSection === 'advanced' ? 'is-highlighted' : ''}`}
-                    >
-                      Lanjutan
-                    </span>
-                    <span className="hf-set-adv-hint">
-                      Auto-Fit default, Pintasan keyboard, Tentang YuchiVers
-                    </span>
-                  </span>
-                </span>
-                <ChevronDown size={14} strokeWidth={1.5} className="hf-set-chevron" />
-              </button>
-            ) : (
-              <div className="hf-set-adv-card">
-                <button
-                  type="button"
-                  className="hf-set-adv-card-header"
-                  aria-expanded={true}
-                  onClick={() => setAdvancedOpen(false)}
-                >
-                  <span className="hf-set-adv-trigger-left">
-                    <SlidersHorizontal size={15} strokeWidth={1.5} className="hf-set-muted-icon" />
-                    <span
-                      id="set-sec-advanced"
-                      className={`hf-set-adv-title ${flashedSection === 'advanced' ? 'is-highlighted' : ''}`}
-                    >
-                      Lanjutan
-                    </span>
-                  </span>
-                  <ChevronDown size={16} strokeWidth={1.5} className="hf-set-chevron is-open" />
-                </button>
-
-                <div className="hf-set-adv-body">
+          {/* SECTION 5 — LANJUTAN (Langsung tampil rapi dalam kartu minimalis tanpa accordion tersembunyi) */}
+          <section
+            id="section-advanced"
+            role="tabpanel"
+            hidden={activeSection !== 'advanced'}
+            className="hf-set-section hf-set-section-last"
+            aria-label="Pengaturan lanjutan"
+          >
+            <span id="set-sec-advanced" className="sr-only">
+              Lanjutan
+            </span>
+            <div className="hf-set-adv-card is-flat">
+              <div className="hf-set-adv-body">
                   {/* 1. Auto-Fit default (Neutral ON Toggle) */}
                   <div className="hf-set-adv-row">
                     <div className="hf-set-adv-copy">
@@ -3103,24 +3048,13 @@ export function PreferencesDialog(props: {
                   </div>
                 </div>
               </div>
-            )}
           </section>
         </div>
 
         {/* STICKY FOOTER (52px) */}
         <div className="hf-set-footer">
-          <div className="hf-set-footer-status" role="status" aria-live="polite">
-            {dirtyCount > 0 ? (
-              <>
-                <span className="hf-set-dirty-dot" aria-hidden="true" />
-                <span className="hf-set-dirty-text">{dirtyCount} perubahan belum disimpan</span>
-              </>
-            ) : (
-              <>
-                <Check size={14} strokeWidth={1.5} className="hf-set-saved-icon" aria-hidden="true" />
-                <span className="hf-set-saved-text">Semua perubahan tersimpan</span>
-              </>
-            )}
+          <div className="hf-set-footer-hint">
+            <span className="hf-set-saved-text">Esc untuk tutup · Ctrl+Enter untuk simpan</span>
           </div>
 
           <div className="hf-set-footer-actions">
@@ -3135,7 +3069,7 @@ export function PreferencesDialog(props: {
             </button>
             <button
               type="button"
-              className="hf-set-btn hf-set-btn-primary"
+              className="hf-set-btn hf-set-btn-primary hf-set-btn-crimson"
               disabled={saving || dirtyCount === 0}
               onClick={() => void handleSave()}
             >
@@ -3143,6 +3077,8 @@ export function PreferencesDialog(props: {
               <span>{saving ? 'Menyimpan...' : 'Simpan'}</span>
               <kbd className="hf-set-kbd on-primary">Ctrl+↵</kbd>
             </button>
+          </div>
+        </div>
           </div>
         </div>
       </div>
