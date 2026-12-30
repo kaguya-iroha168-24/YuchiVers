@@ -432,7 +432,7 @@ export function ChapterNavigator({
               className="hf-rail-add"
               onClick={onCollapse}
               aria-label="Sembunyikan panel Pages"
-              title="Sembunyikan panel Pages ([)"
+              title="Sembunyikan panel Pages (Ctrl+B)"
             >
               <PanelLeftClose size={13} strokeWidth={1.6} aria-hidden="true" />
             </button>

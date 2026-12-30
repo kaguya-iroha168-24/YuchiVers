@@ -14,6 +14,7 @@ import {
   EyeOff,
   FileArchive,
   FileText,
+  Info,
   Languages,
   Layers,
   Loader2,
@@ -42,7 +43,7 @@ import {
 } from '../utils/settingsStorage';
 
 export type Density = 'Balanced' | 'Compact' | 'Comfortable';
-export type SettingsSectionId = 'translation' | 'engine' | 'fonts' | 'display' | 'advanced';
+export type SettingsSectionId = 'translation' | 'engine' | 'fonts' | 'display' | 'advanced' | 'about';
 
 export type ApiKeyStatus =
   | { state: 'empty' }
@@ -255,12 +256,13 @@ const UI_LANGUAGE_OPTIONS: ReadonlyArray<{ value: 'id' | 'en' | 'ja'; label: str
   { value: 'ja', label: '日本語' },
 ];
 
-const JUMP_BAR_ITEMS: ReadonlyArray<{ id: SettingsSectionId; label: string; subtitle: string; anchorId: string }> = [
-  { id: 'translation', label: 'Terjemahan', subtitle: 'Penyedia AI, kunci API, model, gaya bahasa, dan uji cepat', anchorId: 'section-translation' },
-  { id: 'engine', label: 'Engine & AI', subtitle: 'Detektor balon, inpainting lokal, akselerasi GPU, dan model', anchorId: 'section-engine' },
-  { id: 'fonts', label: 'Font Komik', subtitle: 'Font default, slot preset tipografi 1–5, dan impor font lokal', anchorId: 'section-fonts' },
-  { id: 'display', label: 'Tampilan', subtitle: 'Tema, format & folder ekspor, bahasa UI, dan Auto-Save', anchorId: 'section-display' },
-  { id: 'advanced', label: 'Lanjutan', subtitle: 'Auto-Fit default, pintasan keyboard, cache lokal, dan versi', anchorId: 'section-advanced' },
+const JUMP_BAR_ITEMS: ReadonlyArray<{ id: SettingsSectionId; label: string; anchorId: string }> = [
+  { id: 'translation', label: 'Terjemahan', anchorId: 'section-translation' },
+  { id: 'engine', label: 'Engine & AI', anchorId: 'section-engine' },
+  { id: 'fonts', label: 'Font Komik', anchorId: 'section-fonts' },
+  { id: 'display', label: 'Tampilan', anchorId: 'section-display' },
+  { id: 'advanced', label: 'Lanjutan', anchorId: 'section-advanced' },
+  { id: 'about', label: 'Tentang', anchorId: 'section-about' },
 ];
 
 const DEFAULT_FONTS = [
@@ -290,7 +292,6 @@ interface ManageableModelSpec {
   id: string;
   name: string;
   category: 'Deteksi' | 'OCR' | 'Inpainting';
-  specMono: string;
   sizeLabel: string;
   telemetryKey?: 'yolo' | 'majime' | 'shimeji' | 'ogkalu' | 'inpainter';
   defaultInstalled: boolean;
@@ -300,9 +301,8 @@ interface ManageableModelSpec {
 const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
   {
     id: 'majime_v2',
-    name: 'MajimeV2 (All-in-One · 3 Kelas)',
+    name: 'MajimeV2',
     category: 'Deteksi',
-    specMono: '95 MB · YOLO26l 1024px (Post-Detection Verification · YuchiVers Labs)',
     sizeLabel: '95 MB',
     telemetryKey: 'majime',
     defaultInstalled: true,
@@ -310,9 +310,8 @@ const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
   },
   {
     id: 'shimeji_v1',
-    name: 'ShimejiV1 (Speech Bubble Only)',
+    name: 'ShimejiV1',
     category: 'Deteksi',
-    specMono: '78 MB · YOLO26m 1024px (High-Precision Bubble · YuchiVers Labs)',
     sizeLabel: '78 MB',
     telemetryKey: 'shimeji',
     defaultInstalled: true,
@@ -320,9 +319,8 @@ const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
   },
   {
     id: 'ogkalu',
-    name: 'Ogkalu ONNX v4 (Ringan)',
+    name: 'Ogkalu ONNX v4',
     category: 'Deteksi',
-    specMono: '11 MB · RT-DETR INT8 · Apache 2.0 (Rust ONNX)',
     sizeLabel: '11 MB',
     telemetryKey: 'ogkalu',
     defaultInstalled: true,
@@ -332,17 +330,15 @@ const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
     id: 'ppocr_v4_en',
     name: 'PP-OCRv4 English',
     category: 'OCR',
-    specMono: '12 MB · DBNet + SVTR (Rust ONNX)',
     sizeLabel: '12 MB',
     defaultInstalled: true,
     requiresGpu: false,
   },
   {
     id: 'windows_ocr',
-    name: 'Windows OCR (JA / EN / Multi)',
+    name: 'Windows OCR',
     category: 'OCR',
-    specMono: 'Built-in · Windows WinRT API',
-    sizeLabel: '0 MB',
+    sizeLabel: 'Built-in',
     defaultInstalled: true,
     requiresGpu: false,
   },
@@ -350,7 +346,6 @@ const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
     id: 'lama',
     name: 'Auto LaMa (ONNX)',
     category: 'Inpainting',
-    specMono: '111 MB · Auto White-Halo + LaMa (Rust ONNX)',
     sizeLabel: '111 MB',
     telemetryKey: 'inpainter',
     defaultInstalled: true,
@@ -360,8 +355,7 @@ const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
     id: 'opencv',
     name: 'Solid / Telea Inpaint',
     category: 'Inpainting',
-    specMono: '0 MB · Native Rust CPU',
-    sizeLabel: '0 MB',
+    sizeLabel: 'Built-in',
     defaultInstalled: true,
     requiresGpu: false,
   },
@@ -373,23 +367,20 @@ const FONT_PREVIEW_ID = 'Saking kagetnya semua, turun hujan deras.';
 const DETECTION_ENGINES = [
   {
     id: 'majime_v2' as const,
-    label: 'MajimeV2 (All-in-One · Default)',
+    label: 'MajimeV2 (Default)',
     status: 'Terpasang' as const,
-    meta: 'Bubble + Teks + Post-Detection Verification · 1024px · 95 MB · YuchiVers Labs',
     sizeLabel: '95 MB',
   },
   {
     id: 'shimeji_v1' as const,
-    label: 'ShimejiV1 (Bubble Mode)',
+    label: 'ShimejiV1 (Bubble)',
     status: 'Terpasang' as const,
-    meta: 'High-Precision Speech Bubble · YOLO26m 1024px · 78 MB · YuchiVers Labs',
     sizeLabel: '78 MB',
   },
   {
     id: 'ogkalu' as const,
-    label: 'Ogkalu (Text Mode · Ringan)',
+    label: 'Ogkalu (Text)',
     status: 'Terpasang' as const,
-    meta: 'Apache 2.0 · Ketat ikuti teks & SFX · 11 MB · Rust ONNX',
     sizeLabel: '11 MB',
   },
 ];
@@ -399,14 +390,12 @@ const INPAINTING_ENGINES = [
     id: 'lama' as const,
     label: 'Auto LaMa (ONNX)',
     status: 'Terpasang' as const,
-    meta: 'Auto White-Halo · 111 MB · Rust ONNX',
     sizeLabel: '111 MB',
   },
   {
     id: 'opencv' as const,
     label: 'Solid / Telea Inpaint',
     status: 'Terpasang' as const,
-    meta: 'Instan · CPU · 0 MB',
     sizeLabel: '0 MB',
   },
 ];
@@ -896,7 +885,6 @@ export function PreferencesDialog(props: {
   const [advancedOpen, setAdvancedOpen] = useState(true);
   const [activeSubDialog, setActiveSubDialog] = useState<null | 'prompt' | 'shortcuts'>(null);
   const [appVersion, setAppVersion] = useState<string>(FALLBACK_APP_VERSION);
-  const [changelogOpen, setChangelogOpen] = useState(false);
   const [cacheInfo, setCacheInfo] = useState<SystemCacheInfo | null>(null);
   const [cacheBusy, setCacheBusy] = useState(false);
   const [cacheNotice, setCacheNotice] = useState('');
@@ -1744,6 +1732,8 @@ export function PreferencesDialog(props: {
         return <Palette size={15} strokeWidth={1.65} aria-hidden="true" />;
       case 'advanced':
         return <SlidersHorizontal size={15} strokeWidth={1.65} aria-hidden="true" />;
+      case 'about':
+        return <Info size={15} strokeWidth={1.65} aria-hidden="true" />;
     }
   };
 
@@ -1809,7 +1799,6 @@ export function PreferencesDialog(props: {
             <div className="hf-set-header">
               <div className="hf-set-stage-head">
                 <h3 className="hf-set-stage-title">{activeNavMeta.label}</h3>
-                <span className="hf-set-stage-subtitle">{activeNavMeta.subtitle}</span>
               </div>
               <button
                 type="button"
@@ -1911,7 +1900,6 @@ export function PreferencesDialog(props: {
                           >
                             <div className="hf-set-popover-item-text">
                               <span className="hf-set-popover-item-title">{opt.label}</span>
-                              <span className="hf-set-popover-item-sub">{opt.sublabel}</span>
                             </div>
                             {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
                           </button>
@@ -2074,7 +2062,6 @@ export function PreferencesDialog(props: {
               </div>
 
               <div className="hf-set-helper-row">
-                <span>Terenkripsi di perangkat ini</span>
                 <a
                   href={PROVIDER_KEY_URLS[activeProvider]}
                   target="_blank"
@@ -2208,9 +2195,6 @@ export function PreferencesDialog(props: {
                           >
                             <div className="hf-set-popover-item-text">
                               <span className="hf-set-popover-item-title">{preset.name}</span>
-                              {preset.sublabel && (
-                                <span className="hf-set-popover-item-sub">{preset.sublabel}</span>
-                              )}
                             </div>
                             {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
                           </button>
@@ -2238,9 +2222,6 @@ export function PreferencesDialog(props: {
                       >
                         <div className="hf-set-popover-item-text">
                           <span className="hf-set-popover-item-title">Kustom</span>
-                          <span className="hf-set-popover-item-sub">
-                            Tulis instruksi gaya bahasa &amp; glosarium sendiri
-                          </span>
                         </div>
                         {isCustomPrompt && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
                       </button>
@@ -2368,7 +2349,6 @@ export function PreferencesDialog(props: {
                           >
                             <div className="hf-set-popover-item-text">
                               <span className="hf-set-popover-item-title">{engine.label}</span>
-                              <span className="hf-set-popover-item-sub is-mono">{engine.meta}</span>
                             </div>
                             {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
                           </button>
@@ -2378,7 +2358,7 @@ export function PreferencesDialog(props: {
                   )}
                 </div>
 
-                {downloadingModelId === activeDetection.id ? (
+                {downloadingModelId === activeDetection.id && (
                   <div className="hf-set-dl-wrap">
                     <div className="hf-set-dl-track">
                       <div className="hf-set-dl-fill" style={{ width: `${Math.min(100, Math.max(0, downloadProgress))}%` }} />
@@ -2387,8 +2367,6 @@ export function PreferencesDialog(props: {
                       Mengunduh {downloadProgress}% · {activeDetection.sizeLabel}
                     </span>
                   </div>
-                ) : (
-                  <span className="hf-set-engine-meta">{activeDetection.meta}</span>
                 )}
               </div>
 
@@ -2434,7 +2412,6 @@ export function PreferencesDialog(props: {
                           >
                             <div className="hf-set-popover-item-text">
                               <span className="hf-set-popover-item-title">{engine.label}</span>
-                              <span className="hf-set-popover-item-sub is-mono">{engine.meta}</span>
                             </div>
                             {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
                           </button>
@@ -2444,7 +2421,7 @@ export function PreferencesDialog(props: {
                   )}
                 </div>
 
-                {downloadingModelId === activeInpainting.id ? (
+                {downloadingModelId === activeInpainting.id && (
                   <div className="hf-set-dl-wrap">
                     <div className="hf-set-dl-track">
                       <div className="hf-set-dl-fill" style={{ width: `${Math.min(100, Math.max(0, downloadProgress))}%` }} />
@@ -2453,16 +2430,14 @@ export function PreferencesDialog(props: {
                       Mengunduh {downloadProgress}% · {activeInpainting.sizeLabel}
                     </span>
                   </div>
-                ) : (
-                  <span className="hf-set-engine-meta">{activeInpainting.meta}</span>
                 )}
               </div>
             </div>
 
             {/* DirectML GPU / CPU acceleration toggle (C10) */}
-            <div className="hf-set-field" style={{ marginTop: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
-                <span className="hf-set-label" style={{ marginBottom: 0 }}>Akselerasi ONNX (LaMa, Ogkalu, PP-OCR)</span>
+            <div className="hf-set-field" style={{ marginTop: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 4 }}>
+                <span className="hf-set-label" style={{ marginBottom: 0 }}>Akselerasi ONNX</span>
                 <span className="hf-set-neutral-chip" title="Execution provider ONNX Runtime yang sedang aktif">
                   {enginePrefs.activeProvider}
                 </span>
@@ -2485,9 +2460,6 @@ export function PreferencesDialog(props: {
                   CPU saja
                 </button>
               </div>
-              <span className="hf-set-engine-meta" style={{ marginTop: 4 }}>
-                Auto GPU memakai DirectX 12 (NVIDIA / AMD / Intel) dan otomatis kembali ke CPU bila driver tidak mendukung.
-              </span>
             </div>
 
             {/* Accordion: Kelola model (deteksi, OCR, inpainting) */}
@@ -2527,9 +2499,9 @@ export function PreferencesDialog(props: {
                               <span className="hf-set-model-name">{spec.name}</span>
                               <span className="hf-set-model-cat">{spec.category}</span>
                             </span>
-                            <span className="hf-set-model-spec">{spec.specMono}</span>
                           </div>
                           <div className="hf-set-model-status">
+                            <span className="hf-set-model-spec">{spec.sizeLabel}</span>
                             {isDownloading ? (
                               <span className="hf-set-model-dl-pct">{downloadProgress}%</span>
                             ) : installed ? (
@@ -2857,12 +2829,7 @@ export function PreferencesDialog(props: {
 
               {/* Row 5: Auto-Save (.yui) interval dropdown */}
               <div className="hf-set-list-row" data-settings-popover-root="true">
-                <div className="hf-set-adv-copy">
-                  <span className="hf-set-row-label">Auto-Save (.yui)</span>
-                  <span className="hf-set-row-desc">
-                    Simpan snapshot pemulihan sesi proyek secara otomatis di latar belakang
-                  </span>
-                </div>
+                <span className="hf-set-row-label">Auto-Save (.yui)</span>
                 <div className="hf-set-dropdown-wrap hf-set-autosave-wrap">
                   <button
                     type="button"
@@ -2911,7 +2878,7 @@ export function PreferencesDialog(props: {
             </div>
           </section>
 
-          {/* SECTION 5 — LANJUTAN (Langsung tampil rapi dalam kartu minimalis tanpa accordion tersembunyi) */}
+          {/* SECTION 5 — LANJUTAN */}
           <section
             id="section-advanced"
             role="tabpanel"
@@ -2926,12 +2893,7 @@ export function PreferencesDialog(props: {
               <div className="hf-set-adv-body">
                   {/* 1. Auto-Fit default (Neutral ON Toggle) */}
                   <div className="hf-set-adv-row">
-                    <div className="hf-set-adv-copy">
-                      <span className="hf-set-row-label">Auto-Fit default</span>
-                      <span className="hf-set-row-desc">
-                        Sesuaikan ukuran teks otomatis agar pas di dalam bubble
-                      </span>
-                    </div>
+                    <span className="hf-set-row-label">Auto-Fit default</span>
                     <button
                       type="button"
                       role="switch"
@@ -2955,12 +2917,7 @@ export function PreferencesDialog(props: {
 
                   {/* 2. Pintasan keyboard -> Sub-dialog 05.1g */}
                   <div className="hf-set-adv-row">
-                    <div className="hf-set-adv-copy">
-                      <span className="hf-set-row-label">Pintasan keyboard</span>
-                      <span className="hf-set-row-desc">
-                        Sesuaikan tombol cepat untuk alat &amp; aksi studio
-                      </span>
-                    </div>
+                    <span className="hf-set-row-label">Pintasan keyboard</span>
                     <button
                       type="button"
                       className="hf-set-btn hf-set-btn-secondary"
@@ -2972,14 +2929,12 @@ export function PreferencesDialog(props: {
 
                   {/* 3. Cache & Penyimpanan */}
                   <div className="hf-set-adv-row">
-                    <div className="hf-set-adv-copy">
+                    <div className="hf-set-cache-meta">
                       <span className="hf-set-row-label">Cache lokal</span>
-                      <span className="hf-set-row-desc">
-                        {cacheInfo
-                          ? `Total ${formatCacheBytes(cacheInfo.totalBytes)} (impor: ${formatCacheBytes(cacheInfo.recentImportsBytes)}, autosave: ${formatCacheBytes(cacheInfo.autosaveBytes)})`
-                          : 'Salinan impor sementara & snapshot autosave'}
-                        {cacheNotice ? ` · ${cacheNotice}` : ''}
+                      <span className="hf-set-cache-size">
+                        {cacheInfo ? formatCacheBytes(cacheInfo.totalBytes) : '—'}
                       </span>
+                      {cacheNotice && <span className="hf-set-saved-text">{cacheNotice}</span>}
                     </div>
                     <button
                       type="button"
@@ -2995,67 +2950,79 @@ export function PreferencesDialog(props: {
                       <span>{cacheBusy ? 'Membersihkan...' : 'Bersihkan cache'}</span>
                     </button>
                   </div>
-
-                  {/* 4. Tentang YuchiVers & Changelog */}
-                  <div className="hf-set-adv-row hf-set-adv-about" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                      <div className="hf-set-adv-copy">
-                        <span className="hf-set-row-label">Tentang YuchiVers</span>
-                        <span className="hf-set-about-meta">
-                          v{appVersion} · by Bagas · Local-first Rust + ONNX
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className="hf-set-btn hf-set-btn-secondary"
-                        aria-expanded={changelogOpen}
-                        onClick={() => setChangelogOpen(v => !v)}
-                      >
-                        <span>{changelogOpen ? 'Tutup changelog' : 'Lihat changelog'}</span>
-                      </button>
-                    </div>
-                    {changelogOpen && (
-                      <div
-                        style={{
-                          padding: '10px 12px',
-                          borderRadius: 8,
-                          background: 'var(--bg-canvas)',
-                          border: '1px solid var(--border-subtle)',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 10,
-                          maxHeight: 220,
-                          overflowY: 'auto',
-                        }}
-                      >
-                        {APP_CHANGELOG.map(rel => (
-                          <div key={rel.version} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>
-                                v{rel.version}
-                              </span>
-                              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{rel.summary}</span>
-                            </div>
-                            <ul style={{ margin: 0, paddingLeft: 16, fontSize: 11, lineHeight: '16px', color: 'var(--text-muted)' }}>
-                              {rel.items.map(item => (
-                                <li key={item}>{item}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
                 </div>
               </div>
+          </section>
+
+          {/* SECTION 6 — TENTANG (Dedicated About + Changelog tab) */}
+          <section
+            id="section-about"
+            role="tabpanel"
+            hidden={activeSection !== 'about'}
+            className="hf-set-section"
+            aria-label="Tentang YuchiVers"
+          >
+            <span id="set-sec-about" className="sr-only">
+              Tentang
+            </span>
+
+            <div className="hf-set-about-hero">
+              <div className="hf-set-about-brand">
+                <MangaCleanLogo size={38} />
+                <div className="hf-set-about-brand-copy">
+                  <div className="hf-set-about-title-row">
+                    <span className="hf-set-about-name">YuchiVers</span>
+                    <span className="hf-set-about-ver">v{appVersion}</span>
+                  </div>
+                  <span className="hf-set-about-sub">by Bagas · YuchiVers Labs</span>
+                </div>
+              </div>
+              <span className={`hf-set-hw-chip ${gpuDetected ? 'is-gpu' : ''}`} title={gpuTooltip}>
+                {gpuDetected && <span className="hf-set-status-dot" aria-hidden="true" />}
+                {gpuDetected ? 'GPU aktif' : 'CPU'}
+              </span>
+            </div>
+
+            <div className="hf-set-about-specs">
+              <div className="hf-set-about-spec-card">
+                <span className="hf-set-about-spec-label">Runtime</span>
+                <span className="hf-set-about-spec-val">Rust + Tauri v2</span>
+              </div>
+              <div className="hf-set-about-spec-card">
+                <span className="hf-set-about-spec-label">AI Lokal</span>
+                <span className="hf-set-about-spec-val">ONNX + DirectML</span>
+              </div>
+              <div className="hf-set-about-spec-card">
+                <span className="hf-set-about-spec-label">Detektor</span>
+                <span className="hf-set-about-spec-val">MajimeV2 / ShimejiV1</span>
+              </div>
+            </div>
+
+            <div className="hf-set-about-changelog-head">
+              <span className="hf-set-label">Riwayat Perubahan</span>
+            </div>
+
+            <div className="hf-set-about-changelog">
+              {APP_CHANGELOG.map((rel, idx) => (
+                <div key={rel.version} className={`hf-set-changelog-card ${idx === 0 ? 'is-latest' : ''}`}>
+                  <div className="hf-set-changelog-top">
+                    <span className="hf-set-changelog-ver">v{rel.version}</span>
+                    <span className="hf-set-changelog-summary">{rel.summary}</span>
+                  </div>
+                  <ul className="hf-set-changelog-list">
+                    {rel.items.map(item => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
           </section>
         </div>
 
         {/* STICKY FOOTER (52px) */}
         <div className="hf-set-footer">
-          <div className="hf-set-footer-hint">
-            <span className="hf-set-saved-text">Esc untuk tutup · Ctrl+Enter untuk simpan</span>
-          </div>
+          <div className="hf-set-footer-hint" aria-hidden="true" />
 
           <div className="hf-set-footer-actions">
             <button

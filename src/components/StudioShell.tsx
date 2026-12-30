@@ -13,6 +13,7 @@ import {
   Package,
   Paintbrush,
   PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
   Redo2,
   Save,
@@ -237,7 +238,7 @@ export function StudioHeader(props: {
 
   return (
     <header className="studio-header hf-topbar">
-      {/* Left: Home, Seal, Chapter Name, Page Stepper */}
+      {/* Left: Home, Pages Toggle, Seal, Chapter Name, Page Stepper */}
       <div className="hf-topbar-left">
         {props.onHome && (
           <button
@@ -248,6 +249,25 @@ export function StudioHeader(props: {
             aria-label="Home"
           >
             <Home size={16} strokeWidth={1.5} />
+          </button>
+        )}
+        {props.onToggleLeft && file && (
+          <button
+            type="button"
+            onClick={props.onToggleLeft}
+            className={`hf-pages-toggle-btn ${props.leftCollapsed ? 'is-collapsed' : ''}`}
+            title={props.leftCollapsed ? 'Tampilkan panel Pages (Ctrl+B)' : 'Sembunyikan panel Pages (Ctrl+B)'}
+            aria-label={props.leftCollapsed ? 'Tampilkan panel Pages' : 'Sembunyikan panel Pages'}
+            aria-pressed={!props.leftCollapsed}
+          >
+            {props.leftCollapsed ? (
+              <>
+                <PanelLeftOpen size={15} strokeWidth={1.65} aria-hidden="true" />
+                <span className="hf-pages-toggle-label">Pages</span>
+              </>
+            ) : (
+              <PanelLeftClose size={15} strokeWidth={1.6} aria-hidden="true" />
+            )}
           </button>
         )}
         <MangaCleanLogo size={24} />
