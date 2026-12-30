@@ -69,10 +69,12 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
     return editRegion(current.rect, current.handle, { x: delta.x / props.scale, y: delta.y / props.scale }, { width: props.imageWidth, height: props.imageHeight });
   };
   return <div ref={surface} className="text-region-overlays">
+    <div className="text-region-overlays-stage" style={{ transform: `translate3d(${props.offset.x}px, ${props.offset.y}px, 0)` }}>
     {props.regions.map((region, index) => {
       const rect = draft?.id === region.id ? draft.rect : region.rect;
       const [x, y, width, height] = rect;
-      const left = props.offset.x + x * props.scale, top = props.offset.y + y * props.scale;
+      const relLeft = x * props.scale, relTop = y * props.scale;
+      const left = props.offset.x + relLeft, top = props.offset.y + relTop;
       const w = width * props.scale, h = height * props.scale;
       const raster = props.images?.[region.id];
       const cover = props.showCovers && raster?.coverPng ? raster.coverRect : null;
@@ -96,7 +98,7 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
         : undefined;
       const isDraggingThis = draft?.id === region.id;
       const badgeNum = String(region.number ?? index + 1);
-      const intersects = (a: number, b: number, c: number, d: number) => a + c >= 0 && b + d >= 0 && a <= props.width && b <= props.height;
+      const intersects = (a: number, b: number, c: number, d: number) => a + c >= -120 && b + d >= -120 && a <= props.width + 120 && b <= props.height + 120;
       if (!intersects(left, top, w, h) && !(cover && intersects(props.offset.x + cover[0] * props.scale, props.offset.y + cover[1] * props.scale, cover[2] * props.scale, cover[3] * props.scale))) return null;
       const active = (props.selectedIds ? props.selectedIds.has(region.id) : region.id === props.selected) && (props.showHighlight ?? props.showSelection);
       const isMulti = Boolean(!props.reorderMode && props.selectedIds && props.selectedIds.size >= 2 && props.selectedIds.has(region.id));
@@ -106,7 +108,7 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
       const statusClass = region.status ? `status-${region.status}` : 'status-raw';
       const manualClass = region.isManual ? `is-manual-lasso ${region.isCleaned ? 'is-manual-cleaned' : ''}` : '';
       return <div key={region.id} data-text-region={props.typography ? undefined : region.id} data-dialogue={props.typography ? region.id : undefined} role="button" aria-label={`${props.candidate ? (region.isManual ? 'Lasso Bubble' : 'Bubble') : props.typography ? 'Dialogue' : 'Text region'} ${String(region.number ?? index + 1).padStart(2, '0')}: ${region.text || 'empty text'}`} aria-pressed={active} tabIndex={props.enabled ? 0 : -1}
-        className={`text-region-box ${props.typography ? 'typography-region-box' : ''} ${props.candidate ? `candidate-region-box ${statusClass}` : ''} ${props.numberedText ? 'source-detection-box' : ''} ${manualClass} ${props.reviewIds?.has(region.id) ? 'needs-review' : ''} ${active ? 'is-selected' : ''} ${isDraggingThis ? 'is-resizing' : ''} ${isMulti ? 'is-multi-selected' : ''} ${props.typography && region.overflow ? 'is-overflowing' : ''} ${isReorderAssigned ? 'is-reorder-assigned' : ''} ${isReorderPending ? 'is-reorder-pending' : ''}`} style={{ left, top, width: w, height: h, borderRadius: borderRadiusStyle, pointerEvents: props.enabled ? 'auto' : 'none', zIndex: (props.candidate || props.numberedText) && (active || isDraggingThis || isReorderAssigned || (region.isManual && !region.isCleaned)) ? 4 : undefined }}
+        className={`text-region-box ${props.typography ? 'typography-region-box' : ''} ${props.candidate ? `candidate-region-box ${statusClass}` : ''} ${props.numberedText ? 'source-detection-box' : ''} ${manualClass} ${props.reviewIds?.has(region.id) ? 'needs-review' : ''} ${active ? 'is-selected' : ''} ${isDraggingThis ? 'is-resizing' : ''} ${isMulti ? 'is-multi-selected' : ''} ${props.typography && region.overflow ? 'is-overflowing' : ''} ${isReorderAssigned ? 'is-reorder-assigned' : ''} ${isReorderPending ? 'is-reorder-pending' : ''}`} style={{ left: relLeft, top: relTop, width: w, height: h, borderRadius: borderRadiusStyle, pointerEvents: props.enabled ? 'auto' : 'none', zIndex: (props.candidate || props.numberedText) && (active || isDraggingThis || isReorderAssigned || (region.isManual && !region.isCleaned)) ? 4 : undefined }}
         onPointerDown={event => begin(event, region, 'move')}
         onPointerMove={event => { const next = position(event); if (next && gesture.current?.moved) props.controller.update({ id: region.id, rect: next }); const bounds = event.currentTarget.getBoundingClientRect(); const native = { x: x + (event.clientX - bounds.left) / props.scale, y: y + (event.clientY - bounds.top) / props.scale }; if (!gesture.current) props.onPointer(native); }}
         onPointerUp={event => {
@@ -219,5 +221,6 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
         {active && props.showSelection && !region.locked && handles.map(handle => <span key={handle} role="button" tabIndex={props.enabled ? 0 : -1} aria-label={`Resize ${props.candidate ? 'bubble' : props.typography ? 'dialogue' : 'text region'} ${handle}`} className={`text-region-handle handle-${handle}`} onPointerDown={event => begin(event, region, handle)} />)}
       </div>;
     })}
+    </div>
   </div>;
 });

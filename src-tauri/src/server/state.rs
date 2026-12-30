@@ -397,6 +397,19 @@ pub struct PageRecord {
     working_diff_rev: AtomicU64,
     working_diff_ptr: AtomicUsize,
     working_diff_val: AtomicBool,
+    source_jpeg_cache: std::sync::RwLock<Option<(usize, u32, u32, Arc<Vec<u8>>)>>,
+    working_jpeg_cache: std::sync::RwLock<Option<(u64, usize, u64, Arc<Vec<u8>>)>>,
+}
+
+pub fn composition_visual_key(comp: &PageCompositionDto) -> u64 {
+    let art_tag: u64 = match comp.artwork.as_str() {
+        "hidden" => 2,
+        "original" => 1,
+        _ => 0,
+    };
+    let b = comp.brightness.clamp(-100.0, 100.0).to_bits() as u64;
+    let c = comp.contrast.clamp(-100.0, 100.0).to_bits() as u64;
+    (art_tag << 62) ^ (b << 31) ^ c
 }
 
 impl PageRecord {
@@ -430,6 +443,67 @@ impl PageRecord {
             working_diff_rev: AtomicU64::new(0),
             working_diff_ptr: AtomicUsize::new(working_ptr),
             working_diff_val: AtomicBool::new(false),
+            source_jpeg_cache: std::sync::RwLock::new(None),
+            working_jpeg_cache: std::sync::RwLock::new(None),
+        }
+    }
+
+    pub fn uses_source_as_working(&self) -> bool {
+        let comp = &self.composition;
+        if comp.artwork == "hidden" {
+            return false;
+        }
+        if comp.brightness.abs() >= 0.01 || comp.contrast.abs() >= 0.01 {
+            return false;
+        }
+        comp.artwork == "original" || !self.is_working_modified()
+    }
+
+    pub fn get_cached_source_jpeg(&self) -> Option<Arc<Vec<u8>>> {
+        let ptr = self.source.as_raw().as_ptr() as usize;
+        let (w, h) = self.source.dimensions();
+        let guard = self.source_jpeg_cache.read().ok()?;
+        let (cp, cw, ch, ref bytes) = *guard.as_ref()?;
+        if cp == ptr && cw == w && ch == h {
+            Some(Arc::clone(bytes))
+        } else {
+            None
+        }
+    }
+
+    pub fn store_cached_source_jpeg(&self, ptr: usize, w: u32, h: u32, bytes: Arc<Vec<u8>>) {
+        let cur_ptr = self.source.as_raw().as_ptr() as usize;
+        let (cur_w, cur_h) = self.source.dimensions();
+        if cur_ptr == ptr && cur_w == w && cur_h == h {
+            if let Ok(mut guard) = self.source_jpeg_cache.write() {
+                *guard = Some((ptr, w, h, bytes));
+            }
+        }
+    }
+
+    pub fn get_cached_working_jpeg(&self) -> Option<Arc<Vec<u8>>> {
+        if self.uses_source_as_working() {
+            return self.get_cached_source_jpeg();
+        }
+        let rev = self.revision;
+        let ptr = self.working.as_raw().as_ptr() as usize;
+        let ckey = composition_visual_key(&self.composition);
+        let guard = self.working_jpeg_cache.read().ok()?;
+        let (cr, cp, cc, ref bytes) = *guard.as_ref()?;
+        if cr == rev && cp == ptr && cc == ckey {
+            Some(Arc::clone(bytes))
+        } else {
+            None
+        }
+    }
+
+    pub fn store_cached_working_jpeg(&self, rev: u64, ptr: usize, ckey: u64, bytes: Arc<Vec<u8>>) {
+        let cur_ptr = self.working.as_raw().as_ptr() as usize;
+        let cur_ckey = composition_visual_key(&self.composition);
+        if self.revision == rev && cur_ptr == ptr && cur_ckey == ckey {
+            if let Ok(mut guard) = self.working_jpeg_cache.write() {
+                *guard = Some((rev, ptr, ckey, bytes));
+            }
         }
     }
 
@@ -853,5 +927,43 @@ mod tests {
         assert!(ok2);
         assert!(page.reading_order.is_empty());
         assert!(!page.is_working_modified());
+    }
+
+    #[test]
+    fn jpeg_cache_shares_unmodified_source_and_invalidates_on_edit_and_undo() {
+        let src = RgbImage::from_pixel(32, 32, Rgb([240, 240, 240]));
+        let mut page = PageRecord::from_rgb("01.jpg".to_string(), src);
+        assert!(page.uses_source_as_working());
+        assert!(page.get_cached_source_jpeg().is_none());
+
+        let src_ptr = page.source.as_raw().as_ptr() as usize;
+        let fake_src_jpg = Arc::new(vec![0xFF, 0xD8, 0xAA, 0xFF, 0xD9]);
+        page.store_cached_source_jpeg(src_ptr, 32, 32, Arc::clone(&fake_src_jpg));
+        assert_eq!(page.get_cached_source_jpeg().as_deref().map(|v| v.as_slice()), Some(&[0xFF, 0xD8, 0xAA, 0xFF, 0xD9][..]));
+        // Unmodified working directly reuses cached source JPEG (zero extra encode/RAM)
+        assert_eq!(page.get_cached_working_jpeg().as_deref().map(|v| v.as_slice()), Some(&[0xFF, 0xD8, 0xAA, 0xFF, 0xD9][..]));
+
+        // Pixel edit invalidates working sharing and uses revision-keyed working cache
+        page.push_undo();
+        page.working.put_pixel(5, 5, Rgb([10, 10, 10]));
+        page.revision += 1;
+        assert!(!page.uses_source_as_working());
+        assert!(page.get_cached_working_jpeg().is_none());
+
+        let work_ptr = page.working.as_raw().as_ptr() as usize;
+        let ckey = composition_visual_key(&page.composition);
+        let fake_work_jpg = Arc::new(vec![0xFF, 0xD8, 0xBB, 0xFF, 0xD9]);
+        page.store_cached_working_jpeg(page.revision, work_ptr, ckey, fake_work_jpg);
+        assert_eq!(page.get_cached_working_jpeg().as_deref().map(|v| v.as_slice()), Some(&[0xFF, 0xD8, 0xBB, 0xFF, 0xD9][..]));
+
+        // Next revision edit invalidates working cache immediately
+        page.revision += 1;
+        assert!(page.get_cached_working_jpeg().is_none());
+
+        // Undo restores unmodified working -> back to instant shared source cache
+        let (ok, _) = page.undo();
+        assert!(ok);
+        assert!(page.uses_source_as_working());
+        assert_eq!(page.get_cached_working_jpeg().as_deref().map(|v| v.as_slice()), Some(&[0xFF, 0xD8, 0xAA, 0xFF, 0xD9][..]));
     }
 }

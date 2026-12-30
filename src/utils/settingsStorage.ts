@@ -78,6 +78,7 @@ export interface AtelierSettings {
     defaultExportFormat: 'cbz' | 'psd' | 'png';
     exportFolder: string;
     uiLanguage: 'id' | 'en' | 'ja';
+    autoSaveIntervalSec?: 0 | 90 | 180 | 300 | 600 | 900 | 1800;
   };
   typography: {
     defaultFont: string;
@@ -204,6 +205,7 @@ export const DEFAULT_ATELIER_SETTINGS: AtelierSettings = {
     defaultExportFormat: 'cbz',
     exportFolder: '~/Yuchi/Exports',
     uiLanguage: 'id',
+    autoSaveIntervalSec: 180,
   },
   typography: {
     defaultFont: 'CC Wild Words',

@@ -1706,6 +1706,89 @@ fn encode_page_image(
     }
 }
 
+async fn serve_page_image_fast(
+    st: &ServerState,
+    page_id_opt: Option<&str>,
+    kind: &str,
+    fmt: Option<&str>,
+    max_dim: Option<u32>,
+) -> Result<(Vec<u8>, &'static str), Response> {
+    let want_jpeg = matches!(fmt, Some("jpeg") | Some("jpg"));
+    if want_jpeg && max_dim.is_none() && (kind == "original" || kind == "working") {
+        // Fast path: check in-memory JPEG cache under brief read lock
+        let miss_payload = {
+            let guard = st.store.read().unwrap();
+            let page = match page_id_opt {
+                Some(pid) => guard.chapter.as_ref().and_then(|c| c.pages.get(pid)),
+                None => guard.chapter.as_ref().and_then(|c| c.active_page()),
+            };
+            let Some(page) = page else {
+                return Err(api_error(
+                    StatusCode::NOT_FOUND,
+                    if page_id_opt.is_some() { "Halaman tidak ditemukan." } else { "Tidak ada halaman aktif." },
+                ));
+            };
+            if kind == "original" || page.uses_source_as_working() {
+                if let Some(cached) = page.get_cached_source_jpeg() {
+                    return Ok(((*cached).clone(), "image/jpeg"));
+                }
+                let ptr = page.source.as_raw().as_ptr() as usize;
+                let (w, h) = page.source.dimensions();
+                (page.id.clone(), true, 0u64, ptr, w, h, 0u64, page.source.clone())
+            } else {
+                if let Some(cached) = page.get_cached_working_jpeg() {
+                    return Ok(((*cached).clone(), "image/jpeg"));
+                }
+                let rev = page.revision;
+                let ptr = page.working.as_raw().as_ptr() as usize;
+                let (w, h) = page.working.dimensions();
+                let ckey = crate::server::state::composition_visual_key(&page.composition);
+                let img = apply_page_composition_rgb(page);
+                (page.id.clone(), false, rev, ptr, w, h, ckey, img)
+            }
+        };
+
+        // Encode JPEG off the async runtime & WITHOUT holding st.store lock!
+        let (pid, is_source_slot, rev, ptr, w, h, ckey, img) = miss_payload;
+        let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+            let mut buf = Cursor::new(Vec::with_capacity(256 * 1024));
+            let mut enc = JpegEncoder::new_with_quality(&mut buf, 90);
+            enc.encode_image(&img)
+                .map_err(|e| format!("JPEG encode failed: {e}"))?;
+            Ok(buf.into_inner())
+        })
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("JPEG worker failed: {e}")))?
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+        let arc_bytes = std::sync::Arc::new(bytes.clone());
+        if let Ok(guard) = st.store.read() {
+            if let Some(page) = guard.chapter.as_ref().and_then(|c| c.pages.get(&pid)) {
+                if is_source_slot {
+                    page.store_cached_source_jpeg(ptr, w, h, arc_bytes);
+                } else {
+                    page.store_cached_working_jpeg(rev, ptr, ckey, arc_bytes);
+                }
+            }
+        }
+        return Ok((bytes, "image/jpeg"));
+    }
+
+    // Standard path (mask / PNG / resized / final composite)
+    let guard = st.store.read().unwrap();
+    let page = match page_id_opt {
+        Some(pid) => guard.chapter.as_ref().and_then(|c| c.pages.get(pid)),
+        None => guard.chapter.as_ref().and_then(|c| c.active_page()),
+    };
+    let Some(page) = page else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            if page_id_opt.is_some() { "Halaman tidak ditemukan." } else { "Tidak ada halaman aktif." },
+        ));
+    };
+    encode_page_image(page, kind, fmt, max_dim)
+}
+
 pub(crate) async fn get_active_image(
     State(st): State<ServerState>,
     headers: HeaderMap,
@@ -1715,48 +1798,42 @@ pub(crate) async fn get_active_image(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let encoded = {
+    if kind == "preview" || kind == "preview-overlay" {
         let guard = st.store.read().unwrap();
-        if kind == "preview" || kind == "preview-overlay" {
-            if let Some(ref prev) = guard.preview {
-                let (w, h) = prev.mask.dimensions();
-                let mut out = Vec::new();
-                let enc = PngEncoder::new(&mut out);
-                let ok = if kind == "preview-overlay" {
-                    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-                    for (i, &v) in prev.mask.as_raw().iter().enumerate() {
-                        if v > 0 {
-                            let off = i * 4;
-                            rgba[off] = 102;
-                            rgba[off + 1] = 208;
-                            rgba[off + 2] = 151;
-                            rgba[off + 3] = 175;
-                        }
+        if let Some(ref prev) = guard.preview {
+            let (w, h) = prev.mask.dimensions();
+            let mut out = Vec::new();
+            let enc = PngEncoder::new(&mut out);
+            let ok = if kind == "preview-overlay" {
+                let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+                for (i, &v) in prev.mask.as_raw().iter().enumerate() {
+                    if v > 0 {
+                        let off = i * 4;
+                        rgba[off] = 102;
+                        rgba[off + 1] = 208;
+                        rgba[off + 2] = 151;
+                        rgba[off + 3] = 175;
                     }
-                    enc.write_image(&rgba, w, h, ColorType::Rgba8.into()).is_ok()
-                } else {
-                    enc.write_image(prev.mask.as_raw(), w, h, ColorType::L8.into()).is_ok()
-                };
-                if ok {
-                    return (
-                        [
-                            (header::CONTENT_TYPE, "image/png"),
-                            (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
-                            (header::PRAGMA, "no-cache"),
-                        ],
-                        out,
-                    )
-                        .into_response();
                 }
+                enc.write_image(&rgba, w, h, ColorType::Rgba8.into()).is_ok()
+            } else {
+                enc.write_image(prev.mask.as_raw(), w, h, ColorType::L8.into()).is_ok()
+            };
+            if ok {
+                return (
+                    [
+                        (header::CONTENT_TYPE, "image/png"),
+                        (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+                        (header::PRAGMA, "no-cache"),
+                    ],
+                    out,
+                )
+                    .into_response();
             }
-            return api_error(StatusCode::NOT_FOUND, "Tidak ada preview mask aktif.");
         }
-        let Some(page) = guard.chapter.as_ref().and_then(|c| c.active_page()) else {
-            return api_error(StatusCode::NOT_FOUND, "Tidak ada halaman aktif.");
-        };
-        encode_page_image(page, &kind, q.fmt.as_deref(), q.max)
-    };
-    match encoded {
+        return api_error(StatusCode::NOT_FOUND, "Tidak ada preview mask aktif.");
+    }
+    match serve_page_image_fast(&st, None, &kind, q.fmt.as_deref(), q.max).await {
         Ok((bytes, mime)) => (
             [
                 (header::CONTENT_TYPE, mime),
@@ -1779,14 +1856,7 @@ pub(crate) async fn get_page_image(
     if let Err(err) = require_auth(&headers, &st.token) {
         return err;
     }
-    let encoded = {
-        let guard = st.store.read().unwrap();
-        let Some(page) = guard.chapter.as_ref().and_then(|c| c.pages.get(&page_id)) else {
-            return api_error(StatusCode::NOT_FOUND, "Halaman tidak ditemukan.");
-        };
-        encode_page_image(page, &kind, q.fmt.as_deref(), q.max)
-    };
-    match encoded {
+    match serve_page_image_fast(&st, Some(&page_id), &kind, q.fmt.as_deref(), q.max).await {
         Ok((bytes, mime)) => (
             [
                 (header::CONTENT_TYPE, mime),

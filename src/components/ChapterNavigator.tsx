@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Check,
   CheckSquare,
+  PanelLeftClose,
   Plus,
   Sparkles,
   Trash2,
@@ -59,6 +60,7 @@ const ChapterPageRow = memo(function ChapterPageRow({
   onDragEnd,
   onContextMenu,
   onClick,
+  onHover,
 }: {
   page: ChapterPage;
   index: number;
@@ -77,16 +79,38 @@ const ChapterPageRow = memo(function ChapterPageRow({
   onDragEnd: () => void;
   onContextMenu: (event: React.MouseEvent, page: ChapterPage, index: number) => void;
   onClick: (event: React.MouseEvent, pageId: string) => void;
+  onHover?: (pageId: string) => void;
 }) {
-  const { total, done, errors, isDone, hasError, pct } = resolvePageMetrics(page, stat);
-  const pageNum = String(index + 1).padStart(2, '0');
-  const countLabel = total > 0 ? `${done}/${total}` : page.cleaned ? 'Cleaned' : '0/0';
+  const rowRef = useRef<HTMLDivElement>(null);
+  const { total, done, errors, cleaned, isDone, hasError, pct } = resolvePageMetrics(page, stat);
+  const pillText = hasError
+    ? `${errors}!`
+    : total > 0
+      ? `${done}/${total}`
+      : cleaned
+        ? 'Clean'
+        : 'Raw';
+  const pillClass = hasError
+    ? 'is-error'
+    : isDone
+      ? 'is-done'
+      : cleaned || done > 0
+        ? 'is-progress'
+        : 'is-raw';
+
+  useEffect(() => {
+    if (isActive && rowRef.current) {
+      rowRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [isActive]);
 
   return (
     <div
+      ref={rowRef}
       aria-busy={isBusy}
       data-selected={isSelected ? 'true' : undefined}
       draggable={canReorder}
+      onPointerEnter={() => onHover?.(page.id)}
       onDragStart={event => onDragStart(event, page.id)}
       onDragOver={event => onDragOver(event, page.id)}
       onDrop={event => onDrop(event, page.id)}
@@ -100,7 +124,7 @@ const ChapterPageRow = memo(function ChapterPageRow({
         disabled={buttonDisabled}
         aria-current={isCurrentPage ? 'page' : undefined}
         aria-label={`Open page ${index + 1}: ${page.name}`}
-        title={`${page.name} · Drag to reorder · Ctrl/Shift+Click to multi-select`}
+        title={`${page.name} (${page.width} × ${page.height}) · Drag untuk urutkan · Ctrl/Shift+Klik multi-pilih`}
         onClick={event => onClick(event, page.id)}
       >
         <div className="hf-rail-thumb">
@@ -112,38 +136,35 @@ const ChapterPageRow = memo(function ChapterPageRow({
               <Check size={9} strokeWidth={3} />
             </span>
           )}
+          {hasError ? (
+            <span className="hf-thumb-status is-error" title={`${errors} overflow/error`} aria-hidden="true">
+              <AlertTriangle size={8} strokeWidth={2.5} />
+            </span>
+          ) : isDone ? (
+            <span className="hf-thumb-status is-done" title="Selesai" aria-hidden="true">
+              <Check size={8} strokeWidth={3} />
+            </span>
+          ) : cleaned ? (
+            <span className="hf-thumb-dot is-cleaned" title="Sudah dibersihkan" aria-hidden="true" />
+          ) : null}
         </div>
 
         <div className="hf-rail-info">
-          <span className="hf-rail-name">Page {pageNum}</span>
-          <div className="hf-rail-subrow">
-            {hasError ? (
-              <span className="hf-rail-err-text">
-                <AlertTriangle size={12} strokeWidth={1.75} aria-hidden="true" />
-                <span>{errors} {errors === 1 ? 'error' : 'errors'}</span>
-              </span>
-            ) : (
-              <>
-                <span>{countLabel}</span>
-                {isDone && (
-                  <Check
-                    size={12}
-                    strokeWidth={2}
-                    style={{ color: 'var(--status-ok)', flex: 'none' }}
-                    aria-label="Completed"
-                  />
-                )}
-              </>
-            )}
+          <div className="hf-rail-toprow">
+            <span className="hf-rail-name">Page {index + 1}</span>
+            <span className={`hf-rail-pill ${pillClass}`}>{pillText}</span>
           </div>
-          <div className="hf-rail-bar" aria-hidden="true">
-            {pct > 0 && (
+          <span className="hf-rail-filename" title={page.name}>
+            {page.name}
+          </span>
+          {pct > 0 && (
+            <div className="hf-rail-bar" aria-hidden="true">
               <div
                 className={`hf-rail-bar-fill ${isDone ? 'is-done' : ''}`}
                 style={{ width: `${pct}%` }}
               />
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </button>
     </div>
@@ -158,7 +179,9 @@ export function ChapterNavigator({
   selected,
   pageStats,
   onExpand,
+  onCollapse,
   onPage,
+  onHoverPage,
   onAdd,
   onSelected,
   onSetSelected,
@@ -175,7 +198,9 @@ export function ChapterNavigator({
   disabled: boolean;
   pageStats?: Record<string, PageRailStat>;
   onExpand: () => void;
+  onCollapse?: () => void;
   onPage: (id: string) => void;
+  onHoverPage?: (id: string) => void;
   onSelected: (id: string, checked: boolean) => void;
   onSetSelected?: (next: Set<string>) => void;
   onAdd: () => void;
@@ -195,12 +220,15 @@ export function ChapterNavigator({
   const counts = useMemo(() => {
     let todo = 0;
     let error = 0;
+    let donePages = 0;
     for (const p of chapter.pages) {
       const m = resolvePageMetrics(p, pageStats?.[p.id]);
       if (m.hasError) error += 1;
-      if (!m.isDone) todo += 1;
+      if (m.isDone) donePages += 1;
+      else todo += 1;
     }
-    return { all: chapter.pages.length, todo, error };
+    const chapterPct = chapter.pages.length > 0 ? Math.round((donePages / chapter.pages.length) * 100) : 0;
+    return { all: chapter.pages.length, todo, error, donePages, chapterPct };
   }, [chapter.pages, pageStats]);
 
   const filteredPages = useMemo(() => {
@@ -382,25 +410,38 @@ export function ChapterNavigator({
           type="button"
           className="hf-rail-title"
           onClick={onExpand}
-          title="Drag pages to reorder · Ctrl/Shift+Click to multi-select"
+          title="Drag halaman untuk urutkan · Ctrl/Shift+Klik multi-pilih"
         >
-          Pages
+          <span>PAGES</span>
+          <span className="hf-rail-counter">({activeIndex >= 0 ? activeIndex + 1 : 1}/{chapter.pages.length})</span>
         </button>
         <div className="hf-rail-meta">
-          <span className="hf-rail-counter">
-            {activeIndex >= 0 ? activeIndex + 1 : 1} / {chapter.pages.length}
-          </span>
           <button
             type="button"
             className="hf-rail-add"
             disabled={disabled}
             onClick={onAdd}
-            aria-label="Add pages"
-            title="Add images, archives (.cbz/.zip), or PDF"
+            aria-label="Tambah halaman"
+            title="Tambah gambar, arsip (.cbz/.zip), atau PDF"
           >
-            <Plus size={13} strokeWidth={1.75} aria-hidden="true" />
+            <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
           </button>
+          {onCollapse && (
+            <button
+              type="button"
+              className="hf-rail-add"
+              onClick={onCollapse}
+              aria-label="Sembunyikan panel Pages"
+              title="Sembunyikan panel Pages ([)"
+            >
+              <PanelLeftClose size={13} strokeWidth={1.6} aria-hidden="true" />
+            </button>
+          )}
         </div>
+      </div>
+
+      <div className="hf-rail-chapter-progress" title={`Progres chapter: ${counts.donePages}/${counts.all} halaman selesai`}>
+        <div className="hf-rail-chapter-progress-fill" style={{ width: `${counts.chapterPct}%` }} />
       </div>
 
       <div className="hf-rail-filter-wrap">
@@ -415,11 +456,16 @@ export function ChapterNavigator({
               value: 'error',
               label: (
                 <>
-                  <AlertTriangle size={11} strokeWidth={1.75} style={{ color: 'var(--status-error)' }} aria-hidden="true" />
+                  <AlertTriangle
+                    size={11}
+                    strokeWidth={1.75}
+                    style={{ color: counts.error > 0 ? 'var(--status-error)' : 'var(--text-muted)' }}
+                    aria-hidden="true"
+                  />
                   <span>{counts.error}</span>
                 </>
               ),
-              title: 'Pages with overflow or errors',
+              title: 'Halaman dengan overflow atau error',
             },
           ]}
           onChange={setFilter}
@@ -507,6 +553,7 @@ export function ChapterNavigator({
                 onDragEnd={onRowDragEnd}
                 onContextMenu={onRowContextMenu}
                 onClick={onRowClick}
+                onHover={onHoverPage}
               />
             );
           })

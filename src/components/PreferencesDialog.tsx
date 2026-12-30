@@ -77,11 +77,34 @@ export type TranslationSettings = {
 };
 
 type SupportedProvider = 'gemini' | 'openai' | 'deepseek';
-type OpenPopover = null | 'language' | 'keyMenu' | 'model' | 'prompt' | 'detection' | 'inpainting' | 'uiLanguage' | 'font';
+type OpenPopover = null | 'language' | 'keyMenu' | 'model' | 'prompt' | 'detection' | 'inpainting' | 'uiLanguage' | 'font' | 'autosave';
 
-const FALLBACK_APP_VERSION = '1.5.0';
+const AUTO_SAVE_INTERVAL_OPTIONS: ReadonlyArray<{
+  value: 0 | 90 | 180 | 300 | 600 | 900 | 1800;
+  label: string;
+}> = [
+  { value: 0, label: 'Off' },
+  { value: 90, label: 'Every 90 sec' },
+  { value: 180, label: 'Every 3 min' },
+  { value: 300, label: 'Every 5 min' },
+  { value: 600, label: 'Every 10 min' },
+  { value: 900, label: 'Every 15 min' },
+  { value: 1800, label: 'Every 30 min' },
+];
+
+const FALLBACK_APP_VERSION = '1.5.1';
 
 const APP_CHANGELOG: ReadonlyArray<{ version: string; summary: string; items: string[] }> = [
+  {
+    version: '1.5.1',
+    summary: 'Lasso Bubble adjustable, kotak deteksi tajam, pan/zoom 60–144 FPS, pindah page instan, & Pages ala studio',
+    items: [
+      'Alat Lasso (L) kini membuat kotak penanda "Bubble ke-2" yang bisa diatur panjang/lebarnya dulu dengan 8 handle sebelum dibersihkan via tombol khusus Hapus Isi Lasso (H), tetap aktif untuk Translate/Typeset, dan otomatis dipertahankan saat Detect ulang.',
+      'Upgrade visual kotak deteksi tajam berhalo kontras ganda, handle bulat/kapsul ala Figma, serta chip ukuran piksel live saat resize.',
+      'Performa kanvas lebih ringan & mulus: pan/zoom tergabung ke requestAnimationFrame + GPU translate3d pada overlay, cache JPEG di memori Rust untuk pindah halaman instan tanpa jeda & tanpa garis biru, serta dropdown interval Auto-Save (.yui) di Pengaturan.',
+      'Redesign panel Pages yang lebih padat, tajam, berindikator aksen kiri, menampilkan nama file asli, badge progres mikro, dan hover-to-preload.',
+    ],
+  },
   {
     version: '1.5.0',
     summary: 'Detektor custom MajimeV2 + Post-Detection Verification, ShimejiV1, Auto White-Halo, & Synced Restore',
@@ -2837,6 +2860,60 @@ export function PreferencesDialog(props: {
                               setDraft(prev => ({
                                 ...prev,
                                 appearance: { ...prev.appearance, uiLanguage: opt.value },
+                              }));
+                              setOpenPopover(null);
+                            }}
+                          >
+                            <span className="hf-set-popover-item-title">{opt.label}</span>
+                            {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
+                          </button>
+                        );
+                      })}
+                    </SettingsPopover>
+                  )}
+                </div>
+              </div>
+
+              {/* Row 5: Auto-Save (.yui) interval dropdown */}
+              <div className="hf-set-list-row" data-settings-popover-root="true">
+                <div className="hf-set-adv-copy">
+                  <span className="hf-set-row-label">Auto-Save (.yui)</span>
+                  <span className="hf-set-row-desc">
+                    Simpan snapshot pemulihan sesi proyek secara otomatis di latar belakang
+                  </span>
+                </div>
+                <div className="hf-set-dropdown-wrap hf-set-autosave-wrap">
+                  <button
+                    type="button"
+                    className="hf-set-select-trigger"
+                    aria-haspopup="listbox"
+                    aria-expanded={openPopover === 'autosave'}
+                    onClick={event => togglePopover('autosave', event.currentTarget)}
+                  >
+                    <span className="hf-set-select-value">
+                      {(AUTO_SAVE_INTERVAL_OPTIONS.find(o => o.value === (draft.appearance.autoSaveIntervalSec ?? 180)) ?? AUTO_SAVE_INTERVAL_OPTIONS[2]).label}
+                    </span>
+                    <ChevronDown size={14} strokeWidth={1.5} className="hf-set-chevron" />
+                  </button>
+                  {openPopover === 'autosave' && (
+                    <SettingsPopover
+                      anchorEl={popoverAnchorEl}
+                      role="listbox"
+                      ariaLabel="Pilih interval Auto-Save"
+                    >
+                      {AUTO_SAVE_INTERVAL_OPTIONS.map(opt => {
+                        const selected = opt.value === (draft.appearance.autoSaveIntervalSec ?? 180);
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            className={`hf-set-popover-item hf-set-autosave-item ${selected ? 'is-selected' : ''}`}
+                            onClick={() => {
+                              setDraft(prev => ({
+                                ...prev,
+                                appearance: { ...prev.appearance, autoSaveIntervalSec: opt.value },
                               }));
                               setOpenPopover(null);
                             }}

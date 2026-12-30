@@ -305,6 +305,7 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
   const resetGesture = () => {
     const wasPainting = brushPoints.current.length > 0;
     drag.current = null;
+    if (host.current) delete host.current.dataset.panning;
     selectionStart.current = null;
     brushPoints.current = [];
     brushFlatPoints.current = [];
@@ -320,13 +321,14 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
   };
   const release = (pointerId: number) => { const content = stage.current?.getContent(); if (content?.hasPointerCapture(pointerId)) content.releasePointerCapture(pointerId); };
   const panTo = (start: { point: Point; pan: Point }, event: PointerEvent) => {
-    props.controller.update({ pan: { x: start.pan.x - (event.clientX - start.point.x) / scale, y: start.pan.y - (event.clientY - start.point.y) / scale } });
+    props.controller.scheduleUpdate({ pan: { x: start.pan.x - (event.clientX - start.point.x) / scale, y: start.pan.y - (event.clientY - start.point.y) / scale } });
   };
   const stopRightDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (rightDrag.current?.pointer !== event.pointerId) return;
     event.stopPropagation();
     rightDrag.current = null;
     delete event.currentTarget.dataset.rightPanning;
+    delete event.currentTarget.dataset.panning;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
   const raw = view.peek && props.source === 'editing' ? props.comparison : props.image;
@@ -361,6 +363,7 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
             event.currentTarget.setPointerCapture(event.pointerId);
             rightDrag.current = { pointer: event.pointerId, point: { x: event.clientX, y: event.clientY }, pan: props.controller.getSnapshot().pan };
             event.currentTarget.dataset.rightPanning = 'true';
+            event.currentTarget.dataset.panning = 'true';
           }}
           onPointerMoveCapture={event => {
             const start = rightDrag.current;
@@ -393,7 +396,7 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                 return;
               }
               const point = stage.current?.getPointerPosition() ?? { x: size.width / 2, y: size.height / 2 };
-              props.controller.update(zoomAt(view, event.evt.deltaY < 0 ? 1.11 : 0.9, point, size, props, scale));
+              props.controller.scheduleUpdate(zoomAt(view, event.evt.deltaY < 0 ? 1.11 : 0.9, point, size, props, scale));
             }}
             onPointerDown={event => {
               if (event.evt.button !== 0 && event.evt.button !== 1) return;
@@ -430,9 +433,13 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                 const screen = stage.current?.getPointerPosition();
                 const hit = !textMode && screen && bubbleAt(props.bubbles, { x: (screen.x - offset.x) / scale, y: (screen.y - offset.y) / scale });
                 if (hit) props.onBubble(hit.id, true);
-                else drag.current = { point: { x: event.evt.clientX, y: event.evt.clientY }, pan: view.pan };
+                else {
+                  drag.current = { point: { x: event.evt.clientX, y: event.evt.clientY }, pan: view.pan };
+                  if (host.current) host.current.dataset.panning = 'true';
+                }
               } else if (props.tool === 'pan' || event.evt.button === 1 || (event.evt.shiftKey && props.tool !== 'manual' && props.tool !== 'text')) {
                 drag.current = { point: { x: event.evt.clientX, y: event.evt.clientY }, pan: view.pan };
+                if (host.current) host.current.dataset.panning = 'true';
               } else if (props.tool === 'select' && props.editable && event.target === event.target.getStage()) {
                 const screen = stage.current?.getPointerPosition();
                 const pt = screen ? { x: (screen.x - offset.x) / scale, y: (screen.y - offset.y) / scale } : null;
@@ -447,9 +454,15 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
               }
             }}
             onPointerMove={event => {
+              if (drag.current) {
+                panTo(drag.current, event.evt);
+                return;
+              }
               const point = native();
-              props.controller.updatePointer(point ? { point, source: props.source } : null);
-              if (point) brushCursor.current?.position(point);
+              if (point) {
+                props.controller.schedulePointer({ point, source: props.source });
+                brushCursor.current?.position(point);
+              }
               brushCursor.current?.visible(Boolean(point));
               if (brushPoints.current.length && point) {
                 if (brushPoints.current.length < 2000) {
@@ -467,8 +480,6 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                     }
                   }
                 }
-              } else if (drag.current) {
-                panTo(drag.current, event.evt);
               } else if (selectionStart.current && point) {
                 setDraft([
                   Math.min(point.x, selectionStart.current.x),
@@ -677,11 +688,11 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                 onEdit={() => {}}
                 onCommit={props.onCommitBubble}
                 onGesture={props.onGesture}
-                onPointer={point => props.controller.updatePointer({ point, source: props.source })}
+                onPointer={point => props.controller.schedulePointer({ point, source: props.source })}
                 onWheel={event => {
                   event.preventDefault();
                   const bounds = host.current?.getBoundingClientRect();
-                  if (bounds) props.controller.update(zoomAt(view, event.deltaY < 0 ? 1.11 : 0.9, { x: event.clientX - bounds.left, y: event.clientY - bounds.top }, size, props, scale));
+                  if (bounds) props.controller.scheduleUpdate(zoomAt(view, event.deltaY < 0 ? 1.11 : 0.9, { x: event.clientX - bounds.left, y: event.clientY - bounds.top }, size, props, scale));
                 }}
               />
             </div>
@@ -754,11 +765,11 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                 enabled={props.editable && props.tool === 'select' && !qol?.reorderMode}
                 showSelection={props.showSelection && layer === 'dialogue'}
                 onGesture={props.onGesture}
-                onPointer={point => props.controller.updatePointer({ point, source: props.source })}
+                onPointer={point => props.controller.schedulePointer({ point, source: props.source })}
                 onWheel={event => {
                   event.preventDefault();
                   const bounds = host.current?.getBoundingClientRect();
-                  if (bounds) props.controller.update(zoomAt(view, event.deltaY < 0 ? 1.11 : 0.9, { x: event.clientX - bounds.left, y: event.clientY - bounds.top }, size, props, scale));
+                  if (bounds) props.controller.scheduleUpdate(zoomAt(view, event.deltaY < 0 ? 1.11 : 0.9, { x: event.clientX - bounds.left, y: event.clientY - bounds.top }, size, props, scale));
                 }}
               />
             </div>
@@ -841,7 +852,7 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                           curtain.imgWidth,
                           size.width,
                         );
-                        props.controller.update({ split: nextSplit });
+                        props.controller.scheduleUpdate({ split: nextSplit });
                       }
                     }
                   }}

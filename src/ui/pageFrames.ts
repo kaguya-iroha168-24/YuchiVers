@@ -190,7 +190,14 @@ export class PageFrames {
       if (url && !accepted) this.release(url);
     }
   }
-  async load(client: { image(kind: string): Promise<string> }, pageId: string, publish: (frame: PageFrame) => void, cacheKey?: string, reuse = false): Promise<boolean> {
+  async load(
+    client: { image(kind: string): Promise<string> },
+    pageId: string,
+    publish: (frame: PageFrame) => void,
+    cacheKey?: string,
+    reuse = false,
+    options?: { skipWorking?: boolean },
+  ): Promise<boolean> {
     const version = ++this.generation;
     if (reuse && cacheKey) {
       const cached = this.current?.pageId === pageId && this.current.cacheKey === cacheKey ? this.current : this.peek(pageId, cacheKey);
@@ -201,6 +208,22 @@ export class PageFrames {
         if (version !== this.generation || this.disposed) return false;
         const warmed = this.current?.pageId === pageId && this.current.cacheKey === cacheKey ? this.current : this.peek(pageId, cacheKey);
         if (warmed) { this.show(warmed, publish); return true; }
+      }
+    }
+    if (options?.skipWorking) {
+      let originalUrl: string | undefined;
+      let accepted = false;
+      try {
+        originalUrl = await client.image('original');
+        if (version !== this.generation) return false;
+        const original = await this.decode(originalUrl);
+        if (version !== this.generation) return false;
+        const frame: PageFrame = { pageId, originalUrl, workingUrl: originalUrl, original, working: original, cacheKey };
+        this.show(frame, publish);
+        accepted = true;
+        return true;
+      } finally {
+        if (originalUrl && !accepted) this.release(originalUrl);
       }
     }
     const fetched = await Promise.allSettled([client.image('original'), client.image('working')]);

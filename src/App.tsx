@@ -268,6 +268,7 @@ export default function App() {
     }
   });
   const [autosaveStatus, setAutosaveStatus] = useState<AutosaveStatus | null>(null);
+  const [autoSaveIntervalSec, setAutoSaveIntervalSec] = useState<number>(() => initialAtelierSettings.appearance.autoSaveIntervalSec ?? 180);
   const [manualRect, setManualRect] = useState<[number, number, number, number] | null>(null);
   const [text, setText] = useState('');
   const [activeTextId, setActiveTextId] = useState<string | null>(null);
@@ -317,7 +318,6 @@ export default function App() {
   const fullCached = pendingPage && state.chapter ? frames.peek(pendingPage.id, `${state.chapter.id}:${pendingPage.revision}`) : null;
   // Never stretch the low-res sidebar thumbnail onto the full canvas; show only full-resolution cached frames.
   const cachedPreview = fullCached;
-  const pageSwitchingCold = Boolean(pendingPage && !fullCached);
   const composition = document?.composition ?? {};
   const active = useMemo(() => document?.bubbles.find(bubble => selected.has(bubble.id)) ?? null, [document, selected]);
   const activeText = useMemo(() => document?.textRegions.find(region => region.id === activeTextId) ?? null, [document, activeTextId]);
@@ -362,7 +362,7 @@ export default function App() {
   const chapterRef = useRef<ChapterState | null>(null);
   chapterRef.current = state.chapter ?? null;
 
-  // Preload nearby chapter pages sequentially (1 at a time to keep HTTP pool responsive for clicks)
+  // Preload nearby chapter pages with concurrency=2 (instant JPEG cache on Rust backend)
   // including lightweight region metadata so switching to any nearby page paints full boxes on Frame 0.
   const preloadSignature = state.chapter
     ? `${state.chapter.id}|${state.chapter.activePageId}|${state.chapter.pages.map(p => `${p.id}:${p.revision}:${p.cleaned ? 1 : 0}`).join(',')}`
@@ -377,21 +377,36 @@ export default function App() {
       const activeIdx = pages.findIndex(p => p.id === chapter.activePageId);
       if (activeIdx < 0) return;
       const targets: typeof pages = [];
-      for (let dist = 1; dist < pages.length && targets.length < 20; dist++) {
+      for (let dist = 1; dist < pages.length && targets.length < 24; dist++) {
         if (activeIdx + dist < pages.length) targets.push(pages[activeIdx + dist]);
-        if (activeIdx - dist >= 0 && targets.length < 20) targets.push(pages[activeIdx - dist]);
+        if (activeIdx - dist >= 0 && targets.length < 24) targets.push(pages[activeIdx - dist]);
       }
-      for (const page of targets) {
-        if (cancelled) break;
-        const key = `${chapter.id}:${page.revision}`;
-        if (frames.peek(page.id, key)) continue;
-        const skipWorking = !page.cleaned && page.revision === 0;
-        await frames.preload(api, page.id, key, { skipWorking }).catch(() => false);
-      }
+      let cursor = 0;
+      const worker = async () => {
+        while (!cancelled) {
+          const page = targets[cursor++];
+          if (!page) break;
+          const key = `${chapter.id}:${page.revision}`;
+          if (frames.peek(page.id, key)) continue;
+          const skipWorking = !page.cleaned && page.revision === 0;
+          await frames.preload(api, page.id, key, { skipWorking }).catch(() => false);
+        }
+      };
+      await Promise.all([worker(), worker()]);
     };
-    const timer = setTimeout(preloadPages, 20);
+    const timer = setTimeout(preloadPages, 16);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [api, preloadSignature, jobActive, frames]);
+  const preloadPageById = useCallback((pageId: string) => {
+    const chapter = chapterRef.current;
+    if (!api || !chapter || jobActive) return;
+    const page = chapter.pages.find(p => p.id === pageId);
+    if (!page) return;
+    const key = `${chapter.id}:${page.revision}`;
+    if (frames.peek(page.id, key)) return;
+    const skipWorking = !page.cleaned && page.revision === 0;
+    void frames.preload(api, page.id, key, { skipWorking }).catch(() => false);
+  }, [api, jobActive, frames]);
   useLayoutEffect(() => {
     lastDocumentFrameKey.current = documentFrameKey;
     if (document && documentFrameKey) {
@@ -416,8 +431,10 @@ export default function App() {
     if (withImages && next.document) {
       const publish = (frame: PageFrame) => { setPageFrame(frame); setState(next); ready?.(); };
       const cacheKey = next.chapter ? `${next.chapter.id}:${next.document.revision}` : undefined;
+      const rowMeta = next.chapter?.pages.find(p => p.id === next.document?.pageId);
+      const skipWorking = Boolean(rowMeta && !rowMeta.cleaned && rowMeta.revision === 0 && !next.document.dirty);
       if (workingOnly) await frames.loadWorking(client, next.document.pageId, publish, cacheKey);
-      else await frames.load(client, next.document.pageId, publish, cacheKey, reuseFrame);
+      else await frames.load(client, next.document.pageId, publish, cacheKey, reuseFrame, { skipWorking });
     } else if (withImages) {
       frames.dispose(); setPageFrame(null); setState(next);
       setMaskUrl(previous => { if (previous) URL.revokeObjectURL(previous); return null; });
@@ -926,20 +943,20 @@ export default function App() {
     };
   }, [api, displayDocument, activeView]);
 
-  // C2: Periodic silent background autosave every 90s when chapter has unsaved changes
+  // C2: Periodic silent background autosave (configurable via Settings -> Auto-Save)
   const autosaveStateRef = useRef({ dirty: false, blocked: false });
   autosaveStateRef.current = {
     dirty: Boolean(state.chapter?.dirty || displayDocument?.dirty),
     blocked: Boolean(busy || jobActive || running),
   };
   useEffect(() => {
-    if (!api) return;
+    if (!api || autoSaveIntervalSec <= 0) return;
     const timer = window.setInterval(() => {
       if (!autosaveStateRef.current.dirty || autosaveStateRef.current.blocked) return;
       void api.saveAutosaveSnapshot().catch(() => {});
-    }, 90_000);
+    }, autoSaveIntervalSec * 1000);
     return () => window.clearInterval(timer);
-  }, [api]);
+  }, [api, autoSaveIntervalSec]);
 
   const restoreAutosaveSession = () => {
     if (!api || busy || jobActive) return;
@@ -3389,7 +3406,9 @@ export default function App() {
                     disabled={busy || jobActive}
                     pageStats={pageStats}
                     onExpand={() => setNavigatorExpanded(value => !value)}
+                    onCollapse={() => setLeftCollapsed(true)}
                     onPage={switchPage}
+                    onHoverPage={preloadPageById}
                     onAdd={addPages}
                     onFolder={addFolder}
                     onDeletePage={deletePage}
@@ -3414,8 +3433,7 @@ export default function App() {
               </div>
             )}
 
-            <div className={`canvas-column hf-canvas-column${pageSwitchingCold ? ' is-switching' : ''}`}>
-              {pageSwitchingCold && <div className="page-switch-indicator" aria-hidden="true" />}
+            <div className="canvas-column hf-canvas-column">
               {saveNotice && <div className="save-notice" role="status">{saveNotice}</div>}
               {error && <div className="error-banner" role="alert"><CircleHelp size={17} /><div><span>{error}</span>{exportIssues && <><p>Halaman {exportIssues.pageNumber}: {exportIssues.pageName}. Proyek tetap dapat disimpan.</p><ul style={{ maxHeight: 160, overflowY: 'auto' }}>{exportIssues.issues.map(issue => <li key={issue.dialogueId}><strong>{issue.dialogueLabel}</strong> · {issue.candidateNumber ? `Candidate ${String(issue.candidateNumber).padStart(2, '0')}` : 'Tanpa kandidat terhubung'}<br />{issue.reason}<br />Requested: {issue.requestedFamily} / {issue.requestedWeight} / {issue.requestedSize}px · Actual: {issue.resolvedFamily ?? 'tidak tersedia'} / {issue.resolvedWeight ?? '—'} / {issue.resolvedSize ?? '—'}px<br /><small>Dialogue ID: {issue.dialogueId} · Bubble ID: {issue.bubbleId ?? '—'}</small><br /><button disabled={busy || running || document?.pageId !== exportIssues.pageId || !document?.dialogues.some(text => text.id === issue.dialogueId)} onClick={() => { const text = document?.dialogues.find(text => text.id === issue.dialogueId); if (!text || document?.pageId !== exportIssues.pageId) return; handleStageChange('typeset'); selectDialogue(text.id); setShowTypography(true); setShowSelection(true); viewport.update({ pan: { x: text.x + text.width / 2 - document.width / 2, y: text.y + text.height / 2 - document.height / 2 } }); }}>Pilih dan perbaiki Dialogue</button></li>)}</ul></>}</div>{!api && !exportIssues && <button disabled={busy} onClick={reconnect}>Reconnect</button>}<button aria-label="Dismiss error" onClick={() => { setError(''); setExportIssues(null); }}><X size={16} /></button></div>}
               {document ? (
@@ -3432,7 +3450,7 @@ export default function App() {
                     verticalToolDock={verticalToolDockNode}
                     onCanvasHud={onCanvasHudNode}
                     onPaintActiveChange={setIsPaintingStroke}
-                    typography={{ session: typography, dialogues: cachedPreview ? [] : document.dialogues ?? [], selected: selectedDialogueId, visible: !cachedPreview && showTypography, coverText: composition.text_mode === 'overlay', onSelect: selectDialogue, onEdit: selectDialogue }}
+                    typography={{ session: typography, dialogues: cachedPreview ? (cachedPreview.dialogues ?? []) : document.dialogues ?? [], selected: cachedPreview ? null : selectedDialogueId, visible: showTypography, coverText: composition.text_mode === 'overlay', onSelect: selectDialogue, onEdit: selectDialogue }}
                     debugOverlay={debugOverlay}
                     showDebugOverlay={showDebugOverlay}
                     onToggleDebugOverlay={() => setShowDebugOverlay(v => !v)}
@@ -3797,7 +3815,7 @@ export default function App() {
       />
     )}
     {textEditor && <SourceTextDialog session={textEditor} busy={busy} error={textEditorError} onClose={() => { if (!busy) setTextEditor(null); }} onSave={value => void saveEditorText(value)} />}
-    {settings && <PreferencesDialog api={api} needsGeminiKey={Boolean(settings.needsGeminiKey)} initialSection={settings.section} onClose={() => setSettings(null)} density={density} onDensity={setDensity} exportFormat={exportFormat} onExportFormat={setExportFormat} provider={provider} onProvider={setProvider} detectionMode={detectionMode} onDetectionMode={mode => { setDetectionMode(mode); setShowBoxes(true); resetSelection(); if (tool.startsWith('mask-')) setTool('select'); }} textMode={composition.text_mode ?? 'clean'} onTextMode={document && api ? mode => changeComposition({text_mode:mode}) : undefined} includeFreeText={includeFreeText} onIncludeFreeText={setIncludeFreeText} busy={busy || jobActive || regionGesture || Boolean(textEditor)} onAtelierSettingsApplied={nextSettings => { setProvider(nextSettings.bubbleOcr.detectionModel); setInpaintEngine(nextSettings.inpainting.defaultEngine); setHealingDilation(nextSettings.inpainting.autoDilation); setMethod(nextSettings.inpainting.defaultEngine === 'opencv' ? 'Telea Inpainting' : 'Auto / Recommended'); }} onReset={() => { setDensity('Balanced'); setLeftCollapsed(false); setRightCollapsed(false); setLeftWidth(192); setRightWidth(304); viewport.reset(); }} />}
+    {settings && <PreferencesDialog api={api} needsGeminiKey={Boolean(settings.needsGeminiKey)} initialSection={settings.section} onClose={() => setSettings(null)} density={density} onDensity={setDensity} exportFormat={exportFormat} onExportFormat={setExportFormat} provider={provider} onProvider={setProvider} detectionMode={detectionMode} onDetectionMode={mode => { setDetectionMode(mode); setShowBoxes(true); resetSelection(); if (tool.startsWith('mask-')) setTool('select'); }} textMode={composition.text_mode ?? 'clean'} onTextMode={document && api ? mode => changeComposition({text_mode:mode}) : undefined} includeFreeText={includeFreeText} onIncludeFreeText={setIncludeFreeText} busy={busy || jobActive || regionGesture || Boolean(textEditor)} onAtelierSettingsApplied={nextSettings => { setProvider(nextSettings.bubbleOcr.detectionModel); setInpaintEngine(nextSettings.inpainting.defaultEngine); setHealingDilation(nextSettings.inpainting.autoDilation); setMethod(nextSettings.inpainting.defaultEngine === 'opencv' ? 'Telea Inpainting' : 'Auto / Recommended'); setAutoSaveIntervalSec(nextSettings.appearance.autoSaveIntervalSec ?? 180); }} onReset={() => { setDensity('Balanced'); setLeftCollapsed(false); setRightCollapsed(false); setLeftWidth(192); setRightWidth(304); viewport.reset(); }} />}
     {glossaryOpen && api && <GlossaryDialog api={api} onClose={() => setGlossaryOpen(false)} />}
     {exportOpen && document && api && (
       <QuickExportDialog

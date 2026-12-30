@@ -43,15 +43,80 @@ export class ViewportController {
   private listeners = new Set<() => void>();
   private metricListeners = new Set<() => void>();
   private pointerListeners = new Set<() => void>();
+  private pendingTransform: Partial<ViewTransform> | null = null;
+  private transformRaf: number | null = null;
+  private pendingPointer: PixelPointer | undefined = undefined;
+  private pointerRaf: number | null = null;
   getSnapshot = () => this.transform;
   getMetrics = () => this.metrics;
   getPointer = () => this.pointer;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   subscribeMetrics = (listener: () => void) => { this.metricListeners.add(listener); return () => { this.metricListeners.delete(listener); }; };
   subscribePointer = (listener: () => void) => { this.pointerListeners.add(listener); return () => { this.pointerListeners.delete(listener); }; };
-  update(value: Partial<ViewTransform>) { this.transform = { ...this.transform, ...value }; this.listeners.forEach(listener => listener()); }
+  private flushScheduledTransform() {
+    if (this.transformRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.transformRaf);
+    }
+    this.transformRaf = null;
+    if (this.pendingTransform) {
+      this.transform = { ...this.transform, ...this.pendingTransform };
+      this.pendingTransform = null;
+    }
+  }
+  update(value: Partial<ViewTransform>) {
+    this.flushScheduledTransform();
+    this.transform = { ...this.transform, ...value };
+    this.listeners.forEach(listener => listener());
+  }
+  /** Coalesce high-frequency pan/zoom pointer events to at most 1 render per display frame (60–144 FPS). */
+  scheduleUpdate(value: Partial<ViewTransform>) {
+    this.pendingTransform = this.pendingTransform ? { ...this.pendingTransform, ...value } : { ...value };
+    if (this.transformRaf !== null) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      this.flushScheduledTransform();
+      this.listeners.forEach(listener => listener());
+      return;
+    }
+    this.transformRaf = requestAnimationFrame(() => {
+      this.transformRaf = null;
+      const patch = this.pendingTransform;
+      this.pendingTransform = null;
+      if (!patch) return;
+      this.transform = { ...this.transform, ...patch };
+      this.listeners.forEach(listener => listener());
+    });
+  }
   updateMetrics(value: ViewMetrics) { if (Object.keys(value).every(key => value[key as keyof ViewMetrics] === this.metrics[key as keyof ViewMetrics])) return; this.metrics = value; this.metricListeners.forEach(listener => listener()); }
-  updatePointer(value: PixelPointer) { this.pointer = value; this.pointerListeners.forEach(listener => listener()); }
+  updatePointer(value: PixelPointer) {
+    if (this.pointerRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.pointerRaf);
+      this.pointerRaf = null;
+    }
+    this.pendingPointer = undefined;
+    this.pointer = value;
+    this.pointerListeners.forEach(listener => listener());
+  }
+  schedulePointer(value: PixelPointer) {
+    if (this.pointerListeners.size === 0) {
+      this.pointer = value;
+      return;
+    }
+    this.pendingPointer = value;
+    if (this.pointerRaf !== null) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      this.pointer = value;
+      this.pendingPointer = undefined;
+      this.pointerListeners.forEach(listener => listener());
+      return;
+    }
+    this.pointerRaf = requestAnimationFrame(() => {
+      this.pointerRaf = null;
+      if (this.pendingPointer === undefined) return;
+      this.pointer = this.pendingPointer;
+      this.pendingPointer = undefined;
+      this.pointerListeners.forEach(listener => listener());
+    });
+  }
   reset() { this.update({ zoom: 1, pan: { x: 0, y: 0 }, fit: 'page', peek: false }); this.updatePointer(null); }
   fit(mode: FitMode) { this.update({ fit: mode, zoom: 1, pan: mode === 'actual' ? this.transform.pan : { x: 0, y: 0 } }); }
   zoomBy(factor: number) { this.update({ zoom: Math.max(.01, Math.min(12, this.transform.zoom * factor)) }); }
