@@ -1,35 +1,30 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { getVersion } from '@tauri-apps/api/app';
 import {
-  AlertTriangle,
-  ArrowRight,
-  Check,
-  ChevronDown,
-  Copy,
   Cpu,
-  Download,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  FileArchive,
-  FileText,
+  FolderCog,
   Info,
   Languages,
-  Layers,
-  Loader2,
-  MoreHorizontal,
-  Palette,
-  Pencil,
-  RefreshCw,
-  Search,
   SlidersHorizontal,
-  Trash2,
   Type,
-  Upload,
   X,
 } from 'lucide-react';
-import { fetchSystemTelemetry, openExternalUrl, pickExportDirectory, type Api, type DetectionMode, type SystemCacheInfo, type SystemTelemetry } from '../api';
+import {
+  fetchSystemTelemetry,
+  pickExportDirectory,
+  type Api,
+  type DetectionMode,
+  type SystemCacheInfo,
+  type SystemTelemetry,
+} from '../api';
 import { MangaCleanLogo } from './YuchiCleanIcons';
 import { PromptEditorDialog } from './PromptEditorDialog';
 import { ShortcutsDialog } from './ShortcutsDialog';
@@ -41,6 +36,23 @@ import {
   type AtelierSettings,
   type StylePreset,
 } from '../utils/settingsStorage';
+import { Button, ConfirmDialog, Toast } from './settings/SettingsPrimitives';
+import {
+  AboutTab,
+  AdvancedTab,
+  DETECTION_ENGINES,
+  EngineTab,
+  FontsTab,
+  formatCacheBytes,
+  GeneralExportTab,
+  MANAGEABLE_MODELS,
+  TranslationTab,
+  type ManageableModelSpec,
+  type SharedDeviceStatus,
+  type SupportedProvider,
+} from './settings/SettingsTabs';
+
+export { QuickExportDialog, type ExportBatchFormat } from './QuickExportDialog';
 
 export type Density = 'Balanced' | 'Compact' | 'Comfortable';
 export type SettingsSectionId = 'translation' | 'engine' | 'fonts' | 'display' | 'advanced' | 'about';
@@ -81,144 +93,7 @@ export type TranslationSettings = {
   modelAdjusted?: boolean;
 };
 
-type SupportedProvider = 'gemini' | 'openai' | 'deepseek';
-type OpenPopover = null | 'language' | 'keyMenu' | 'model' | 'prompt' | 'detection' | 'inpainting' | 'uiLanguage' | 'font' | 'autosave';
-
-const AUTO_SAVE_INTERVAL_OPTIONS: ReadonlyArray<{
-  value: 0 | 90 | 180 | 300 | 600 | 900 | 1800;
-  label: string;
-}> = [
-  { value: 0, label: 'Off' },
-  { value: 90, label: 'Every 90 sec' },
-  { value: 180, label: 'Every 3 min' },
-  { value: 300, label: 'Every 5 min' },
-  { value: 600, label: 'Every 10 min' },
-  { value: 900, label: 'Every 15 min' },
-  { value: 1800, label: 'Every 30 min' },
-];
-
 const FALLBACK_APP_VERSION = '1.5.2';
-
-const APP_CHANGELOG: ReadonlyArray<{ version: string; summary: string; items: string[] }> = [
-  {
-    version: '1.5.2',
-    summary: 'Tema Obsidian Studio Dark, penghematan RAM CoW + auto-unload, QA anti-kedip hitam, & panel Typography zero-scroll',
-    items: [
-      'Penghematan RAM backend Rust dengan Copy-on-Write (Arc<RgbImage>) untuk halaman belum diedit, lazy pre-warm detektor saat buka chapter, serta auto-unload detektor setelah 5 menit idle.',
-      'Tema tunggal Obsidian Studio Dark yang lebih pekat & bersih tanpa kabut panel IPS, menghapus opsi mode terang, serta ikon Yuchi pada installer NSIS.',
-      'QA Lightbox bebas kedip hitam lewat double-buffered thumbnail, pre-decode pratinjau HD off-DOM, dan LRU cache lintas tab QA.',
-      'Redesign panel Typography berkontras tinggi & zero-scroll (seluruh fitur Advanced langsung terjangkau dalam grid 2 kolom) + perbaikan pemotongan label di panel Pages.',
-      'Perbaikan presisi 8 handle resize bubble/lasso, tombol toggle Pages di bilah atas, Pengaturan minimalis tanpa deskripsi berlebih, dan tab Tentang khusus.',
-    ],
-  },
-  {
-    version: '1.5.1',
-    summary: 'Lasso Bubble adjustable, kotak deteksi tajam, pan/zoom 60–144 FPS, pindah page instan, & Pages ala studio',
-    items: [
-      'Alat Lasso (L) kini membuat kotak penanda "Bubble ke-2" yang bisa diatur panjang/lebarnya dulu dengan 8 handle sebelum dibersihkan via tombol khusus Hapus Isi Lasso (H), tetap aktif untuk Translate/Typeset, dan otomatis dipertahankan saat Detect ulang.',
-      'Upgrade visual kotak deteksi tajam berhalo kontras ganda, handle bulat/kapsul ala Figma, serta chip ukuran piksel live saat resize.',
-      'Performa kanvas lebih ringan & mulus: pan/zoom tergabung ke requestAnimationFrame + GPU translate3d pada overlay, cache JPEG di memori Rust untuk pindah halaman instan tanpa jeda & tanpa garis biru, serta dropdown interval Auto-Save (.yui) di Pengaturan.',
-      'Redesign panel Pages yang lebih padat, tajam, berindikator aksen kiri, menampilkan nama file asli, badge progres mikro, dan hover-to-preload.',
-    ],
-  },
-  {
-    version: '1.5.0',
-    summary: 'Detektor custom MajimeV2 + Post-Detection Verification, ShimejiV1, Auto White-Halo, & Synced Restore',
-    items: [
-      'Upgrade detektor default ke MajimeV2 (YOLO26l 1024px · 3 kelas) dengan Smart Tiling, interpolasi bilinear eksak, dan Post-Detection Verification (DBNet++/OCR + filter nomor halaman) serta opsi ShimejiV1 spesialis speech bubble.',
-      'Auto White-Halo Masking + slider Mask Expand (0–12 px) untuk teks bertepi putih di atas screentone, serta kursor cermin sinkron kiri–kanan pada alat Restore.',
-      'Split Save (.yui / .yuipack) pada bilah atas dan penguncian DevTools/F12 serta optimasi LTO/strip pada build rilis.',
-    ],
-  },
-  {
-    version: '1.4.0',
-    summary: 'Checklist QA per halaman, scan sisa teks, tombol Siap Rilis, & slider Before/After di QA',
-    items: [
-      'Checklist QA otomatis lintas halaman (C7): memeriksa overflow, balon belum diterjemahkan, font hilang/fallback, pemindaian sisa teks mentah di gambar Clean (Ogkalu), serta tombol "Siap Rilis" per halaman maupun seluruh chapter (tersimpan di .yui).',
-      'Perbandingan Sebelum/Sesudah dengan slider interaktif (C8) di modal Inspeksi QA 1:1 (Raw ↔ Final & Raw ↔ Clean) untuk mengecek kualitas inpainting secara instan.',
-    ],
-  },
-  {
-    version: '1.3.2',
-    summary: 'Deteksi otomatis cover volume di Rak Studio',
-    items: [
-      'Saat membuka chapter di dalam folder volume (mis. Vol 1..Vol 5), YuchiVers otomatis mendeteksi gambar cover/poster di folder volume induk untuk ditampilkan di Rak Studio tanpa mengganggu daftar halaman kerja.',
-    ],
-  },
-  {
-    version: '1.3.1',
-    summary: 'Cover & thumbnail tajam, QA Lightbox HD + 1:1 Inspector, & perbaikan teks Pengaturan',
-    items: [
-      'Thumbnail Rak Studio & Page Strip ditingkatkan ke 600px Lanczos3 (JPEG q=88) + auto-refresh cover proyek lama agar tidak lagi blur.',
-      'QA Lightbox didesain ulang: kartu portrait penuh tanpa terpotong, pratinjau HD 960px Lanczos3 (Final / Clean / Raw), pengatur kerapatan kolom, dan modal inspeksi 1:1 resolusi penuh.',
-      'Perbaikan teks terpotong (…) pada keterangan Engine, dropdown model, Uji kalimat, Lanjutan, dan folder ekspor di dialog Pengaturan.',
-    ],
-  },
-  {
-    version: '1.3.0',
-    summary: 'Tategaki vertikal, akselerasi GPU DirectML, & paket .yuipack',
-    items: [
-      'Teks vertikal asli (Tategaki) di Typeset → Advanced: huruf tegak tersusun atas-bawah, kolom kanan-ke-kiri, dan rotasi otomatis tanda baca vertikal (…, —, 「」).',
-      'Akselerasi GPU DirectML (DirectX 12) opsional untuk LaMa, Ogkalu, & PP-OCRv4 dengan fallback otomatis ke CPU + toggle di Pengaturan → Engine.',
-      'Paket proyek chapter tunggal (.yuipack): kemas semua halaman .yui dalam 1 berkas dan buka langsung lewat File Picker atau Drag & Drop.',
-    ],
-  },
-  {
-    version: '1.2.0',
-    summary: 'Glosarium per seri & Preset Export Batch',
-    items: [
-      'Glosarium per seri: daftar nama karakter, istilah, & aturan panggilan otomatis disuntikkan ke Translate API dan Manual Bridge.',
-      'Preset Export Batch sekali klik (Rilis Web, Arsip CBZ, Paket Lengkap JPG+CBZ+PSD, atau preset kustom) yang mengikuti rentang halaman.',
-    ],
-  },
-  {
-    version: '1.1.0',
-    summary: 'Fitur harian & keamanan sesi',
-    items: [
-      'Autosave otomatis setiap 90 detik & pemulihan sesi jika aplikasi tertutup mendadak.',
-      'Panel info ukuran cache & tombol Bersihkan cache di Pengaturan → Lanjutan.',
-      'Toggle "Hanya kosong / berubah" di Translate untuk hemat kuota API.',
-      'Indikator keyakinan OCR (confidence) pada daftar balon terdeteksi.',
-      'Versi dinamis & daftar changelog langsung di Pengaturan.',
-    ],
-  },
-  {
-    version: '1.0.3',
-    summary: 'Perbaikan inti dari audit menyeluruh',
-    items: [
-      'Menyamakan hasil Detect 1 halaman & Auto-Clean di mode Shima.',
-      'Drag-drop ke strip halaman menambah halaman chapter & terkunci saat sibuk/modal terbuka.',
-      'Pembersihan otomatis cache recent_imports lama saat startup.',
-      'Dukungan stem ganda (01.jpg.yui / 01.png.yui) & abaikan .yui nyasar di folder gambar.',
-      'Manual Bridge melewati tag OCR kosong agar LLM tidak halu.',
-    ],
-  },
-  {
-    version: '1.0.2',
-    summary: 'Perbaikan deteksi & balon Shima',
-    items: [
-      'Balon kecil tertutup (seperti えと…) kembali terdeteksi & terhapus di mode Shima.',
-      'Pelindung ray-cast 4 arah mencegah kotak deteksi menembus dinding balon.',
-      'Label model Bubble Mode dikembalikan menjadi Shima.',
-    ],
-  },
-  {
-    version: '1.0.1',
-    summary: 'Persistensi .yui chapter & riwayat Beranda',
-    items: [
-      'Buka folder chapter otomatis memulihkan berkas .yui hasil hapus/edit sebelumnya.',
-      'Save (Ctrl+S) menyimpan seluruh halaman yang diubah dalam chapter sekaligus.',
-      'Dialog file native Windows & native drag-drop menjaga path asli di Rak Studio.',
-    ],
-  },
-];
-
-function formatCacheBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
 
 const FALLBACK_PRESETS: StylePreset[] = [
   {
@@ -244,36 +119,41 @@ const MODEL_CHOICES: Record<SupportedProvider, string[]> = {
   deepseek: ['deepseek-chat', 'deepseek-reasoner'],
 };
 
-const PROVIDER_SEGMENTS: ReadonlyArray<{ value: SupportedProvider; label: string }> = [
-  { value: 'gemini', label: 'Gemini' },
-  { value: 'openai', label: 'OpenAI' },
-  { value: 'deepseek', label: 'DeepSeek' },
-];
-
-const PROVIDER_KEY_URLS: Record<SupportedProvider, string> = {
-  gemini: 'https://aistudio.google.com/apikey',
-  openai: 'https://platform.openai.com/api-keys',
-  deepseek: 'https://platform.deepseek.com/api_keys',
-};
-
-const TARGET_LANGUAGE_OPTIONS: ReadonlyArray<{ value: string; label: string; sublabel: string }> = [
-  { value: 'JA → ID', label: 'Indonesia (ID)', sublabel: 'Jepang → Indonesia' },
-  { value: 'JA → EN', label: 'English (EN)', sublabel: 'Jepang → Inggris' },
-];
-
-const UI_LANGUAGE_OPTIONS: ReadonlyArray<{ value: 'id' | 'en' | 'ja'; label: string }> = [
-  { value: 'id', label: 'Indonesia' },
-  { value: 'en', label: 'English' },
-  { value: 'ja', label: '日本語' },
-];
-
-const JUMP_BAR_ITEMS: ReadonlyArray<{ id: SettingsSectionId; label: string; anchorId: string }> = [
-  { id: 'translation', label: 'Terjemahan', anchorId: 'section-translation' },
-  { id: 'engine', label: 'Engine & AI', anchorId: 'section-engine' },
-  { id: 'fonts', label: 'Font Komik', anchorId: 'section-fonts' },
-  { id: 'display', label: 'Tampilan', anchorId: 'section-display' },
-  { id: 'advanced', label: 'Lanjutan', anchorId: 'section-advanced' },
-  { id: 'about', label: 'Tentang', anchorId: 'section-about' },
+const NAV_ITEMS: ReadonlyArray<{
+  id: SettingsSectionId;
+  label: string;
+  subtitle: string;
+}> = [
+  {
+    id: 'translation',
+    label: 'Terjemahan',
+    subtitle: 'Atur penyedia AI, kunci API, gaya bahasa, dan uji hasil terjemahan.',
+  },
+  {
+    id: 'engine',
+    label: 'Engine & AI',
+    subtitle: 'Pantau perangkat keras, pilih model lokal, dan atur akselerasi.',
+  },
+  {
+    id: 'fonts',
+    label: 'Font Komik',
+    subtitle: 'Atur font utama, pratinjau di balon bicara, dan pilih preset tipografi.',
+  },
+  {
+    id: 'display',
+    label: 'Umum & Ekspor',
+    subtitle: 'Atur format keluaran, folder tujuan, bahasa, dan simpan otomatis.',
+  },
+  {
+    id: 'advanced',
+    label: 'Lanjutan',
+    subtitle: 'Sesuaikan perilaku editor, pintasan keyboard, dan penyimpanan lokal.',
+  },
+  {
+    id: 'about',
+    label: 'Tentang',
+    subtitle: 'Informasi aplikasi, status perangkat lokal, dan riwayat perubahan.',
+  },
 ];
 
 const DEFAULT_FONTS = [
@@ -298,118 +178,6 @@ const DEFAULT_PRESET_FONTS: Record<1 | 2 | 3 | 4 | 5, string> = {
   4: 'Anime Ace',
   5: 'Bangers',
 };
-
-interface ManageableModelSpec {
-  id: string;
-  name: string;
-  category: 'Deteksi' | 'OCR' | 'Inpainting';
-  sizeLabel: string;
-  telemetryKey?: 'yolo' | 'majime' | 'shimeji' | 'ogkalu' | 'inpainter';
-  defaultInstalled: boolean;
-  requiresGpu: boolean;
-}
-
-const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
-  {
-    id: 'majime_v2',
-    name: 'MajimeV2',
-    category: 'Deteksi',
-    sizeLabel: '95 MB',
-    telemetryKey: 'majime',
-    defaultInstalled: true,
-    requiresGpu: false,
-  },
-  {
-    id: 'shimeji_v1',
-    name: 'ShimejiV1',
-    category: 'Deteksi',
-    sizeLabel: '78 MB',
-    telemetryKey: 'shimeji',
-    defaultInstalled: true,
-    requiresGpu: false,
-  },
-  {
-    id: 'ogkalu',
-    name: 'Ogkalu ONNX v4',
-    category: 'Deteksi',
-    sizeLabel: '11 MB',
-    telemetryKey: 'ogkalu',
-    defaultInstalled: true,
-    requiresGpu: false,
-  },
-  {
-    id: 'ppocr_v4_en',
-    name: 'PP-OCRv4 English',
-    category: 'OCR',
-    sizeLabel: '12 MB',
-    defaultInstalled: true,
-    requiresGpu: false,
-  },
-  {
-    id: 'windows_ocr',
-    name: 'Windows OCR',
-    category: 'OCR',
-    sizeLabel: 'Built-in',
-    defaultInstalled: true,
-    requiresGpu: false,
-  },
-  {
-    id: 'lama',
-    name: 'Auto LaMa (ONNX)',
-    category: 'Inpainting',
-    sizeLabel: '111 MB',
-    telemetryKey: 'inpainter',
-    defaultInstalled: true,
-    requiresGpu: false,
-  },
-  {
-    id: 'opencv',
-    name: 'Solid / Telea Inpaint',
-    category: 'Inpainting',
-    sizeLabel: 'Built-in',
-    defaultInstalled: true,
-    requiresGpu: false,
-  },
-];
-
-const FONT_PREVIEW_JP = 'みんなの驚きで土砂降りになった';
-const FONT_PREVIEW_ID = 'Saking kagetnya semua, turun hujan deras.';
-
-const DETECTION_ENGINES = [
-  {
-    id: 'majime_v2' as const,
-    label: 'MajimeV2 (Default)',
-    status: 'Terpasang' as const,
-    sizeLabel: '95 MB',
-  },
-  {
-    id: 'shimeji_v1' as const,
-    label: 'ShimejiV1 (Bubble)',
-    status: 'Terpasang' as const,
-    sizeLabel: '78 MB',
-  },
-  {
-    id: 'ogkalu' as const,
-    label: 'Ogkalu (Text)',
-    status: 'Terpasang' as const,
-    sizeLabel: '11 MB',
-  },
-];
-
-const INPAINTING_ENGINES = [
-  {
-    id: 'lama' as const,
-    label: 'Auto LaMa (ONNX)',
-    status: 'Terpasang' as const,
-    sizeLabel: '111 MB',
-  },
-  {
-    id: 'opencv' as const,
-    label: 'Solid / Telea Inpaint',
-    status: 'Terpasang' as const,
-    sizeLabel: '0 MB',
-  },
-];
 
 const DEFAULT_SAMPLE_LINE = 'みんなの驚きで土砂降りになった';
 
@@ -457,123 +225,7 @@ function formatTestErrorBadge(message: string): string {
   if (/503|temporarily unavailable/i.test(message)) return 'Layanan sibuk (503)';
   if (/timeout|reach/i.test(message)) return 'Koneksi timeout';
   if (/offline/i.test(message)) return 'Engine offline';
-  return message.length > 36 ? `${message.slice(0, 33)}…` : message;
-}
-
-function getModelMetrics(modelId: string, provider: SupportedProvider): {
-  speed: 1 | 2 | 3;
-  cost: 1 | 2 | 3;
-  recommended: boolean;
-} {
-  const lower = modelId.toLowerCase();
-  if (lower.includes('flash-lite') || lower.includes('nano')) {
-    const recommended =
-      (provider === 'gemini' && (lower === 'gemini-2.5-flash-lite' || lower === 'gemini-3.5-flash-lite')) ||
-      (provider === 'openai' && lower === 'gpt-4.1-nano');
-    return { speed: 3, cost: 1, recommended };
-  }
-  if (lower.includes('flash') || lower.includes('mini') || lower === 'deepseek-chat') {
-    const recommended =
-      (provider === 'openai' && lower === 'gpt-4o-mini') ||
-      (provider === 'deepseek' && lower === 'deepseek-chat');
-    return { speed: 3, cost: 2, recommended };
-  }
-  if (lower.includes('pro') || lower.includes('reasoner') || lower === 'gpt-4o' || lower === 'gpt-4.1') {
-    return { speed: 2, cost: 3, recommended: false };
-  }
-  return { speed: 2, cost: 2, recommended: false };
-}
-
-function DotMeter({ label, score }: { label: string; score: 1 | 2 | 3 }) {
-  return (
-    <span className="hf-set-dot-meter" aria-label={`${label} ${score} dari 3`}>
-      <span className="hf-set-dot-meter-label">{label}</span>
-      <span className="hf-set-dot-meter-dots" aria-hidden="true">
-        {[1, 2, 3].map(idx => (
-          <span key={idx} className={`hf-set-meter-dot ${idx <= score ? 'is-filled' : ''}`} />
-        ))}
-      </span>
-    </span>
-  );
-}
-
-function SettingsPopover({
-  anchorEl,
-  align = 'left',
-  minWidth,
-  role,
-  ariaLabel,
-  children,
-}: {
-  anchorEl: HTMLElement | null;
-  align?: 'left' | 'right';
-  minWidth?: number;
-  role: 'listbox' | 'menu';
-  ariaLabel: string;
-  children: ReactNode;
-}) {
-  const [coords, setCoords] = useState<{
-    left: number;
-    width: number;
-    top?: number;
-    bottom?: number;
-    maxHeight: number;
-  } | null>(null);
-
-  useEffect(() => {
-    const update = () => {
-      if (!anchorEl || typeof anchorEl.getBoundingClientRect !== 'function') return;
-      const rect = anchorEl.getBoundingClientRect();
-      const vw = window.innerWidth || 1024;
-      const vh = window.innerHeight || 768;
-      const width = Math.min(Math.max(rect.width, minWidth ?? 0), vw - 24);
-      const rawLeft = align === 'right' ? rect.right - width : rect.left;
-      const left = Math.max(12, Math.min(rawLeft, vw - width - 12));
-      const spaceBelow = vh - rect.bottom - 12;
-      const spaceAbove = rect.top - 12;
-      const openUp = spaceBelow < 200 && spaceAbove > spaceBelow;
-      const maxHeight = Math.max(120, Math.min(272, openUp ? spaceAbove : spaceBelow));
-      setCoords(
-        openUp
-          ? { left, width, bottom: vh - rect.top + 6, maxHeight }
-          : { left, width, top: rect.bottom + 6, maxHeight },
-      );
-    };
-    update();
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    return () => {
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-    };
-  }, [anchorEl, align, minWidth]);
-
-  const style: CSSProperties = coords
-    ? {
-        left: coords.left,
-        width: coords.width,
-        maxHeight: coords.maxHeight,
-        ...(coords.top !== undefined ? { top: coords.top } : { bottom: coords.bottom }),
-      }
-    : {
-        visibility: 'hidden',
-        left: 0,
-        top: 0,
-      };
-
-  return createPortal(
-    <div
-      className="hf-set-popover"
-      role={role}
-      aria-label={ariaLabel}
-      data-atelier-select-open="true"
-      data-settings-popover-menu="true"
-      style={style}
-    >
-      {children}
-    </div>,
-    window.document.body,
-  );
+  return message.length > 42 ? `${message.slice(0, 39)}...` : message;
 }
 
 function buildNormalizedDraft(detectionMode: DetectionMode): AtelierSettings {
@@ -601,6 +253,7 @@ function buildNormalizedDraft(detectionMode: DetectionMode): AtelierSettings {
     defaultExportFormat: 'cbz' as const,
     exportFolder: '~/Yuchi/Exports',
     uiLanguage: 'id' as const,
+    autoSaveIntervalSec: 180 as const,
   };
   const defaultTypography = defaults.typography ?? {
     defaultFont: 'CC Wild Words',
@@ -707,6 +360,7 @@ function countSettingsDiff(
   if (base.appearance.defaultExportFormat !== current.appearance.defaultExportFormat) count++;
   if (base.appearance.exportFolder !== current.appearance.exportFolder) count++;
   if (base.appearance.uiLanguage !== current.appearance.uiLanguage) count++;
+  if ((base.appearance.autoSaveIntervalSec ?? 180) !== (current.appearance.autoSaveIntervalSec ?? 180)) count++;
   if (base.typography.defaultFont !== current.typography.defaultFont) count++;
   if (base.typography.defaultPresetSlot !== current.typography.defaultPresetSlot) count++;
   if (JSON.stringify(base.typography.presetFonts ?? {}) !== JSON.stringify(current.typography.presetFonts ?? {})) count++;
@@ -714,49 +368,6 @@ function countSettingsDiff(
   if (base.typography.autoFitDefault !== current.typography.autoFitDefault) count++;
   count += downloadedModelCount;
   return count;
-}
-
-function prefersReducedMotion(): boolean {
-  try {
-    return Boolean(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-  } catch {
-    return false;
-  }
-}
-
-function scrollBodyTo(container: HTMLElement, targetTop: number, durationMs = 200): () => void {
-  const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-  const destination = Math.max(0, Math.min(targetTop, maxScroll));
-  if (durationMs <= 0 || prefersReducedMotion() || typeof requestAnimationFrame !== 'function') {
-    container.scrollTop = destination;
-    return () => {};
-  }
-  const startTop = container.scrollTop;
-  const delta = destination - startTop;
-  if (Math.abs(delta) < 1) {
-    container.scrollTop = destination;
-    return () => {};
-  }
-  let rafId = 0;
-  let cancelled = false;
-  const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  const step = (now: number) => {
-    if (cancelled) return;
-    const elapsed = now - startTime;
-    const t = Math.min(1, Math.max(0, elapsed / durationMs));
-    const eased = 1 - Math.pow(1 - t, 3);
-    container.scrollTop = startTop + delta * eased;
-    if (t < 1) {
-      rafId = requestAnimationFrame(step);
-    } else {
-      container.scrollTop = destination;
-    }
-  };
-  rafId = requestAnimationFrame(step);
-  return () => {
-    cancelled = true;
-    if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
-  };
 }
 
 export function ModalFrame({
@@ -882,7 +493,6 @@ export function PreferencesDialog(props: {
   const [editingKey, setEditingKey] = useState(false);
   const [keyDirty, setKeyDirty] = useState(false);
   const [showKey, setShowKey] = useState(false);
-  const [copiedKey, setCopiedKey] = useState(false);
   const [configInfo, setConfigInfo] = useState<TranslationSettings | null>(null);
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -890,15 +500,39 @@ export function PreferencesDialog(props: {
 
   const [apiKeyStatus, setApiKeyStatus] = useState<ApiKeyStatus>({ state: 'empty' });
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(resolvedInitialSection);
-  const [flashedSection, setFlashedSection] = useState<SettingsSectionId | null>(null);
-  const [modelsOpen, setModelsOpen] = useState(() => resolvedInitialSection === 'engine');
-  const [advancedOpen, setAdvancedOpen] = useState(true);
   const [activeSubDialog, setActiveSubDialog] = useState<null | 'prompt' | 'shortcuts'>(null);
+  const [confirmAction, setConfirmAction] = useState<null | 'discard' | 'clearCache'>(null);
   const [appVersion, setAppVersion] = useState<string>(FALLBACK_APP_VERSION);
   const [cacheInfo, setCacheInfo] = useState<SystemCacheInfo | null>(null);
   const [cacheBusy, setCacheBusy] = useState(false);
-  const [cacheNotice, setCacheNotice] = useState('');
 
+  const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<number>(0);
+  const [extraInstalledModels, setExtraInstalledModels] = useState<string[]>([]);
+  const [catalogFonts, setCatalogFonts] = useState<string[]>([]);
+
+  const [sampleInput, setSampleInput] = useState(DEFAULT_SAMPLE_LINE);
+  const [sampleOutput, setSampleOutput] = useState<string | null>(null);
+  const [sampleLoading, setSampleLoading] = useState(false);
+  const [sampleError, setSampleError] = useState<string | null>(null);
+
+  const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
+  const [enginePrefs, setEnginePrefs] = useState<{
+    executionProvider: 'auto' | 'cpu';
+    directmlAvailable: boolean;
+    activeProvider: string;
+  }>({ executionProvider: 'auto', directmlAvailable: true, activeProvider: 'Auto (DirectML siap)' });
+  const [enginePrefsBusy, setEnginePrefsBusy] = useState(false);
+
+  const keyInputRef = useRef<HTMLInputElement>(null);
+  const fontFileInputRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const navBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const verifySeqRef = useRef(0);
+  const userEditedTranslateRef = useRef(false);
+  const downloadTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // App version from Tauri
   useEffect(() => {
     let cancelled = false;
     if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
@@ -913,8 +547,9 @@ export function PreferencesDialog(props: {
     };
   }, []);
 
+  // Cache info when Advanced tab opens
   useEffect(() => {
-    if ((activeSection !== 'advanced' && !advancedOpen) || !props.api) return;
+    if (activeSection !== 'advanced' || !props.api) return;
     let cancelled = false;
     void props.api
       .getSystemCache()
@@ -925,148 +560,16 @@ export function PreferencesDialog(props: {
     return () => {
       cancelled = true;
     };
-  }, [activeSection, advancedOpen, props.api]);
+  }, [activeSection, props.api]);
 
-  const handleClearCache = async () => {
-    if (!props.api || cacheBusy) return;
-    setCacheBusy(true);
-    setCacheNotice('');
-    try {
-      const res = await props.api.clearSystemCache();
-      setCacheInfo(prev => ({
-        recentImportsBytes: res.recentImportsBytes,
-        recentImportsCount: 0,
-        autosaveBytes: res.autosaveBytes,
-        autosaveCount: res.autosaveBytes > 0 ? 1 : 0,
-        totalBytes: res.totalBytes,
-        cacheDir: prev?.cacheDir ?? '',
-      }));
-      setCacheNotice(
-        res.freedBytes > 0
-          ? `Dibebaskan ${formatCacheBytes(res.freedBytes)} (${res.removedEntries} item)`
-          : 'Cache sudah bersih'
-      );
-    } catch {
-      setCacheNotice('Gagal membersihkan cache');
-    } finally {
-      setCacheBusy(false);
-    }
-  };
-
-  const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
-  const [downloadProgress, setDownloadProgress] = useState<number>(0);
-  const [extraInstalledModels, setExtraInstalledModels] = useState<string[]>([]);
-  const [catalogFonts, setCatalogFonts] = useState<string[]>([]);
-
-  const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
-  const [popoverAnchorEl, setPopoverAnchorEl] = useState<HTMLElement | null>(null);
-  const [langSearch, setLangSearch] = useState('');
-
-  const [sampleInput, setSampleInput] = useState(DEFAULT_SAMPLE_LINE);
-  const [sampleOutput, setSampleOutput] = useState<string | null>(null);
-  const [sampleLoading, setSampleLoading] = useState(false);
-  const [sampleError, setSampleError] = useState<string | null>(null);
-
-  const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
-
-  const keyInputRef = useRef<HTMLInputElement>(null);
-  const fontFileInputRef = useRef<HTMLInputElement>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const jumpBarRef = useRef<HTMLElement>(null);
-  const verifySeqRef = useRef(0);
-  const userEditedTranslateRef = useRef(false);
-  const cancelScrollRef = useRef<(() => void) | null>(null);
-  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const downloadTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const triggerSectionFlash = (sectionId: SettingsSectionId) => {
-    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
-    setFlashedSection(null);
-    const apply = () => {
-      setFlashedSection(sectionId);
-      flashTimerRef.current = setTimeout(() => {
-        setFlashedSection(prev => (prev === sectionId ? null : prev));
-      }, 1200);
-    };
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(apply);
-    } else {
-      apply();
-    }
-  };
-
-  const scrollToSection = (
-    sectionId: SettingsSectionId,
-    options: { focusFirstControl?: boolean; highlight?: boolean; instant?: boolean } = {},
-  ) => {
-    setOpenPopover(null);
-    setPopoverAnchorEl(null);
-    setActiveSection(sectionId);
-    if (sectionId === 'advanced') setAdvancedOpen(true);
-    if (bodyRef.current) {
-      cancelScrollRef.current?.();
-      cancelScrollRef.current = scrollBodyTo(bodyRef.current, 0, options.instant ? 0 : 0);
-    }
-    if (options.highlight) {
-      triggerSectionFlash(sectionId);
-    }
-    if (options.focusFirstControl) {
-      requestAnimationFrame(() => {
-        const firstControl = dialogRef.current?.querySelector<HTMLElement>(
-          `[data-section-first-control="${sectionId}"]:not(:disabled)`,
-        );
-        if (firstControl) {
-          firstControl.focus({ preventScroll: true });
-        }
-      });
-    }
-  };
-
-  const scrollToSectionRef = useRef(scrollToSection);
-  scrollToSectionRef.current = scrollToSection;
-
-  // Deep-link on open when initialSection !== 'translation'
-  useEffect(() => {
-    if (resolvedInitialSection === 'translation') {
-      if (bodyRef.current) bodyRef.current.scrollTop = 0;
-      setActiveSection('translation');
-      return;
-    }
-    if (resolvedInitialSection === 'engine') setModelsOpen(true);
-    if (resolvedInitialSection === 'advanced') setAdvancedOpen(true);
-    const raf =
-      typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame(() => {
-            scrollToSectionRef.current(resolvedInitialSection, {
-              focusFirstControl: true,
-              highlight: false,
-            });
-          })
-        : null;
-    return () => {
-      if (raf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
-      cancelScrollRef.current?.();
-      if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
-    };
-  }, [resolvedInitialSection]);
-
-  // Cleanup download interval on unmount
+  // Cleanup download timer
   useEffect(() => {
     return () => {
       if (downloadTimerRef.current) clearInterval(downloadTimerRef.current);
     };
   }, []);
 
-  // Keep active sidebar/jump item visible when overflowing on compact screens
-  useEffect(() => {
-    const chip = jumpBarRef.current?.querySelector<HTMLElement>(`[data-jump-section="${activeSection}"]`);
-    if (chip && typeof chip.scrollIntoView === 'function') {
-      chip.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-    }
-  }, [activeSection]);
-
-  // Hydrate installed comic font catalog from backend when available
+  // Installed fonts catalog
   useEffect(() => {
     if (!props.api || typeof props.api.fontCatalog !== 'function') return;
     let alive = true;
@@ -1085,7 +588,7 @@ export function PreferencesDialog(props: {
     };
   }, [props.api]);
 
-  // Hydrate backend translation capabilities
+  // Translation capabilities from backend
   useEffect(() => {
     if (!props.api) return;
     let alive = true;
@@ -1150,14 +653,7 @@ export function PreferencesDialog(props: {
     };
   }, [props.api]);
 
-  // Hydrate system hardware telemetry for Engine GPU chip & DirectML preference
-  const [enginePrefs, setEnginePrefs] = useState<{
-    executionProvider: 'auto' | 'cpu';
-    directmlAvailable: boolean;
-    activeProvider: string;
-  }>({ executionProvider: 'auto', directmlAvailable: true, activeProvider: 'Auto (DirectML siap)' });
-  const [enginePrefsBusy, setEnginePrefsBusy] = useState(false);
-
+  // Shared hardware telemetry & DirectML prefs (used identically by Tab 2 & Tab 6)
   useEffect(() => {
     let alive = true;
     void fetchSystemTelemetry(props.api)
@@ -1177,46 +673,6 @@ export function PreferencesDialog(props: {
       alive = false;
     };
   }, [props.api]);
-
-  const handleSetExecutionProvider = async (next: 'auto' | 'cpu') => {
-    if (!props.api || enginePrefsBusy || enginePrefs.executionProvider === next) return;
-    setEnginePrefsBusy(true);
-    try {
-      const updated = await props.api.setEnginePrefs(next);
-      setEnginePrefs(updated);
-    } catch {
-      // ignore
-    } finally {
-      setEnginePrefsBusy(false);
-    }
-  };
-
-  // Close open popovers on outside click or Escape
-  useEffect(() => {
-    if (!openPopover) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-settings-popover-root="true"], [data-settings-popover-menu="true"]')) return;
-      setOpenPopover(null);
-      setPopoverAnchorEl(null);
-      setLangSearch('');
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpenPopover(null);
-        setPopoverAnchorEl(null);
-        setLangSearch('');
-      }
-    };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [openPopover]);
 
   const activeProvider: SupportedProvider = normalizeProvider(draft.translate.providerName);
   const curatedModels = MODEL_CHOICES[activeProvider] ?? MODEL_CHOICES.gemini;
@@ -1244,6 +700,9 @@ export function PreferencesDialog(props: {
 
   const effectiveApiKeyStatus: ApiKeyStatus = useMemo(() => {
     if (apiKeyStatus.state === 'testing' || apiKeyStatus.state === 'error') {
+      return apiKeyStatus;
+    }
+    if (apiKeyStatus.state === 'untested') {
       return apiKeyStatus;
     }
     if (trimmedKeyInput) {
@@ -1281,43 +740,11 @@ export function PreferencesDialog(props: {
     }),
     [draft.typography.presetFonts],
   );
-  const selectedPresetFont = presetFontsMap[draft.typography.defaultPresetSlot] ?? draft.typography.defaultFont;
 
   const dirtyCount = useMemo(
     () => countSettingsDiff(baseline, draft, hasUnsavedKeyInput, extraInstalledModels.length),
     [baseline, draft, hasUnsavedKeyInput, extraInstalledModels.length],
   );
-
-  const selectedModelMetrics = getModelMetrics(cleanSelectedModel, activeProvider);
-  const activeLangOption =
-    TARGET_LANGUAGE_OPTIONS.find(opt => opt.value === draft.translate.langPair) ?? TARGET_LANGUAGE_OPTIONS[0];
-  const filteredLanguages = useMemo(() => {
-    const q = langSearch.trim().toLowerCase();
-    if (!q) return TARGET_LANGUAGE_OPTIONS;
-    return TARGET_LANGUAGE_OPTIONS.filter(
-      opt => opt.label.toLowerCase().includes(q) || opt.sublabel.toLowerCase().includes(q),
-    );
-  }, [langSearch]);
-
-  const activeDetection =
-    DETECTION_ENGINES.find(item => item.id === draft.bubbleOcr.detectionModel) ?? DETECTION_ENGINES[0];
-  const activeInpainting =
-    INPAINTING_ENGINES.find(item => item.id === draft.inpainting.defaultEngine) ?? INPAINTING_ENGINES[0];
-  const activeUiLang =
-    UI_LANGUAGE_OPTIONS.find(opt => opt.value === draft.appearance.uiLanguage) ?? UI_LANGUAGE_OPTIONS[0];
-
-  const gpuDetected = Boolean(
-    telemetry?.gpu &&
-      telemetry.gpu.mode &&
-      !/cpu/i.test(telemetry.gpu.mode) &&
-      (telemetry.gpu.vramTotalGb > 0 || /cuda|directml|gpu|rocm|metal/i.test(telemetry.gpu.mode)),
-  );
-  const gpuTooltip = gpuDetected && telemetry?.gpu
-    ? `${telemetry.gpu.shortName || telemetry.gpu.name}${telemetry.gpu.vramTotalGb > 0 ? ` · ${telemetry.gpu.vramTotalGb.toFixed(1)} GB VRAM` : ''}`
-    : 'Akselerasi CPU lokal aktif';
-
-  const displayedSampleOutput =
-    sampleOutput ?? samplePreviewForPreset(activePresetId, draft.translate.langPair);
 
   const isModelInstalled = (spec: ManageableModelSpec): boolean => {
     if (extraInstalledModels.includes(spec.id)) return true;
@@ -1328,6 +755,98 @@ export function PreferencesDialog(props: {
   };
 
   const installedModelCount = MANAGEABLE_MODELS.filter(isModelInstalled).length;
+
+  const deviceStatus = useMemo<SharedDeviceStatus>(() => {
+    const gpuDetected = Boolean(
+      telemetry?.gpu &&
+        telemetry.gpu.mode &&
+        !/cpu/i.test(telemetry.gpu.mode) &&
+        (telemetry.gpu.vramTotalGb > 0 || /cuda|directml|gpu|rocm|metal/i.test(telemetry.gpu.mode)),
+    );
+    const gpuTitle = gpuDetected && telemetry?.gpu
+      ? (telemetry.gpu.shortName || telemetry.gpu.name || 'GPU terdeteksi')
+      : 'CPU lokal';
+    const gpuDetail = gpuDetected && telemetry?.gpu
+      ? (telemetry.gpu.vramTotalGb > 0 ? `${telemetry.gpu.vramTotalGb.toFixed(1)} GB VRAM` : 'GPU aktif')
+      : 'Tanpa GPU akselerasi';
+
+    const directmlActive = enginePrefs.executionProvider !== 'cpu' && enginePrefs.directmlAvailable && gpuDetected;
+    const directmlTitle =
+      enginePrefs.executionProvider === 'cpu'
+        ? 'Mode CPU'
+        : directmlActive
+          ? 'Aktif'
+          : enginePrefs.directmlAvailable
+            ? 'Siap'
+            : 'Tidak tersedia';
+
+    const aiLocalSummary =
+      enginePrefs.executionProvider === 'cpu'
+        ? 'ONNX · CPU saja'
+        : gpuDetected
+          ? 'ONNX · DirectML (GPU)'
+          : 'ONNX · CPU lokal';
+
+    return {
+      gpuDetected,
+      gpuTitle,
+      gpuDetail,
+      directmlTitle,
+      directmlDetail: enginePrefs.activeProvider,
+      installedModelCount,
+      totalModelCount: MANAGEABLE_MODELS.length,
+      aiLocalSummary,
+    };
+  }, [telemetry, enginePrefs, installedModelCount]);
+
+  const activeDetectionLabel =
+    (DETECTION_ENGINES.find(e => e.id === draft.bubbleOcr.detectionModel) ?? DETECTION_ENGINES[0]).label;
+
+  const switchSection = (nextSection: SettingsSectionId) => {
+    setActiveSection(nextSection);
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  };
+
+  const handleNavKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let targetIdx: number | null = null;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      targetIdx = (idx + 1) % NAV_ITEMS.length;
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      targetIdx = (idx - 1 + NAV_ITEMS.length) % NAV_ITEMS.length;
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      targetIdx = 0;
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      targetIdx = NAV_ITEMS.length - 1;
+    }
+    if (targetIdx !== null) {
+      switchSection(NAV_ITEMS[targetIdx].id);
+      navBtnRefs.current[targetIdx]?.focus();
+    }
+  };
+
+  // --- Existing Backend & State Handlers (logic preserved intact) ---
+
+  const handleSetExecutionProvider = async (next: 'auto' | 'cpu') => {
+    if (!props.api || enginePrefsBusy || enginePrefs.executionProvider === next) return;
+    setEnginePrefsBusy(true);
+    try {
+      const updated = await props.api.setEnginePrefs(next);
+      setEnginePrefs(updated);
+      Toast.info(
+        next === 'cpu' ? 'Akselerasi beralih ke CPU saja' : 'Akselerasi diatur ke Otomatis (GPU)',
+      );
+    } catch {
+      Toast.error('Gagal mengubah mode akselerasi');
+    } finally {
+      setEnginePrefsBusy(false);
+    }
+  };
 
   const handleDownloadModel = (spec: ManageableModelSpec) => {
     if (downloadingModelId) return;
@@ -1385,6 +904,7 @@ export function PreferencesDialog(props: {
           },
         };
       });
+      Toast.success(`${addedNames.length} font ditambahkan`, addedNames.join(', '));
     }
     if (fontFileInputRef.current) fontFileInputRef.current.value = '';
   };
@@ -1397,16 +917,12 @@ export function PreferencesDialog(props: {
     setVerifiedForKey(null);
     setEditingKey(false);
     setKeyDirty(false);
+    setShowKey(false);
     setApiKeyInput('');
     setSampleOutput(null);
     setSampleError(null);
-    const nextMatchesSaved =
-      Boolean(configInfo?.configured) && normalizeProvider(configInfo?.providerName) === nextProvider;
-    setApiKeyStatus(
-      nextMatchesSaved
-        ? { state: 'connected', latencyMs: configInfo?.latencyMs ?? 0 }
-        : { state: 'empty' },
-    );
+    // Reset test status whenever provider changes
+    setApiKeyStatus({ state: 'untested' });
     setDraft(prev => ({
       ...prev,
       translate: {
@@ -1423,12 +939,8 @@ export function PreferencesDialog(props: {
     setKeyDirty(true);
     setApiKeyInput(raw);
     setVerifiedForKey(null);
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      setApiKeyStatus({ state: 'empty' });
-    } else {
-      setApiKeyStatus({ state: 'untested' });
-    }
+    // Reset test status whenever API key changes
+    setApiKeyStatus(raw.trim() ? { state: 'untested' } : { state: 'empty' });
     const sig = detectKeySignature(raw);
     if (sig === 'gemini' && activeProvider !== 'gemini') {
       setDraft(prev => ({
@@ -1441,6 +953,22 @@ export function PreferencesDialog(props: {
         translate: { ...prev.translate, providerName: 'openai', model: MODEL_CHOICES.openai[0] },
       }));
     }
+  };
+
+  const handleModelChange = (nextModel: string) => {
+    userEditedTranslateRef.current = true;
+    setVerifiedForKey(null);
+    // Reset test status whenever model changes
+    setApiKeyStatus(hasKeyAvailable ? { state: 'untested' } : { state: 'empty' });
+    setDraft(prev => ({
+      ...prev,
+      translate: {
+        ...prev.translate,
+        model: nextModel,
+        autoPickCheapest: false,
+        modelStrategy: 'manual',
+      },
+    }));
   };
 
   const runTest = async () => {
@@ -1536,7 +1064,6 @@ export function PreferencesDialog(props: {
   };
 
   const handleClearKey = async () => {
-    setOpenPopover(null);
     if (!props.api) {
       setApiKeyInput('');
       setEditingKey(true);
@@ -1549,9 +1076,12 @@ export function PreferencesDialog(props: {
       setConfigInfo(next);
       setApiKeyInput('');
       setEditingKey(false);
+      setKeyDirty(false);
+      setShowKey(false);
       setDiscoveredModels([]);
       setVerifiedForKey(null);
       setApiKeyStatus({ state: 'empty' });
+      Toast.info('API key dihapus');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menghapus key';
       setApiKeyStatus({ state: 'error', reason: formatTestErrorBadge(msg) });
@@ -1564,15 +1094,15 @@ export function PreferencesDialog(props: {
     const valueToCopy = apiKeyInput.trim() || configInfo?.keyPreview || '';
     if (!valueToCopy) return;
     void navigator.clipboard?.writeText(valueToCopy).catch(() => {});
-    setCopiedKey(true);
-    setTimeout(() => setCopiedKey(false), 1200);
-    setOpenPopover(null);
+    Toast.success('API key disalin');
   };
 
   const handleReplaceKey = () => {
-    setOpenPopover(null);
     setEditingKey(true);
+    setKeyDirty(true);
     setApiKeyInput('');
+    setVerifiedForKey(null);
+    setApiKeyStatus({ state: 'empty' });
     requestAnimationFrame(() => keyInputRef.current?.focus());
   };
 
@@ -1583,6 +1113,34 @@ export function PreferencesDialog(props: {
         ...prev,
         appearance: { ...prev.appearance, exportFolder: picked },
       }));
+    }
+  };
+
+  const handleClearCacheConfirmed = async () => {
+    if (!props.api || cacheBusy) return;
+    setCacheBusy(true);
+    try {
+      const res = await props.api.clearSystemCache();
+      setCacheInfo(prev => ({
+        recentImportsBytes: res.recentImportsBytes,
+        recentImportsCount: 0,
+        autosaveBytes: res.autosaveBytes,
+        autosaveCount: res.autosaveBytes > 0 ? 1 : 0,
+        totalBytes: res.totalBytes,
+        cacheDir: prev?.cacheDir ?? '',
+      }));
+      setConfirmAction(null);
+      Toast.success(
+        res.freedBytes > 0 ? 'Cache lokal dibersihkan' : 'Cache sudah kosong',
+        res.freedBytes > 0
+          ? `Dibebaskan ${formatCacheBytes(res.freedBytes)} (${res.removedEntries} item)`
+          : undefined,
+      );
+    } catch {
+      setConfirmAction(null);
+      Toast.error('Gagal membersihkan cache lokal');
+    } finally {
+      setCacheBusy(false);
     }
   };
 
@@ -1665,6 +1223,7 @@ export function PreferencesDialog(props: {
       setKeyDirty(false);
       setExtraInstalledModels([]);
       props.onAtelierSettingsApplied?.(nextSettings);
+      Toast.success('Pengaturan tersimpan');
       props.onClose();
     } catch (reason) {
       const msg = reason instanceof Error ? reason.message : 'Gagal menyimpan pengaturan';
@@ -1678,11 +1237,13 @@ export function PreferencesDialog(props: {
   handleSaveRef.current = handleSave;
   const activeSubDialogRef = useRef(activeSubDialog);
   activeSubDialogRef.current = activeSubDialog;
+  const confirmActionRef = useRef(confirmAction);
+  confirmActionRef.current = confirmAction;
 
   // Global Ctrl+Enter saves main Settings dialog when dirty & no sub-dialog is open
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (activeSubDialogRef.current) return;
+      if (activeSubDialogRef.current || confirmActionRef.current) return;
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
@@ -1693,8 +1254,13 @@ export function PreferencesDialog(props: {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
-  const handleClose = () => {
-    if (!saving) props.onClose();
+  const handleRequestClose = () => {
+    if (saving) return;
+    if (dirtyCount > 0) {
+      setConfirmAction('discard');
+      return;
+    }
+    props.onClose();
   };
 
   const handleShortcutsChange = (nextBindings: Record<string, string>) => {
@@ -1716,1320 +1282,392 @@ export function PreferencesDialog(props: {
     saveAtelierSettings(persisted);
   };
 
-  const togglePopover = (name: Exclude<OpenPopover, null>, anchor: HTMLElement | null) => {
-    setLangSearch('');
-    setOpenPopover(prev => {
-      if (prev === name) {
-        setPopoverAnchorEl(null);
-        return null;
-      }
-      setPopoverAnchorEl(anchor);
-      return name;
-    });
-  };
+  const activeNavMeta = NAV_ITEMS.find(item => item.id === activeSection) ?? NAV_ITEMS[0];
+  const isAboutCleanFooter = activeSection === 'about' && dirtyCount === 0;
 
-  const activePromptDisplay = isCustomPrompt ? 'Kustom' : selectedPreset.name;
-  const activeNavMeta = JUMP_BAR_ITEMS.find(item => item.id === activeSection) ?? JUMP_BAR_ITEMS[0];
   const renderNavIcon = (id: SettingsSectionId) => {
     switch (id) {
       case 'translation':
-        return <Languages size={15} strokeWidth={1.65} aria-hidden="true" />;
+        return <Languages size={17} strokeWidth={1.7} aria-hidden="true" />;
       case 'engine':
-        return <Cpu size={15} strokeWidth={1.65} aria-hidden="true" />;
+        return <Cpu size={17} strokeWidth={1.7} aria-hidden="true" />;
       case 'fonts':
-        return <Type size={15} strokeWidth={1.65} aria-hidden="true" />;
+        return <Type size={17} strokeWidth={1.7} aria-hidden="true" />;
       case 'display':
-        return <Palette size={15} strokeWidth={1.65} aria-hidden="true" />;
+        return <FolderCog size={17} strokeWidth={1.7} aria-hidden="true" />;
       case 'advanced':
-        return <SlidersHorizontal size={15} strokeWidth={1.65} aria-hidden="true" />;
+        return <SlidersHorizontal size={17} strokeWidth={1.7} aria-hidden="true" />;
       case 'about':
-        return <Info size={15} strokeWidth={1.65} aria-hidden="true" />;
+        return <Info size={17} strokeWidth={1.7} aria-hidden="true" />;
     }
   };
 
   return (
     <ModalFrame
       title="Pengaturan"
-      ariaLabelledBy="hf-set-dialog-title"
+      ariaLabelledBy="ys-set-dialog-title"
       skipAutoFocus={resolvedInitialSection !== 'translation'}
-      onClose={handleClose}
+      onClose={handleRequestClose}
       className="atelier-settings-modal"
     >
-      <div className="hf-settings-dialog hf-settings-v3" ref={dialogRef} data-settings-dialog="v3">
-        <div className="hf-set-shell">
-          {/* LEFT MINIMAL NAVIGATION RAIL */}
-          <aside className="hf-set-sidebar" aria-label="Kategori pengaturan">
-            <div className="hf-set-sidebar-brand">
-              <MangaCleanLogo size={20} />
-              <div className="hf-set-sidebar-brand-copy">
-                <h2 id="hf-set-dialog-title" className="hf-set-header-title">
-                  Pengaturan
-                </h2>
-                <span className="hf-set-version-pill">v{appVersion}</span>
-              </div>
+      <div className="ys-settings-dialog" data-settings-dialog="v4">
+        {/* LEFT SIDEBAR (220px; <760px collapses to icon rail with tooltips) */}
+        <aside className="ys-set-sidebar" aria-label="Kategori pengaturan">
+          <div className="ys-set-brand">
+            <MangaCleanLogo size={22} />
+            <div className="ys-set-brand-text">
+              <h2 id="ys-set-dialog-title" className="ys-set-brand-title">
+                Pengaturan
+              </h2>
+              <span className="ys-set-brand-ver">v{appVersion}</span>
             </div>
+          </div>
 
-            <nav className="hf-set-nav" ref={jumpBarRef} role="tablist" aria-orientation="vertical" aria-label="Navigasi bagian pengaturan">
-              {JUMP_BAR_ITEMS.map(item => {
-                const active = activeSection === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-jump-section={item.id}
-                    className={`hf-set-nav-item ${active ? 'is-active' : ''}`}
-                    onClick={() => scrollToSection(item.id, { highlight: false, instant: true })}
-                  >
-                    {renderNavIcon(item.id)}
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
-
-            <div className="hf-set-sidebar-foot" role="status" aria-live="polite">
-              {dirtyCount > 0 ? (
-                <>
-                  <span className="hf-set-dirty-dot" aria-hidden="true" />
-                  <span className="hf-set-dirty-text">{dirtyCount} belum disimpan</span>
-                </>
-              ) : (
-                <>
-                  <Check size={13} strokeWidth={1.75} className="hf-set-saved-icon" aria-hidden="true" />
-                  <span className="hf-set-saved-text">Tersimpan</span>
-                </>
-              )}
-            </div>
-          </aside>
-
-          {/* RIGHT FOCUSED CONTENT STAGE */}
-          <div className="hf-set-main">
-            <div className="hf-set-header">
-              <div className="hf-set-stage-head">
-                <h3 className="hf-set-stage-title">{activeNavMeta.label}</h3>
-              </div>
-              <button
-                type="button"
-                className="hf-set-icon-btn"
-                aria-label="Tutup Pengaturan"
-                onClick={handleClose}
-              >
-                <X size={16} strokeWidth={1.5} />
-              </button>
-            </div>
-
-            {/* FOCUSED SINGLE-CATEGORY SCROLL BODY (all controls preserved 100%) */}
-            <div className="hf-set-body" ref={bodyRef}>
-              {/* SECTION 1 — TERJEMAHAN */}
-              <section
-                id="section-translation"
-                role="tabpanel"
-                hidden={activeSection !== 'translation'}
-                className="hf-set-section"
-                aria-labelledby="set-sec-translation"
-              >
-                <span id="set-sec-translation" className="sr-only">
-                  Terjemahan
-                </span>
-
-            {/* Row 1: Penyedia + Bahasa target */}
-            <div className="hf-set-row-split">
-              <div className="hf-set-field hf-set-provider-col">
-                <span className="hf-set-label">Penyedia</span>
-                <div className="hf-set-segmented" role="group" aria-label="Penyedia terjemahan">
-                  {PROVIDER_SEGMENTS.map((seg, idx) => {
-                    const active = activeProvider === seg.value;
-                    return (
-                      <button
-                        key={seg.value}
-                        type="button"
-                        data-section-first-control={idx === 0 ? 'translation' : undefined}
-                        className={`hf-set-seg-btn ${active ? 'is-active' : ''}`}
-                        aria-pressed={active}
-                        onClick={() => handleProviderChange(seg.value)}
-                      >
-                        {seg.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="hf-set-field hf-set-lang-col" data-settings-popover-root="true">
-                <span className="hf-set-label">Bahasa target</span>
-                <div className="hf-set-dropdown-wrap">
-                  <button
-                    type="button"
-                    className="hf-set-select-trigger"
-                    aria-haspopup="listbox"
-                    aria-expanded={openPopover === 'language'}
-                    onClick={event => togglePopover('language', event.currentTarget)}
-                  >
-                    <span className="hf-set-select-value">{activeLangOption.label}</span>
-                    <ChevronDown size={14} strokeWidth={1.5} className="hf-set-chevron" />
-                  </button>
-                  {openPopover === 'language' && (
-                    <SettingsPopover
-                      anchorEl={popoverAnchorEl}
-                      minWidth={196}
-                      role="listbox"
-                      ariaLabel="Pilih bahasa target"
-                    >
-                      <div className="hf-set-popover-search">
-                        <Search size={13} strokeWidth={1.5} className="hf-set-muted-icon" />
-                        <input
-                          type="text"
-                          value={langSearch}
-                          onChange={event => setLangSearch(event.target.value)}
-                          placeholder="Cari bahasa..."
-                          aria-label="Cari bahasa target"
-                          autoFocus
-                        />
-                      </div>
-                      {filteredLanguages.map(opt => {
-                        const selected = opt.value === draft.translate.langPair;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            className={`hf-set-popover-item ${selected ? 'is-selected' : ''}`}
-                            onClick={() => {
-                              userEditedTranslateRef.current = true;
-                              setSampleOutput(null);
-                              setDraft(prev => ({
-                                ...prev,
-                                translate: { ...prev.translate, langPair: opt.value },
-                              }));
-                              setOpenPopover(null);
-                              setLangSearch('');
-                            }}
-                          >
-                            <div className="hf-set-popover-item-text">
-                              <span className="hf-set-popover-item-title">{opt.label}</span>
-                            </div>
-                            {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
-                          </button>
-                        );
-                      })}
-                    </SettingsPopover>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Row 2: API Key (single status chip + mono field + ... menu + Test) */}
-            <div className="hf-set-field">
-              <div className="hf-set-label-row">
-                <label htmlFor="yuchi-api-key-input" className="hf-set-label">
-                  API Key
-                </label>
-                {effectiveApiKeyStatus.state === 'connected' && (
-                  <span className="hf-set-status-chip is-ok" role="status">
-                    <span className="hf-set-status-dot" aria-hidden="true" />
-                    {effectiveApiKeyStatus.latencyMs > 0
-                      ? `Terhubung · ${effectiveApiKeyStatus.latencyMs} ms`
-                      : 'Terhubung'}
-                  </span>
-                )}
-                {effectiveApiKeyStatus.state === 'untested' && (
-                  <span className="hf-set-status-chip is-untested" role="status">
-                    Belum diuji
-                  </span>
-                )}
-                {effectiveApiKeyStatus.state === 'testing' && (
-                  <span className="hf-set-status-chip is-testing" role="status">
-                    <Loader2 size={12} strokeWidth={1.5} className="hf-set-spin" aria-hidden="true" />
-                    Menguji...
-                  </span>
-                )}
-                {effectiveApiKeyStatus.state === 'empty' && (
-                  <span className="hf-set-status-chip is-empty" role="status">
-                    Belum diisi
-                  </span>
-                )}
-                {effectiveApiKeyStatus.state === 'error' && (
-                  <span className="hf-set-status-chip is-error" role="status">
-                    <AlertTriangle size={12} strokeWidth={1.5} aria-hidden="true" />
-                    {effectiveApiKeyStatus.reason}
-                  </span>
-                )}
-              </div>
-
-              <div className="hf-set-key-row">
-                <div
-                  className={`hf-set-key-field ${effectiveApiKeyStatus.state === 'error' ? 'is-error' : ''}`}
-                  data-settings-popover-root="true"
-                >
-                  <input
-                    id="yuchi-api-key-input"
-                    ref={keyInputRef}
-                    data-autofocus={
-                      resolvedInitialSection === 'translation' && (props.needsGeminiKey || !hasKeyAvailable)
-                        ? 'true'
-                        : undefined
-                    }
-                    type={showingSavedMask || showKey ? 'text' : 'password'}
-                    className="hf-set-key-input"
-                    value={showingSavedMask ? (configInfo?.keyPreview || '') : apiKeyInput}
-                    readOnly={showingSavedMask}
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder={
-                      activeProvider === 'gemini'
-                        ? 'AIzaSy••••••••••••••••'
-                        : 'sk-••••••••••••••••'
-                    }
-                    onFocus={() => {
-                      if (showingSavedMask) {
-                        setEditingKey(true);
-                        setApiKeyInput('');
-                      }
-                    }}
-                    onBlur={() => {
-                      if (!apiKeyInput && !keyDirty && savedProviderMatches) {
-                        setEditingKey(false);
-                      }
-                    }}
-                    onChange={event => handleKeyChange(event.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="hf-set-key-more-btn"
-                    aria-label="Aksi API key"
-                    aria-haspopup="menu"
-                    aria-expanded={openPopover === 'keyMenu'}
-                    onClick={event => togglePopover('keyMenu', event.currentTarget)}
-                  >
-                    <MoreHorizontal size={16} strokeWidth={1.5} />
-                  </button>
-
-                  {openPopover === 'keyMenu' && (
-                    <SettingsPopover
-                      anchorEl={popoverAnchorEl}
-                      align="right"
-                      minWidth={172}
-                      role="menu"
-                      ariaLabel="Menu aksi API key"
-                    >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="hf-set-popover-action"
-                        onClick={() => {
-                          setShowKey(prev => !prev);
-                          setOpenPopover(null);
-                        }}
-                      >
-                        {showKey ? <EyeOff size={14} strokeWidth={1.5} /> : <Eye size={14} strokeWidth={1.5} />}
-                        <span>{showKey ? 'Sembunyikan key' : 'Tampilkan key'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="hf-set-popover-action"
-                        disabled={!hasKeyAvailable}
-                        onClick={handleCopyKey}
-                      >
-                        <Copy size={14} strokeWidth={1.5} />
-                        <span>{copiedKey ? 'Tersalin' : 'Salin key'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="hf-set-popover-action"
-                        onClick={handleReplaceKey}
-                      >
-                        <RefreshCw size={14} strokeWidth={1.5} />
-                        <span>Ganti key</span>
-                      </button>
-                      <div className="hf-set-popover-divider" />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="hf-set-popover-action is-danger"
-                        disabled={!hasKeyAvailable || saving}
-                        onClick={() => void handleClearKey()}
-                      >
-                        <Trash2 size={14} strokeWidth={1.5} />
-                        <span>Hapus key</span>
-                      </button>
-                    </SettingsPopover>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  className="hf-set-btn hf-set-btn-secondary hf-set-test-btn"
-                  disabled={effectiveApiKeyStatus.state === 'testing' || !hasKeyAvailable}
-                  onClick={() => void runTest()}
-                >
-                  Test
-                </button>
-              </div>
-
-              <div className="hf-set-helper-row">
-                <a
-                  href={PROVIDER_KEY_URLS[activeProvider]}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hf-set-link"
-                  onClick={event => {
-                    event.preventDefault();
-                    void openExternalUrl(PROVIDER_KEY_URLS[activeProvider]);
-                  }}
-                >
-                  <span>Dapatkan key</span>
-                  <ExternalLink size={12} strokeWidth={1.5} aria-hidden="true" />
-                </a>
-              </div>
-            </div>
-
-            {/* Row 3: Model (520×32 rich dropdown with neutral 3-dot speed & cost meters) */}
-            <div className="hf-set-field" data-settings-popover-root="true">
-              <span className="hf-set-label">Model</span>
-              <div className="hf-set-dropdown-wrap">
-                <button
-                  type="button"
-                  className="hf-set-select-trigger hf-set-model-trigger"
-                  aria-haspopup="listbox"
-                  aria-expanded={openPopover === 'model'}
-                  onClick={event => togglePopover('model', event.currentTarget)}
-                >
-                  <span className="hf-set-model-left">
-                    <span className="hf-set-model-id">{cleanSelectedModel}</span>
-                    {selectedModelMetrics.recommended && (
-                      <span className="hf-set-neutral-chip">Disarankan</span>
-                    )}
-                  </span>
-                  <span className="hf-set-model-right">
-                    <DotMeter label="Cepat" score={selectedModelMetrics.speed} />
-                    <DotMeter label="Biaya" score={selectedModelMetrics.cost} />
-                    <ChevronDown size={14} strokeWidth={1.5} className="hf-set-chevron" />
-                  </span>
-                </button>
-
-                {openPopover === 'model' && (
-                  <SettingsPopover
-                    anchorEl={popoverAnchorEl}
-                    role="listbox"
-                    ariaLabel="Pilih model terjemahan"
-                  >
-                    {selectModelIds.map(id => {
-                      const metrics = getModelMetrics(id, activeProvider);
-                      const selected = id === cleanSelectedModel;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          role="option"
-                          aria-selected={selected}
-                          className={`hf-set-popover-item hf-set-model-option ${selected ? 'is-selected' : ''}`}
-                          onClick={() => {
-                            userEditedTranslateRef.current = true;
-                            setDraft(prev => ({
-                              ...prev,
-                              translate: {
-                                ...prev.translate,
-                                model: id,
-                                autoPickCheapest: false,
-                                modelStrategy: 'manual',
-                              },
-                            }));
-                            setOpenPopover(null);
-                            setPopoverAnchorEl(null);
-                          }}
-                        >
-                          <span className="hf-set-model-left">
-                            <span className="hf-set-model-id">{id}</span>
-                            {metrics.recommended && (
-                              <span className="hf-set-neutral-chip">Disarankan</span>
-                            )}
-                          </span>
-                          <span className="hf-set-model-right">
-                            <DotMeter label="Cepat" score={metrics.speed} />
-                            <DotMeter label="Biaya" score={metrics.cost} />
-                            {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </SettingsPopover>
-                )}
-              </div>
-            </div>
-
-            {/* Row 4: Prompt terjemahan (Dropdown + Ghost Kustomisasi -> sub-dialog 05.1f) */}
-            <div className="hf-set-field">
-              <span className="hf-set-label">Prompt terjemahan</span>
-              <div className="hf-set-prompt-row">
-                <div className="hf-set-dropdown-wrap hf-set-flex-1" data-settings-popover-root="true">
-                  <button
-                    type="button"
-                    className="hf-set-select-trigger"
-                    aria-haspopup="listbox"
-                    aria-expanded={openPopover === 'prompt'}
-                    onClick={event => togglePopover('prompt', event.currentTarget)}
-                  >
-                    <span className="hf-set-select-value">{activePromptDisplay}</span>
-                    <ChevronDown size={14} strokeWidth={1.5} className="hf-set-chevron" />
-                  </button>
-
-                  {openPopover === 'prompt' && (
-                    <SettingsPopover
-                      anchorEl={popoverAnchorEl}
-                      role="listbox"
-                      ariaLabel="Pilih preset prompt terjemahan"
-                    >
-                      {builtinPresets.map(preset => {
-                        const selected = activePresetId === preset.id;
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            className={`hf-set-popover-item ${selected ? 'is-selected' : ''}`}
-                            onClick={() => {
-                              userEditedTranslateRef.current = true;
-                              setSampleOutput(null);
-                              setDraft(prev => ({
-                                ...prev,
-                                translate: { ...prev.translate, activePresetId: preset.id },
-                              }));
-                              setOpenPopover(null);
-                            }}
-                          >
-                            <div className="hf-set-popover-item-text">
-                              <span className="hf-set-popover-item-title">{preset.name}</span>
-                            </div>
-                            {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
-                          </button>
-                        );
-                      })}
-                      <div className="hf-set-popover-divider" />
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={isCustomPrompt}
-                        className={`hf-set-popover-item ${isCustomPrompt ? 'is-selected' : ''}`}
-                        onClick={() => {
-                          userEditedTranslateRef.current = true;
-                          setSampleOutput(null);
-                          setDraft(prev => ({
-                            ...prev,
-                            translate: {
-                              ...prev.translate,
-                              activePresetId: 'custom',
-                              customPrompt: prev.translate.customPrompt.trim() || selectedPreset.prompt,
-                            },
-                          }));
-                          setOpenPopover(null);
-                        }}
-                      >
-                        <div className="hf-set-popover-item-text">
-                          <span className="hf-set-popover-item-title">Kustom</span>
-                        </div>
-                        {isCustomPrompt && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
-                      </button>
-                    </SettingsPopover>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  className="hf-set-btn hf-set-btn-ghost hf-set-customize-btn"
-                  onClick={() => setActiveSubDialog('prompt')}
-                >
-                  <Pencil size={13} strokeWidth={1.5} />
-                  <span>Kustomisasi</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Row 5: Uji kalimat (1 compact 36px bar) */}
-            <div className="hf-set-field">
-              <span className="hf-set-label">Uji kalimat</span>
-              <div className="hf-set-sample-bar">
-                <input
-                  type="text"
-                  className="hf-set-sample-input"
-                  aria-label="Kalimat uji terjemahan"
-                  value={sampleInput}
-                  onChange={event => setSampleInput(event.target.value)}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      void handleRunSamplePreview();
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className="hf-set-sample-run"
-                  aria-label="Terjemahkan kalimat uji"
-                  title="Terjemahkan kalimat dengan prompt aktif"
-                  disabled={sampleLoading}
-                  onClick={() => void handleRunSamplePreview()}
-                >
-                  {sampleLoading ? (
-                    <Loader2 size={14} strokeWidth={1.5} className="hf-set-spin" />
-                  ) : (
-                    <ArrowRight size={14} strokeWidth={1.5} />
-                  )}
-                </button>
-                <span
-                  className={`hf-set-sample-output ${sampleError ? 'is-error' : ''}`}
-                  title={sampleError || displayedSampleOutput}
-                >
-                  {sampleError || displayedSampleOutput}
-                </span>
-              </div>
-            </div>
-          </section>
-
-          {/* SECTION 2 — ENGINE (2 equal columns + GPU chip + Kelola model accordion) */}
-          <section
-            id="section-engine"
-            role="tabpanel"
-            hidden={activeSection !== 'engine'}
-            className="hf-set-section"
-            aria-labelledby="set-sec-engine"
+          <nav
+            className="ys-set-nav"
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label="Navigasi tab pengaturan"
           >
-            <div className="hf-set-section-header">
-              <span
-                id="set-sec-engine"
-                className={`hf-set-section-title ${flashedSection === 'engine' ? 'is-highlighted' : ''}`}
-              >
-                Perangkat &amp; Model Lokal
-              </span>
-              <span
-                className={`hf-set-hw-chip ${gpuDetected ? 'is-gpu' : ''}`}
-                title={gpuTooltip}
-              >
-                {gpuDetected && <span className="hf-set-status-dot" aria-hidden="true" />}
-                {gpuDetected ? 'GPU terdeteksi' : 'CPU saja'}
-              </span>
-            </div>
-
-            <div className="hf-set-engine-grid">
-              {/* Left: Model deteksi */}
-              <div className="hf-set-field" data-settings-popover-root="true">
-                <span className="hf-set-label">Model deteksi</span>
-                <div className="hf-set-dropdown-wrap">
-                  <button
-                    type="button"
-                    data-section-first-control="engine"
-                    className="hf-set-select-trigger hf-set-engine-trigger"
-                    aria-haspopup="listbox"
-                    aria-expanded={openPopover === 'detection'}
-                    onClick={event => togglePopover('detection', event.currentTarget)}
-                  >
-                    <span className="hf-set-select-value">{activeDetection.label}</span>
-                    <span className="hf-set-engine-right">
-                      <span className="hf-set-neutral-chip">{activeDetection.status}</span>
-                      <ChevronDown size={14} strokeWidth={1.5} className="hf-set-chevron" />
-                    </span>
-                  </button>
-                  {openPopover === 'detection' && (
-                    <SettingsPopover
-                      anchorEl={popoverAnchorEl}
-                      role="listbox"
-                      ariaLabel="Pilih model deteksi"
-                    >
-                      {DETECTION_ENGINES.map(engine => {
-                        const selected = engine.id === draft.bubbleOcr.detectionModel;
-                        return (
-                          <button
-                            key={engine.id}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            className={`hf-set-popover-item ${selected ? 'is-selected' : ''}`}
-                            onClick={() => {
-                              setDraft(prev => ({
-                                ...prev,
-                                bubbleOcr: { ...prev.bubbleOcr, detectionModel: engine.id },
-                              }));
-                              setOpenPopover(null);
-                            }}
-                          >
-                            <div className="hf-set-popover-item-text">
-                              <span className="hf-set-popover-item-title">{engine.label}</span>
-                            </div>
-                            {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
-                          </button>
-                        );
-                      })}
-                    </SettingsPopover>
-                  )}
-                </div>
-
-                {downloadingModelId === activeDetection.id && (
-                  <div className="hf-set-dl-wrap">
-                    <div className="hf-set-dl-track">
-                      <div className="hf-set-dl-fill" style={{ width: `${Math.min(100, Math.max(0, downloadProgress))}%` }} />
-                    </div>
-                    <span className="hf-set-engine-meta">
-                      Mengunduh {downloadProgress}% · {activeDetection.sizeLabel}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {/* Right: Mode inpainting */}
-              <div className="hf-set-field" data-settings-popover-root="true">
-                <span className="hf-set-label">Mode inpainting</span>
-                <div className="hf-set-dropdown-wrap">
-                  <button
-                    type="button"
-                    className="hf-set-select-trigger hf-set-engine-trigger"
-                    aria-haspopup="listbox"
-                    aria-expanded={openPopover === 'inpainting'}
-                    onClick={event => togglePopover('inpainting', event.currentTarget)}
-                  >
-                    <span className="hf-set-select-value">{activeInpainting.label}</span>
-                    <span className="hf-set-engine-right">
-                      <span className="hf-set-neutral-chip">{activeInpainting.status}</span>
-                      <ChevronDown size={14} strokeWidth={1.5} className="hf-set-chevron" />
-                    </span>
-                  </button>
-                  {openPopover === 'inpainting' && (
-                    <SettingsPopover
-                      anchorEl={popoverAnchorEl}
-                      role="listbox"
-                      ariaLabel="Pilih mode inpainting"
-                    >
-                      {INPAINTING_ENGINES.map(engine => {
-                        const selected = engine.id === draft.inpainting.defaultEngine;
-                        return (
-                          <button
-                            key={engine.id}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            className={`hf-set-popover-item ${selected ? 'is-selected' : ''}`}
-                            onClick={() => {
-                              setDraft(prev => ({
-                                ...prev,
-                                inpainting: { ...prev.inpainting, defaultEngine: engine.id },
-                              }));
-                              setOpenPopover(null);
-                            }}
-                          >
-                            <div className="hf-set-popover-item-text">
-                              <span className="hf-set-popover-item-title">{engine.label}</span>
-                            </div>
-                            {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
-                          </button>
-                        );
-                      })}
-                    </SettingsPopover>
-                  )}
-                </div>
-
-                {downloadingModelId === activeInpainting.id && (
-                  <div className="hf-set-dl-wrap">
-                    <div className="hf-set-dl-track">
-                      <div className="hf-set-dl-fill" style={{ width: `${Math.min(100, Math.max(0, downloadProgress))}%` }} />
-                    </div>
-                    <span className="hf-set-engine-meta">
-                      Mengunduh {downloadProgress}% · {activeInpainting.sizeLabel}
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* DirectML GPU / CPU acceleration toggle (C10) */}
-            <div className="hf-set-field" style={{ marginTop: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 4 }}>
-                <span className="hf-set-label" style={{ marginBottom: 0 }}>Akselerasi ONNX</span>
-                <span className="hf-set-neutral-chip" title="Execution provider ONNX Runtime yang sedang aktif">
-                  {enginePrefs.activeProvider}
-                </span>
-              </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {NAV_ITEMS.map((item, idx) => {
+              const active = activeSection === item.id;
+              return (
                 <button
+                  key={item.id}
+                  ref={el => {
+                    navBtnRefs.current[idx] = el;
+                  }}
                   type="button"
-                  className={`hf-set-btn ${enginePrefs.executionProvider === 'auto' ? 'hf-set-btn-primary' : 'hf-set-btn-secondary'}`}
-                  disabled={enginePrefsBusy || !props.api}
-                  onClick={() => void handleSetExecutionProvider('auto')}
+                  role="tab"
+                  id={`ys-tab-${item.id}`}
+                  aria-selected={active}
+                  aria-controls={`ys-panel-${item.id}`}
+                  aria-label={item.label}
+                  title={item.label}
+                  data-tooltip={item.label}
+                  tabIndex={active ? 0 : -1}
+                  className={`ys-set-nav-item ${active ? 'is-active' : ''}`.trim()}
+                  onClick={() => switchSection(item.id)}
+                  onKeyDown={event => handleNavKeyDown(event, idx)}
                 >
-                  Auto GPU (DirectML)
+                  <span className="ys-set-nav-icon">{renderNavIcon(item.id)}</span>
+                  <span className="ys-set-nav-label">{item.label}</span>
                 </button>
-                <button
-                  type="button"
-                  className={`hf-set-btn ${enginePrefs.executionProvider === 'cpu' ? 'hf-set-btn-primary' : 'hf-set-btn-secondary'}`}
-                  disabled={enginePrefsBusy || !props.api}
-                  onClick={() => void handleSetExecutionProvider('cpu')}
-                >
-                  CPU saja
-                </button>
-              </div>
+              );
+            })}
+          </nav>
+        </aside>
+
+        {/* RIGHT CONTENT COLUMN */}
+        <div className="ys-set-main">
+          {/* STICKY HEADER */}
+          <header className="ys-set-header">
+            <div className="ys-set-header-copy">
+              <h3 className="ys-set-header-title">{activeNavMeta.label}</h3>
+              <p className="ys-set-header-subtitle">{activeNavMeta.subtitle}</p>
             </div>
+            <Button
+              variant="ghost"
+              iconOnly
+              aria-label="Tutup Pengaturan"
+              onClick={handleRequestClose}
+            >
+              <X size={18} strokeWidth={1.75} aria-hidden="true" />
+            </Button>
+          </header>
 
-            {/* Accordion: Kelola model (deteksi, OCR, inpainting) */}
-            <div className="hf-set-models-accordion">
-              <button
-                type="button"
-                className="hf-set-models-toggle"
-                aria-expanded={modelsOpen}
-                aria-controls="set-engine-models-list"
-                onClick={() => setModelsOpen(prev => !prev)}
-              >
-                <span className="hf-set-models-toggle-left">
-                  <span className="hf-set-models-toggle-title">Kelola model</span>
-                  <span className="hf-set-models-count">
-                    {installedModelCount}/{MANAGEABLE_MODELS.length} terpasang
-                  </span>
-                </span>
-                <ChevronDown
-                  size={14}
-                  strokeWidth={1.5}
-                  className={`hf-set-chevron ${modelsOpen ? 'is-open' : ''}`}
-                  aria-hidden="true"
-                />
-              </button>
-
-              {modelsOpen && (
-                <div id="set-engine-models-list" className="hf-set-models-list" role="list" aria-label="Daftar model lokal">
-                  {MANAGEABLE_MODELS.map(spec => {
-                    const installed = isModelInstalled(spec);
-                    const isDownloading = downloadingModelId === spec.id;
-                    const needsGpu = !installed && spec.requiresGpu && !gpuDetected;
-                    return (
-                      <div key={spec.id} className="hf-set-model-item" role="listitem">
-                        <div className="hf-set-model-row">
-                          <div className="hf-set-model-info">
-                            <span className="hf-set-model-name-row">
-                              <span className="hf-set-model-name">{spec.name}</span>
-                              <span className="hf-set-model-cat">{spec.category}</span>
-                            </span>
-                          </div>
-                          <div className="hf-set-model-status">
-                            <span className="hf-set-model-spec">{spec.sizeLabel}</span>
-                            {isDownloading ? (
-                              <span className="hf-set-model-dl-pct">{downloadProgress}%</span>
-                            ) : installed ? (
-                              <span className="hf-set-neutral-chip is-installed">Terpasang</span>
-                            ) : needsGpu ? (
-                              <span className="hf-set-neutral-chip is-needs-gpu">Perlu GPU</span>
-                            ) : (
-                              <button
-                                type="button"
-                                className="hf-set-btn hf-set-btn-secondary hf-set-model-dl-btn"
-                                disabled={Boolean(downloadingModelId)}
-                                onClick={() => handleDownloadModel(spec)}
-                              >
-                                <Download size={12} strokeWidth={1.5} aria-hidden="true" />
-                                <span>Unduh</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        {isDownloading && (
-                          <div className="hf-set-dl-track hf-set-model-dl-bar" aria-label={`Mengunduh ${spec.name} ${downloadProgress}%`}>
-                            <div
-                              className="hf-set-dl-fill"
-                              style={{ width: `${Math.min(100, Math.max(0, downloadProgress))}%` }}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </section>
-
-          {/* SECTION 3 — FONT KOMIK */}
-          <section
-            id="section-fonts"
-            role="tabpanel"
-            hidden={activeSection !== 'fonts'}
-            className="hf-set-section"
-            aria-labelledby="set-sec-fonts"
-          >
-            <span id="set-sec-fonts" className="sr-only">
-              Font komik
-            </span>
-
-            {/* Dropdown Font default (renders font name in its own font) */}
-            <div className="hf-set-field" data-settings-popover-root="true">
-              <label htmlFor="yuchi-default-font-trigger" className="hf-set-label">
-                Font default
-              </label>
-              <div className="hf-set-dropdown-wrap">
-                <button
-                  id="yuchi-default-font-trigger"
-                  type="button"
-                  data-section-first-control="fonts"
-                  className="hf-set-select-trigger"
-                  aria-haspopup="listbox"
-                  aria-expanded={openPopover === 'font'}
-                  onClick={event => togglePopover('font', event.currentTarget)}
-                >
-                  <span
-                    className="hf-set-select-value"
-                    style={{ fontFamily: `"${draft.typography.defaultFont}", var(--font-ui)` }}
-                  >
-                    {draft.typography.defaultFont}
-                  </span>
-                  <ChevronDown size={14} strokeWidth={1.5} className="hf-set-chevron" />
-                </button>
-                {openPopover === 'font' && (
-                  <SettingsPopover
-                    anchorEl={popoverAnchorEl}
-                    role="listbox"
-                    ariaLabel="Pilih font default"
-                  >
-                    {availableFonts.map(font => {
-                      const selected = font === draft.typography.defaultFont;
-                      return (
-                        <button
-                          key={font}
-                          type="button"
-                          role="option"
-                          aria-selected={selected}
-                          className={`hf-set-popover-item ${selected ? 'is-selected' : ''}`}
-                          onClick={() => {
-                            setDraft(prev => ({
-                              ...prev,
-                              typography: { ...prev.typography, defaultFont: font },
-                            }));
-                            setOpenPopover(null);
-                          }}
-                        >
-                          <span
-                            className="hf-set-popover-item-title"
-                            style={{ fontFamily: `"${font}", var(--font-ui)` }}
-                          >
-                            {font}
-                          </span>
-                          {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
-                        </button>
-                      );
-                    })}
-                  </SettingsPopover>
-                )}
-              </div>
-            </div>
-
-            {/* 20px bilingual preview in selected font */}
-            <div className="hf-set-font-preview" aria-label="Pratinjau font komik">
-              <p
-                className="hf-set-font-preview-line"
-                style={{ fontFamily: `"${draft.typography.defaultFont}", var(--font-ui)` }}
-              >
-                {FONT_PREVIEW_JP}
-              </p>
-              <p
-                className="hf-set-font-preview-line is-secondary"
-                style={{ fontFamily: `"${draft.typography.defaultFont}", var(--font-ui)` }}
-              >
-                {FONT_PREVIEW_ID}
-              </p>
-            </div>
-
-            {/* Segmented preset 1..5 + mapped font name below */}
-            <div className="hf-set-field">
-              <span className="hf-set-label">Preset tipografi</span>
-              <div className="hf-set-preset-stack">
-                <div className="hf-set-segmented hf-set-seg-presets" role="group" aria-label="Preset tipografi 1 sampai 5">
-                  {([1, 2, 3, 4, 5] as const).map(slot => {
-                    const active = draft.typography.defaultPresetSlot === slot;
-                    return (
-                      <button
-                        key={slot}
-                        type="button"
-                        className={`hf-set-seg-btn has-underline ${active ? 'is-active' : ''}`}
-                        aria-pressed={active}
-                        onClick={() =>
-                          setDraft(prev => ({
-                            ...prev,
-                            typography: { ...prev.typography, defaultPresetSlot: slot },
-                          }))
-                        }
-                      >
-                        {slot}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="hf-set-preset-caption" aria-live="polite">
-                  <span className="hf-set-preset-caption-slot">Preset {draft.typography.defaultPresetSlot}: </span>
-                  <span
-                    className="hf-set-preset-caption-font"
-                    style={{ fontFamily: `"${selectedPresetFont}", var(--font-ui)` }}
-                  >
-                    {selectedPresetFont}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Tambah font (.ttf / .otf) + mono installed count */}
-            <div className="hf-set-font-footer">
-              <input
-                ref={fontFileInputRef}
-                type="file"
-                accept=".ttf,.otf"
-                multiple
-                className="hf-set-sr-input"
-                aria-label="Unggah berkas font .ttf atau .otf"
-                onChange={event => void handleAddFontFiles(event.target.files)}
+          {/* SCROLLABLE TAB BODY (padding-bottom: 24px) */}
+          <div className="ys-set-body" ref={bodyRef}>
+            <div
+              id="ys-panel-translation"
+              role="tabpanel"
+              aria-labelledby="ys-tab-translation"
+              hidden={activeSection !== 'translation'}
+              className="ys-set-panel"
+            >
+              <TranslationTab
+                activeProvider={activeProvider}
+                onProviderChange={handleProviderChange}
+                apiKeyInput={apiKeyInput}
+                showingSavedMask={showingSavedMask}
+                showKey={showKey}
+                onToggleShowKey={() => setShowKey(prev => !prev)}
+                configInfo={configInfo}
+                hasKeyAvailable={hasKeyAvailable}
+                effectiveApiKeyStatus={effectiveApiKeyStatus}
+                keyInputRef={keyInputRef}
+                needsAutoFocusKey={
+                  resolvedInitialSection === 'translation' && (Boolean(props.needsGeminiKey) || !hasKeyAvailable)
+                }
+                saving={saving}
+                onKeyFocus={() => {
+                  if (showingSavedMask) {
+                    setEditingKey(true);
+                    setApiKeyInput('');
+                  }
+                }}
+                onKeyBlur={() => {
+                  if (!apiKeyInput && !keyDirty && savedProviderMatches) {
+                    setEditingKey(false);
+                  }
+                }}
+                onKeyChange={handleKeyChange}
+                onRunTest={() => void runTest()}
+                onCopyKey={handleCopyKey}
+                onReplaceKey={handleReplaceKey}
+                onClearKey={() => void handleClearKey()}
+                selectModelIds={selectModelIds}
+                cleanSelectedModel={cleanSelectedModel}
+                onModelChange={handleModelChange}
+                langPair={draft.translate.langPair}
+                onLangPairChange={nextLang => {
+                  userEditedTranslateRef.current = true;
+                  setSampleOutput(null);
+                  setDraft(prev => ({
+                    ...prev,
+                    translate: { ...prev.translate, langPair: nextLang },
+                  }));
+                }}
+                builtinPresets={builtinPresets}
+                activePresetId={activePresetId}
+                onPresetChange={nextId => {
+                  userEditedTranslateRef.current = true;
+                  setSampleOutput(null);
+                  if (nextId === 'custom') {
+                    setDraft(prev => ({
+                      ...prev,
+                      translate: {
+                        ...prev.translate,
+                        activePresetId: 'custom',
+                        customPrompt: prev.translate.customPrompt.trim() || selectedPreset.prompt,
+                      },
+                    }));
+                  } else {
+                    setDraft(prev => ({
+                      ...prev,
+                      translate: { ...prev.translate, activePresetId: nextId },
+                    }));
+                  }
+                }}
+                onOpenPromptEditor={() => setActiveSubDialog('prompt')}
+                sampleInput={sampleInput}
+                onSampleInputChange={val => {
+                  setSampleInput(val);
+                  if (sampleError) setSampleError(null);
+                }}
+                sampleOutput={sampleOutput}
+                sampleLoading={sampleLoading}
+                sampleError={sampleError}
+                onRunSample={() => void handleRunSamplePreview()}
               />
-              <button
-                type="button"
-                className="hf-set-btn hf-set-btn-secondary"
-                onClick={() => fontFileInputRef.current?.click()}
-              >
-                <Upload size={14} strokeWidth={1.5} aria-hidden="true" />
-                <span>Tambah font</span>
-              </button>
-              <span className="hf-set-font-count">{availableFonts.length} font terpasang</span>
             </div>
-          </section>
 
-          {/* SECTION 4 — TAMPILAN & EKSPOR */}
-          <section
-            id="section-display"
-            role="tabpanel"
-            hidden={activeSection !== 'display'}
-            className="hf-set-section"
-            aria-labelledby="set-sec-display"
-          >
-            <span id="set-sec-display" className="sr-only">
-              Tampilan &amp; Ekspor
-            </span>
+            <div
+              id="ys-panel-engine"
+              role="tabpanel"
+              aria-labelledby="ys-tab-engine"
+              hidden={activeSection !== 'engine'}
+              className="ys-set-panel"
+            >
+              <EngineTab
+                deviceStatus={deviceStatus}
+                detectionModel={draft.bubbleOcr.detectionModel}
+                onDetectionModelChange={nextModel =>
+                  setDraft(prev => ({
+                    ...prev,
+                    bubbleOcr: { ...prev.bubbleOcr, detectionModel: nextModel },
+                  }))
+                }
+                inpaintingEngine={draft.inpainting.defaultEngine}
+                onInpaintingEngineChange={nextEng =>
+                  setDraft(prev => ({
+                    ...prev,
+                    inpainting: { ...prev.inpainting, defaultEngine: nextEng },
+                  }))
+                }
+                executionProvider={enginePrefs.executionProvider}
+                enginePrefsBusy={enginePrefsBusy}
+                hasApi={Boolean(props.api)}
+                onExecutionProviderChange={next => void handleSetExecutionProvider(next)}
+                isModelInstalled={isModelInstalled}
+                downloadingModelId={downloadingModelId}
+                downloadProgress={downloadProgress}
+                onDownloadModel={handleDownloadModel}
+              />
+            </div>
 
-            <div className="hf-set-list-rows">
-              {/* Row 1: Format ekspor default */}
-              <div className="hf-set-list-row">
-                <span className="hf-set-row-label">Format ekspor default</span>
-                <div className="hf-set-segmented hf-set-seg-export" role="group" aria-label="Format ekspor default">
-                  {(
-                    [
-                      { value: 'cbz', label: 'CBZ' },
-                      { value: 'psd', label: 'PSD' },
-                      { value: 'png', label: 'PNG' },
-                    ] as const
-                  ).map((opt, idx) => {
-                    const active = draft.appearance.defaultExportFormat === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        data-section-first-control={idx === 0 ? 'display' : undefined}
-                        className={`hf-set-seg-btn ${active ? 'is-active' : ''}`}
-                        aria-pressed={active}
-                        onClick={() =>
-                          setDraft(prev => ({
-                            ...prev,
-                            appearance: { ...prev.appearance, defaultExportFormat: opt.value },
-                          }))
-                        }
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+            <div
+              id="ys-panel-fonts"
+              role="tabpanel"
+              aria-labelledby="ys-tab-fonts"
+              hidden={activeSection !== 'fonts'}
+              className="ys-set-panel"
+            >
+              <FontsTab
+                defaultFont={draft.typography.defaultFont}
+                availableFonts={availableFonts}
+                presetSlot={draft.typography.defaultPresetSlot}
+                presetFontsMap={presetFontsMap}
+                fontFileInputRef={fontFileInputRef}
+                onDefaultFontChange={nextFont =>
+                  setDraft(prev => ({
+                    ...prev,
+                    typography: { ...prev.typography, defaultFont: nextFont },
+                  }))
+                }
+                onPresetSlotChange={slot =>
+                  setDraft(prev => ({
+                    ...prev,
+                    typography: { ...prev.typography, defaultPresetSlot: slot },
+                  }))
+                }
+                onAddFontFiles={files => void handleAddFontFiles(files)}
+              />
+            </div>
+
+            <div
+              id="ys-panel-display"
+              role="tabpanel"
+              aria-labelledby="ys-tab-display"
+              hidden={activeSection !== 'display'}
+              className="ys-set-panel"
+            >
+              <GeneralExportTab
+                appearance={draft.appearance}
+                onExportFormatChange={fmt =>
+                  setDraft(prev => ({
+                    ...prev,
+                    appearance: { ...prev.appearance, defaultExportFormat: fmt },
+                  }))
+                }
+                onPickFolder={() => void handlePickFolder()}
+                onUiLanguageChange={lang =>
+                  setDraft(prev => ({
+                    ...prev,
+                    appearance: { ...prev.appearance, uiLanguage: lang },
+                  }))
+                }
+                onAutoSaveChange={sec =>
+                  setDraft(prev => ({
+                    ...prev,
+                    appearance: { ...prev.appearance, autoSaveIntervalSec: sec },
+                  }))
+                }
+              />
+            </div>
+
+            <div
+              id="ys-panel-advanced"
+              role="tabpanel"
+              aria-labelledby="ys-tab-advanced"
+              hidden={activeSection !== 'advanced'}
+              className="ys-set-panel"
+            >
+              <AdvancedTab
+                autoFitDefault={draft.typography.autoFitDefault}
+                onAutoFitChange={next =>
+                  setDraft(prev => ({
+                    ...prev,
+                    typography: { ...prev.typography, autoFitDefault: next },
+                  }))
+                }
+                onOpenShortcuts={() => setActiveSubDialog('shortcuts')}
+                cacheInfo={cacheInfo}
+                cacheBusy={cacheBusy}
+                hasApi={Boolean(props.api)}
+                onRequestClearCache={() => setConfirmAction('clearCache')}
+              />
+            </div>
+
+            <div
+              id="ys-panel-about"
+              role="tabpanel"
+              aria-labelledby="ys-tab-about"
+              hidden={activeSection !== 'about'}
+              className="ys-set-panel"
+            >
+              <AboutTab
+                appVersion={appVersion}
+                deviceStatus={deviceStatus}
+                activeDetectionLabel={activeDetectionLabel}
+              />
+            </div>
+          </div>
+
+          {/* STICKY FOOTER */}
+          <footer className="ys-set-footer">
+            {isAboutCleanFooter ? (
+              <div className="ys-set-footer-actions">
+                <Button variant="secondary" onClick={handleRequestClose}>
+                  Tutup
+                </Button>
               </div>
-
-              {/* Row 3: Folder tujuan */}
-              <div className="hf-set-list-row">
-                <span className="hf-set-row-label">Folder tujuan</span>
-                <div className="hf-set-folder-ctrl">
-                  <span className="hf-set-folder-path" title={draft.appearance.exportFolder}>
-                    {draft.appearance.exportFolder}
+            ) : (
+              <>
+                <div
+                  className={`ys-set-footer-status ${dirtyCount > 0 ? 'is-dirty' : ''}`.trim()}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span
+                    className={`ys-set-footer-dot ${dirtyCount === 0 ? 'is-clean' : ''}`.trim()}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {dirtyCount > 0 ? 'Ada perubahan belum disimpan' : 'Semua perubahan tersimpan'}
                   </span>
-                  <button
-                    type="button"
-                    className="hf-set-btn hf-set-btn-secondary hf-set-folder-btn"
-                    onClick={() => void handlePickFolder()}
+                </div>
+
+                <div className="ys-set-footer-actions">
+                  <Button variant="ghost" disabled={saving} onClick={handleRequestClose}>
+                    <span>Batal</span>
+                    <kbd className="ys-kbd">Esc</kbd>
+                  </Button>
+                  <Button
+                    variant="primary"
+                    loading={saving}
+                    disabled={dirtyCount === 0}
+                    onClick={() => void handleSave()}
                   >
-                    Ubah
-                  </button>
+                    <span>{saving ? 'Menyimpan...' : 'Simpan'}</span>
+                    <kbd className="ys-kbd">Ctrl+↵</kbd>
+                  </Button>
                 </div>
-              </div>
-
-              {/* Row 4: Bahasa antarmuka */}
-              <div className="hf-set-list-row" data-settings-popover-root="true">
-                <span className="hf-set-row-label">Bahasa antarmuka</span>
-                <div className="hf-set-dropdown-wrap hf-set-ui-lang-wrap">
-                  <button
-                    type="button"
-                    className="hf-set-select-trigger"
-                    aria-haspopup="listbox"
-                    aria-expanded={openPopover === 'uiLanguage'}
-                    onClick={event => togglePopover('uiLanguage', event.currentTarget)}
-                  >
-                    <span className="hf-set-select-value">{activeUiLang.label}</span>
-                    <ChevronDown size={14} strokeWidth={1.5} className="hf-set-chevron" />
-                  </button>
-                  {openPopover === 'uiLanguage' && (
-                    <SettingsPopover
-                      anchorEl={popoverAnchorEl}
-                      role="listbox"
-                      ariaLabel="Pilih bahasa antarmuka"
-                    >
-                      {UI_LANGUAGE_OPTIONS.map(opt => {
-                        const selected = opt.value === draft.appearance.uiLanguage;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            className={`hf-set-popover-item ${selected ? 'is-selected' : ''}`}
-                            onClick={() => {
-                              setDraft(prev => ({
-                                ...prev,
-                                appearance: { ...prev.appearance, uiLanguage: opt.value },
-                              }));
-                              setOpenPopover(null);
-                            }}
-                          >
-                            <span className="hf-set-popover-item-title">{opt.label}</span>
-                            {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
-                          </button>
-                        );
-                      })}
-                    </SettingsPopover>
-                  )}
-                </div>
-              </div>
-
-              {/* Row 5: Auto-Save (.yui) interval dropdown */}
-              <div className="hf-set-list-row" data-settings-popover-root="true">
-                <span className="hf-set-row-label">Auto-Save (.yui)</span>
-                <div className="hf-set-dropdown-wrap hf-set-autosave-wrap">
-                  <button
-                    type="button"
-                    className="hf-set-select-trigger"
-                    aria-haspopup="listbox"
-                    aria-expanded={openPopover === 'autosave'}
-                    onClick={event => togglePopover('autosave', event.currentTarget)}
-                  >
-                    <span className="hf-set-select-value">
-                      {(AUTO_SAVE_INTERVAL_OPTIONS.find(o => o.value === (draft.appearance.autoSaveIntervalSec ?? 180)) ?? AUTO_SAVE_INTERVAL_OPTIONS[2]).label}
-                    </span>
-                    <ChevronDown size={14} strokeWidth={1.5} className="hf-set-chevron" />
-                  </button>
-                  {openPopover === 'autosave' && (
-                    <SettingsPopover
-                      anchorEl={popoverAnchorEl}
-                      role="listbox"
-                      ariaLabel="Pilih interval Auto-Save"
-                    >
-                      {AUTO_SAVE_INTERVAL_OPTIONS.map(opt => {
-                        const selected = opt.value === (draft.appearance.autoSaveIntervalSec ?? 180);
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            className={`hf-set-popover-item hf-set-autosave-item ${selected ? 'is-selected' : ''}`}
-                            onClick={() => {
-                              setDraft(prev => ({
-                                ...prev,
-                                appearance: { ...prev.appearance, autoSaveIntervalSec: opt.value },
-                              }));
-                              setOpenPopover(null);
-                            }}
-                          >
-                            <span className="hf-set-popover-item-title">{opt.label}</span>
-                            {selected && <Check size={14} strokeWidth={1.5} className="hf-set-check" />}
-                          </button>
-                        );
-                      })}
-                    </SettingsPopover>
-                  )}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* SECTION 5 — LANJUTAN */}
-          <section
-            id="section-advanced"
-            role="tabpanel"
-            hidden={activeSection !== 'advanced'}
-            className="hf-set-section hf-set-section-last"
-            aria-label="Pengaturan lanjutan"
-          >
-            <span id="set-sec-advanced" className="sr-only">
-              Lanjutan
-            </span>
-            <div className="hf-set-adv-card is-flat">
-              <div className="hf-set-adv-body">
-                  {/* 1. Auto-Fit default (Neutral ON Toggle) */}
-                  <div className="hf-set-adv-row">
-                    <span className="hf-set-row-label">Auto-Fit default</span>
-                    <button
-                      type="button"
-                      role="switch"
-                      data-section-first-control="advanced"
-                      aria-label="Auto-Fit default"
-                      aria-checked={draft.typography.autoFitDefault}
-                      className={`hf-set-toggle ${draft.typography.autoFitDefault ? 'is-on' : ''}`}
-                      onClick={() =>
-                        setDraft(prev => ({
-                          ...prev,
-                          typography: {
-                            ...prev.typography,
-                            autoFitDefault: !prev.typography.autoFitDefault,
-                          },
-                        }))
-                      }
-                    >
-                      <span className="hf-set-toggle-knob" />
-                    </button>
-                  </div>
-
-                  {/* 2. Pintasan keyboard -> Sub-dialog 05.1g */}
-                  <div className="hf-set-adv-row">
-                    <span className="hf-set-row-label">Pintasan keyboard</span>
-                    <button
-                      type="button"
-                      className="hf-set-btn hf-set-btn-secondary"
-                      onClick={() => setActiveSubDialog('shortcuts')}
-                    >
-                      Atur pintasan...
-                    </button>
-                  </div>
-
-                  {/* 3. Cache & Penyimpanan */}
-                  <div className="hf-set-adv-row">
-                    <div className="hf-set-cache-meta">
-                      <span className="hf-set-row-label">Cache lokal</span>
-                      <span className="hf-set-cache-size">
-                        {cacheInfo ? formatCacheBytes(cacheInfo.totalBytes) : '—'}
-                      </span>
-                      {cacheNotice && <span className="hf-set-saved-text">{cacheNotice}</span>}
-                    </div>
-                    <button
-                      type="button"
-                      className="hf-set-btn hf-set-btn-secondary"
-                      disabled={!props.api || cacheBusy}
-                      onClick={() => void handleClearCache()}
-                    >
-                      {cacheBusy ? (
-                        <Loader2 size={13} strokeWidth={1.5} className="hf-set-spin" />
-                      ) : (
-                        <Trash2 size={13} strokeWidth={1.5} />
-                      )}
-                      <span>{cacheBusy ? 'Membersihkan...' : 'Bersihkan cache'}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-          </section>
-
-          {/* SECTION 6 — TENTANG (Dedicated About + Changelog tab) */}
-          <section
-            id="section-about"
-            role="tabpanel"
-            hidden={activeSection !== 'about'}
-            className="hf-set-section"
-            aria-label="Tentang YuchiVers"
-          >
-            <span id="set-sec-about" className="sr-only">
-              Tentang
-            </span>
-
-            <div className="hf-set-about-hero">
-              <div className="hf-set-about-brand">
-                <MangaCleanLogo size={38} />
-                <div className="hf-set-about-brand-copy">
-                  <div className="hf-set-about-title-row">
-                    <span className="hf-set-about-name">YuchiVers</span>
-                    <span className="hf-set-about-ver">v{appVersion}</span>
-                  </div>
-                  <span className="hf-set-about-sub">by Bagas · YuchiVers Labs</span>
-                </div>
-              </div>
-              <span className={`hf-set-hw-chip ${gpuDetected ? 'is-gpu' : ''}`} title={gpuTooltip}>
-                {gpuDetected && <span className="hf-set-status-dot" aria-hidden="true" />}
-                {gpuDetected ? 'GPU aktif' : 'CPU'}
-              </span>
-            </div>
-
-            <div className="hf-set-about-specs">
-              <div className="hf-set-about-spec-card">
-                <span className="hf-set-about-spec-label">Runtime</span>
-                <span className="hf-set-about-spec-val">Rust + Tauri v2</span>
-              </div>
-              <div className="hf-set-about-spec-card">
-                <span className="hf-set-about-spec-label">AI Lokal</span>
-                <span className="hf-set-about-spec-val">ONNX + DirectML</span>
-              </div>
-              <div className="hf-set-about-spec-card">
-                <span className="hf-set-about-spec-label">Detektor</span>
-                <span className="hf-set-about-spec-val">MajimeV2 / ShimejiV1</span>
-              </div>
-            </div>
-
-            <div className="hf-set-about-changelog-head">
-              <span className="hf-set-label">Riwayat Perubahan</span>
-            </div>
-
-            <div className="hf-set-about-changelog">
-              {APP_CHANGELOG.map((rel, idx) => (
-                <div key={rel.version} className={`hf-set-changelog-card ${idx === 0 ? 'is-latest' : ''}`}>
-                  <div className="hf-set-changelog-top">
-                    <span className="hf-set-changelog-ver">v{rel.version}</span>
-                    <span className="hf-set-changelog-summary">{rel.summary}</span>
-                  </div>
-                  <ul className="hf-set-changelog-list">
-                    {rel.items.map(item => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
-          </section>
-        </div>
-
-        {/* STICKY FOOTER (52px) */}
-        <div className="hf-set-footer">
-          <div className="hf-set-footer-hint" aria-hidden="true" />
-
-          <div className="hf-set-footer-actions">
-            <button
-              type="button"
-              className="hf-set-btn hf-set-btn-ghost"
-              disabled={saving}
-              onClick={handleClose}
-            >
-              <span>Batal</span>
-              <kbd className="hf-set-kbd">Esc</kbd>
-            </button>
-            <button
-              type="button"
-              className="hf-set-btn hf-set-btn-primary hf-set-btn-crimson"
-              disabled={saving || dirtyCount === 0}
-              onClick={() => void handleSave()}
-            >
-              {saving && <Loader2 size={13} strokeWidth={1.5} className="hf-set-spin" />}
-              <span>{saving ? 'Menyimpan...' : 'Simpan'}</span>
-              <kbd className="hf-set-kbd on-primary">Ctrl+↵</kbd>
-            </button>
-          </div>
-        </div>
-          </div>
+              </>
+            )}
+          </footer>
         </div>
       </div>
 
-      {/* SUB-DIALOG 05.1f: Editor prompt (520×540) */}
+      {/* CONFIRMATION: Unsaved changes on close */}
+      <ConfirmDialog
+        open={confirmAction === 'discard'}
+        title="Buang perubahan belum disimpan?"
+        description="Anda memiliki perubahan pengaturan yang belum disimpan. Jika ditutup sekarang, perubahan tersebut akan hilang."
+        confirmLabel="Buang perubahan"
+        cancelLabel="Tetap di sini"
+        confirmVariant="danger"
+        onConfirm={() => {
+          setConfirmAction(null);
+          props.onClose();
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
+
+      {/* CONFIRMATION: Clear local cache */}
+      <ConfirmDialog
+        open={confirmAction === 'clearCache'}
+        title="Bersihkan cache lokal?"
+        description={`Berkas cache sementara sebesar ${cacheInfo ? formatCacheBytes(cacheInfo.totalBytes) : '0 KB'} akan dihapus. Proyek .yui Anda tidak akan terpengaruh.`}
+        confirmLabel="Bersihkan cache"
+        cancelLabel="Batal"
+        confirmVariant="danger"
+        loading={cacheBusy}
+        onConfirm={() => void handleClearCacheConfirmed()}
+        onCancel={() => setConfirmAction(null)}
+      />
+
+      {/* SUB-DIALOG: Editor prompt */}
       {activeSubDialog === 'prompt' && (
         <PromptEditorDialog
           initialPrompt={isCustomPrompt ? customPrompt : selectedPreset.prompt}
@@ -3073,7 +1711,7 @@ export function PreferencesDialog(props: {
         />
       )}
 
-      {/* SUB-DIALOG 05.1g: Atur pintasan (520×540) */}
+      {/* SUB-DIALOG: Atur pintasan */}
       {activeSubDialog === 'shortcuts' && (
         <ShortcutsDialog
           bindings={draft.shortcuts.bindings ?? DEFAULT_SHORTCUT_BINDINGS}
@@ -3081,536 +1719,6 @@ export function PreferencesDialog(props: {
           onClose={() => setActiveSubDialog(null)}
         />
       )}
-    </ModalFrame>
-  );
-}
-
-function parseExportPageRange(expr: string, total: number): number[] {
-  const picked = new Set<number>();
-  for (const part of expr.split(',')) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    if (trimmed.includes('-')) {
-      const [aRaw, bRaw] = trimmed.split('-', 2);
-      const a = Number.parseInt(aRaw.trim(), 10);
-      const b = Number.parseInt(bRaw.trim(), 10);
-      if (Number.isFinite(a) && Number.isFinite(b)) {
-        const lo = Math.max(1, Math.min(a, b));
-        const hi = Math.min(total, Math.max(a, b));
-        for (let p = lo; p <= hi; p++) picked.add(p);
-      }
-    } else {
-      const n = Number.parseInt(trimmed, 10);
-      if (Number.isFinite(n) && n >= 1 && n <= total) picked.add(n);
-    }
-  }
-  return Array.from(picked).sort((a, b) => a - b);
-}
-
-function formatExportPageRange(pages: number[]): string {
-  if (!pages.length) return '';
-  const sorted = Array.from(new Set(pages)).sort((a, b) => a - b);
-  const parts: string[] = [];
-  let start = sorted[0];
-  let prev = sorted[0];
-  for (let i = 1; i < sorted.length; i++) {
-    const cur = sorted[i];
-    if (cur === prev + 1) {
-      prev = cur;
-    } else {
-      parts.push(start === prev ? `${start}` : `${start}-${prev}`);
-      start = cur;
-      prev = cur;
-    }
-  }
-  parts.push(start === prev ? `${start}` : `${start}-${prev}`);
-  return parts.join(', ');
-}
-
-export type ExportBatchFormat = 'folder-jpg' | 'folder-png' | 'cbz-jpg' | 'cbz-png' | 'pdf' | 'zip-png' | 'psd' | 'krita' | 'yuipack';
-
-interface ExportBatchPreset {
-  id: string;
-  name: string;
-  formats: ExportBatchFormat[];
-  builtin?: boolean;
-}
-
-const EXPORT_PRESET_STORAGE_KEY = 'yuchi-export-batch-presets-v1';
-
-const BUILTIN_EXPORT_PRESETS: ExportBatchPreset[] = [
-  { id: 'web-jpg', name: 'Rilis Web (Folder JPG)', formats: ['folder-jpg'], builtin: true },
-  { id: 'reader-cbz', name: 'Arsip Pembaca (CBZ JPG)', formats: ['cbz-jpg'], builtin: true },
-  { id: 'full-pack', name: 'Paket Lengkap (JPG + CBZ + PSD)', formats: ['folder-jpg', 'cbz-jpg', 'psd'], builtin: true },
-  { id: 'layered-pack', name: 'Edit Lanjutan (Krita + PSD)', formats: ['krita', 'psd'], builtin: true },
-];
-
-const EXPORT_FORMAT_LABELS: Record<ExportBatchFormat, string> = {
-  'folder-jpg': 'Folder JPG',
-  'folder-png': 'Folder PNG',
-  'cbz-jpg': 'CBZ (JPG)',
-  'cbz-png': 'CBZ (PNG)',
-  pdf: 'PDF',
-  'zip-png': 'ZIP (PNG)',
-  psd: 'PSD',
-  krita: 'Krita (.ora)',
-  yuipack: 'Paket (.yuipack)',
-};
-
-function loadCustomExportPresets(): ExportBatchPreset[] {
-  try {
-    const raw = localStorage.getItem(EXPORT_PRESET_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-export function QuickExportDialog({
-  onClose,
-  onExport,
-  width,
-  height,
-  busy,
-  typographyNotice,
-  chapterCount,
-  currentPageNumber,
-  onExportPages,
-  onExportZip,
-  onExportCbz,
-  onExportPdf,
-  onExportKrita,
-  onExportPsd,
-  onExportYuiPack,
-  onRunExportPreset,
-}: {
-  chapterCount?: number;
-  currentPageNumber?: number;
-  onExportPages?: (kind: 'png' | 'jpeg', range?: string) => void;
-  onExportZip?: (kind: 'png' | 'jpeg', range?: string) => void;
-  onExportCbz?: (kind: 'png' | 'jpeg', range?: string) => void;
-  onExportPdf?: (scope: 'page' | 'chapter', range?: string) => void;
-  onExportKrita?: (scope: 'page' | 'chapter', range?: string) => void;
-  onExportPsd?: (scope: 'page' | 'chapter', range?: string) => void;
-  onExportYuiPack?: (range?: string) => void;
-  onRunExportPreset?: (formats: ExportBatchFormat[], range?: string, presetName?: string) => void;
-  typographyNotice?: ReactNode;
-  onClose: () => void;
-  onExport: (kind: 'png' | 'jpeg') => void;
-  width: number;
-  height: number;
-  busy: boolean;
-}) {
-  const totalPages = Math.max(1, chapterCount ?? 1);
-  const hasMultiplePages = totalPages > 1;
-  const [pageMode, setPageMode] = useState<'all' | 'custom'>('all');
-  const [customPresets, setCustomPresets] = useState<ExportBatchPreset[]>(() => loadCustomExportPresets());
-  const [creatingPreset, setCreatingPreset] = useState(false);
-  const [newPresetName, setNewPresetName] = useState('');
-  const [newPresetFormats, setNewPresetFormats] = useState<ExportBatchFormat[]>(['folder-jpg', 'cbz-jpg']);
-  const allPresets = useMemo(() => [...BUILTIN_EXPORT_PRESETS, ...customPresets], [customPresets]);
-
-  const togglePresetFormat = (fmt: ExportBatchFormat) => {
-    setNewPresetFormats(prev =>
-      prev.includes(fmt) ? prev.filter(f => f !== fmt) : [...prev, fmt]
-    );
-  };
-
-  const saveCustomPreset = () => {
-    const clean = newPresetName.trim();
-    if (!clean || newPresetFormats.length === 0) return;
-    const next: ExportBatchPreset[] = [
-      ...customPresets,
-      { id: `exp_${Date.now().toString(36)}`, name: clean, formats: newPresetFormats },
-    ];
-    setCustomPresets(next);
-    try {
-      localStorage.setItem(EXPORT_PRESET_STORAGE_KEY, JSON.stringify(next));
-    } catch {}
-    setNewPresetName('');
-    setCreatingPreset(false);
-  };
-
-  const deleteCustomPreset = (id: string) => {
-    const next = customPresets.filter(p => p.id !== id);
-    setCustomPresets(next);
-    try {
-      localStorage.setItem(EXPORT_PRESET_STORAGE_KEY, JSON.stringify(next));
-    } catch {}
-  };
-  const [rangeInput, setRangeInput] = useState(() =>
-    currentPageNumber && currentPageNumber >= 1 && currentPageNumber <= totalPages
-      ? String(currentPageNumber)
-      : '1',
-  );
-  const selectedPages = useMemo(
-    () => (pageMode === 'custom' ? parseExportPageRange(rangeInput, totalPages) : []),
-    [pageMode, rangeInput, totalPages],
-  );
-  const effectiveRange =
-    hasMultiplePages && pageMode === 'custom' ? formatExportPageRange(selectedPages) : undefined;
-  const batchDisabled = busy || (hasMultiplePages && pageMode === 'custom' && selectedPages.length === 0);
-  const pkgScope: 'page' | 'chapter' = hasMultiplePages ? 'chapter' : 'page';
-  const showLayeredSection = Boolean(onExportKrita || onExportPsd);
-  const showPackageSection = Boolean(
-    onExportCbz || onExportPdf || onExportZip || (hasMultiplePages && onExportPages),
-  );
-
-  const togglePagePill = (pageNum: number) => {
-    const next = new Set(selectedPages);
-    if (next.has(pageNum)) next.delete(pageNum);
-    else next.add(pageNum);
-    setRangeInput(formatExportPageRange(Array.from(next)));
-  };
-
-  const batchLabelSuffix =
-    hasMultiplePages && pageMode === 'custom'
-      ? selectedPages.length > 0
-        ? `${selectedPages.length} halaman: ${effectiveRange}`
-        : 'pilih min. 1 halaman'
-      : `${totalPages} pages`;
-
-  return (
-    <ModalFrame title="Export Output" onClose={onClose} className="atelier-settings-modal">
-      <div className="w-[460px] max-w-[94vw] max-h-[calc(100dvh-44px)] bg-[#13161E] border border-[#232730] rounded-xl shadow-2xl overflow-hidden flex flex-col text-[#F3F4F6]">
-        <div className="h-[46px] px-4 border-b border-[#20242F] flex items-center justify-between bg-[#111319] shrink-0">
-          <h2 className="text-[13px] font-semibold m-0">Export Result</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Export"
-            className="w-7 h-7 rounded-md grid place-items-center text-[#8A909E] hover:text-white hover:bg-[#1E222D] bg-transparent border-0 cursor-pointer"
-          >
-            <X size={15} />
-          </button>
-        </div>
-        <div className="p-4 flex flex-col gap-3 overflow-y-auto overscroll-contain min-h-0">
-          <p className="text-[12px] text-[#9CA3AF] m-0">
-            Bake cleaned background + all visible translation typography layers at native resolution (
-            <strong className="text-[#E5E7EB] font-mono">{width} × {height}</strong>).
-          </p>
-          {typographyNotice}
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">Current Page (Flat)</span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onExport('png')}
-                className="h-9 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--on-accent)] text-[12px] font-semibold flex items-center justify-center gap-1.5 border-0 cursor-pointer"
-              >
-                <Download size={14} /> Export .PNG
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onExport('jpeg')}
-                className="h-9 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Download size={14} /> Export .JPG
-              </button>
-            </div>
-          </div>
-
-          {hasMultiplePages && (
-            <div className="flex flex-col gap-2 pt-2.5 border-t border-[#20242F]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
-                  Cakupan Halaman Batch
-                </span>
-                <div className="inline-flex rounded-md bg-[#0E1017] border border-[#232734] p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setPageMode('all')}
-                    className={`px-2.5 h-6 rounded text-[11px] font-medium border-0 cursor-pointer transition-colors ${
-                      pageMode === 'all'
-                        ? 'bg-[var(--accent)] text-[var(--on-accent)]'
-                        : 'bg-transparent text-[#9CA3AF] hover:text-white'
-                    }`}
-                  >
-                    Semua ({totalPages})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPageMode('custom')}
-                    className={`px-2.5 h-6 rounded text-[11px] font-medium border-0 cursor-pointer transition-colors ${
-                      pageMode === 'custom'
-                        ? 'bg-[var(--accent)] text-[var(--on-accent)]'
-                        : 'bg-transparent text-[#9CA3AF] hover:text-white'
-                    }`}
-                  >
-                    Pilih Halaman
-                  </button>
-                </div>
-              </div>
-
-              {pageMode === 'custom' && (
-                <div className="flex flex-col gap-2 p-2.5 rounded-lg bg-[#0F1219] border border-[#232734]">
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={rangeInput}
-                      onChange={e => setRangeInput(e.target.value)}
-                      placeholder="Contoh: 3, 6 atau 1-4, 8"
-                      aria-label="Pilih nomor halaman ekspor"
-                      className="flex-1 h-8 px-2.5 rounded-md bg-[#161A24] border border-[#2B3040] text-[12px] text-[#F3F4F6] font-mono outline-none focus:border-[var(--accent)]"
-                    />
-                    {currentPageNumber && (
-                      <button
-                        type="button"
-                        onClick={() => setRangeInput(String(currentPageNumber))}
-                        className="h-8 px-2 rounded-md bg-[#1A1E28] hover:bg-[#232836] border border-[#2C3242] text-[10.5px] text-[#CBD5E1] cursor-pointer shrink-0"
-                        title="Hanya halaman aktif saat ini"
-                      >
-                        Hal. {currentPageNumber}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setRangeInput('')}
-                      className="h-8 px-2 rounded-md bg-[#1A1E28] hover:bg-[#232836] border border-[#2C3242] text-[10.5px] text-[#9CA3AF] hover:text-white cursor-pointer shrink-0"
-                      title="Kosongkan pilihan"
-                    >
-                      Reset
-                    </button>
-                  </div>
-
-                  {totalPages <= 60 && (
-                    <div className="flex flex-wrap gap-1 max-h-[84px] overflow-y-auto pr-0.5">
-                      {Array.from({ length: totalPages }, (_, idx) => {
-                        const pageNum = idx + 1;
-                        const active = selectedPages.includes(pageNum);
-                        return (
-                          <button
-                            key={pageNum}
-                            type="button"
-                            onClick={() => togglePagePill(pageNum)}
-                            aria-pressed={active}
-                            className={`min-w-[28px] h-6 px-1.5 rounded text-[11px] font-mono border cursor-pointer transition-colors ${
-                              active
-                                ? 'bg-[var(--accent)]/20 border-[var(--accent)] text-white font-semibold'
-                                : 'bg-[#151923] border-[#262B3A] text-[#8A909E] hover:text-white hover:border-[#3A4154]'
-                            }`}
-                          >
-                            {pageNum}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  <span className={`text-[11px] ${selectedPages.length > 0 ? 'text-[#9CA3AF]' : 'text-[#F59E0B]'}`}>
-                    {selectedPages.length > 0
-                      ? `${selectedPages.length} halaman dipilih (${effectiveRange}). Berlaku untuk semua tombol ekspor batch di bawah.`
-                      : 'Masukkan atau klik minimal 1 nomor halaman (mis. 3, 6 atau 1-4).'}
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {onRunExportPreset && (
-            <div className="flex flex-col gap-1.5 pt-2.5 border-t border-[#20242F]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
-                  Preset Export Batch (1 Klik)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCreatingPreset(v => !v)}
-                  className="text-[10.5px] text-[#9CA3AF] hover:text-white bg-transparent border-0 cursor-pointer p-0"
-                >
-                  {creatingPreset ? 'Batal' : '+ Buat Preset'}
-                </button>
-              </div>
-              {creatingPreset && (
-                <div className="p-2.5 rounded-lg bg-[#0F1219] border border-[#232734] flex flex-col gap-2">
-                  <input
-                    type="text"
-                    value={newPresetName}
-                    onChange={e => setNewPresetName(e.target.value)}
-                    placeholder="Nama preset (mis. Rilis Web + PDF)"
-                    className="h-7 px-2 rounded-md bg-[#161A24] border border-[#2B3040] text-[11.5px] text-white outline-none focus:border-[var(--accent)]"
-                  />
-                  <div className="flex flex-wrap gap-1">
-                    {(Object.keys(EXPORT_FORMAT_LABELS) as ExportBatchFormat[]).map(fmt => {
-                      const on = newPresetFormats.includes(fmt);
-                      return (
-                        <button
-                          key={fmt}
-                          type="button"
-                          onClick={() => togglePresetFormat(fmt)}
-                          className={`px-2 h-6 rounded text-[10.5px] border cursor-pointer ${
-                            on
-                              ? 'bg-[var(--accent)]/20 border-[var(--accent)] text-white font-medium'
-                              : 'bg-[#151923] border-[#262B3A] text-[#9CA3AF]'
-                          }`}
-                        >
-                          {EXPORT_FORMAT_LABELS[fmt]}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!newPresetName.trim() || newPresetFormats.length === 0}
-                    onClick={saveCustomPreset}
-                    className="h-7 rounded-md bg-[var(--accent)] disabled:opacity-40 text-[var(--on-accent)] text-[11px] font-semibold border-0 cursor-pointer"
-                  >
-                    Simpan Preset
-                  </button>
-                </div>
-              )}
-              <div className="flex flex-col gap-1.5">
-                {allPresets.map(preset => (
-                  <div key={preset.id} className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={batchDisabled}
-                      onClick={() => onRunExportPreset(preset.formats, effectiveRange, preset.name)}
-                      className="flex-1 h-8 px-2.5 rounded-md bg-[#161B26] hover:bg-[#1F2636] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11.5px] font-medium flex items-center justify-between gap-2 cursor-pointer"
-                    >
-                      <span className="truncate">{preset.name}</span>
-                      <span className="text-[10px] font-mono text-[#8A909E] shrink-0">
-                        {preset.formats.map(f => EXPORT_FORMAT_LABELS[f]).join(' + ')}
-                      </span>
-                    </button>
-                    {!preset.builtin && (
-                      <button
-                        type="button"
-                        aria-label={`Hapus preset ${preset.name}`}
-                        onClick={() => deleteCustomPreset(preset.id)}
-                        className="h-8 w-7 rounded-md grid place-items-center bg-[#161A24] hover:bg-[#2A1D24] border border-[#262B3A] text-[#8A909E] hover:text-[#FB7185] cursor-pointer"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {showLayeredSection && (
-            <div className="flex flex-col gap-1.5 pt-2.5 border-t border-[#20242F]">
-              <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
-                Layered Editor (Krita &amp; Photoshop)
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                {onExportKrita && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onExportKrita('page')}
-                    title="Export native OpenRaster (.ora) with 4 editable layers for Krita (Original, Cleaned, Typeset, SFX)"
-                    className="h-9 rounded-md bg-[#161B26] hover:bg-[#1F2636] disabled:opacity-50 border border-[#38BDF8]/35 text-[#E0F2FE] text-[11.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Layers size={14} className="text-[#38BDF8]" /> Krita (.ora)
-                  </button>
-                )}
-                {onExportPsd && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onExportPsd('page')}
-                    title="Export layered .PSD compatible with Krita, Photopea, Clip Studio Paint & Photoshop"
-                    className="h-9 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Layers size={14} className="text-[#A78BFA]" /> Layered .PSD
-                  </button>
-                )}
-              </div>
-              {hasMultiplePages && (
-                <div className="grid grid-cols-2 gap-2">
-                  {onExportKrita && (
-                    <button
-                      type="button"
-                      disabled={batchDisabled}
-                      onClick={() => onExportKrita('chapter', effectiveRange)}
-                      className="h-7 rounded-md bg-[#12151D] hover:bg-[#1C212E] disabled:opacity-50 border border-[#232734] text-[#9CA3AF] hover:text-white text-[10.5px] font-medium flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Layers size={12} /> {pageMode === 'custom' ? 'Selected Krita (.zip)' : 'All Pages Krita (.zip)'}
-                    </button>
-                  )}
-                  {onExportPsd && (
-                    <button
-                      type="button"
-                      disabled={batchDisabled}
-                      onClick={() => onExportPsd('chapter', effectiveRange)}
-                      className="h-7 rounded-md bg-[#12151D] hover:bg-[#1C212E] disabled:opacity-50 border border-[#232734] text-[#9CA3AF] hover:text-white text-[10.5px] font-medium flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Layers size={12} /> {pageMode === 'custom' ? 'Selected .PSD (.zip)' : 'All Pages .PSD (.zip)'}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {showPackageSection && (
-            <div className="flex flex-col gap-1.5 pt-2.5 border-t border-[#20242F]">
-              <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
-                {hasMultiplePages ? `Comic / Document Package (${batchLabelSuffix})` : 'Comic / Document Package'}
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                {onExportCbz && (
-                  <button
-                    type="button"
-                    disabled={batchDisabled}
-                    onClick={() => onExportCbz('png', effectiveRange)}
-                    className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <FileArchive size={13} className="text-[#F59E0B]" /> Export .CBZ
-                  </button>
-                )}
-                {onExportPdf && (
-                  <button
-                    type="button"
-                    disabled={batchDisabled}
-                    onClick={() => onExportPdf(pkgScope, effectiveRange)}
-                    className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <FileText size={13} className="text-[#FB7185]" /> Export .PDF
-                  </button>
-                )}
-                {onExportZip && (
-                  <button
-                    type="button"
-                    disabled={batchDisabled}
-                    onClick={() => onExportZip('png', effectiveRange)}
-                    className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Download size={13} /> Download .ZIP (PNG)
-                  </button>
-                )}
-                {hasMultiplePages && onExportPages && (
-                  <button
-                    type="button"
-                    disabled={batchDisabled}
-                    onClick={() => onExportPages('png', effectiveRange)}
-                    className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Download size={13} /> Export to Folder
-                  </button>
-                )}
-              </div>
-              {onExportYuiPack && (
-                <button
-                  type="button"
-                  disabled={batchDisabled}
-                  onClick={() => onExportYuiPack(effectiveRange)}
-                  title="Simpan seluruh halaman proyek (gambar asli, clean, mask, teks, typesetting) dalam 1 berkas .yuipack agar mudah dipindah atau dibagikan"
-                  className="h-8 mt-1 rounded-md bg-[#161B26] hover:bg-[#1F2636] disabled:opacity-50 border border-[var(--accent)]/40 text-[#E5E7EB] text-[11.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <FileArchive size={13} className="text-[var(--accent)]" /> Paket Proyek Chapter (.yuipack)
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
     </ModalFrame>
   );
 }
