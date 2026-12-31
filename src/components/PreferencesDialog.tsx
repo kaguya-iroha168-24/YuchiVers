@@ -97,9 +97,20 @@ const AUTO_SAVE_INTERVAL_OPTIONS: ReadonlyArray<{
   { value: 1800, label: 'Every 30 min' },
 ];
 
-const FALLBACK_APP_VERSION = '1.5.1';
+const FALLBACK_APP_VERSION = '1.5.2';
 
 const APP_CHANGELOG: ReadonlyArray<{ version: string; summary: string; items: string[] }> = [
+  {
+    version: '1.5.2',
+    summary: 'Tema Obsidian Studio Dark, penghematan RAM CoW + auto-unload, QA anti-kedip hitam, & panel Typography zero-scroll',
+    items: [
+      'Penghematan RAM backend Rust dengan Copy-on-Write (Arc<RgbImage>) untuk halaman belum diedit, lazy pre-warm detektor saat buka chapter, serta auto-unload detektor setelah 5 menit idle.',
+      'Tema tunggal Obsidian Studio Dark yang lebih pekat & bersih tanpa kabut panel IPS, menghapus opsi mode terang, serta ikon Yuchi pada installer NSIS.',
+      'QA Lightbox bebas kedip hitam lewat double-buffered thumbnail, pre-decode pratinjau HD off-DOM, dan LRU cache lintas tab QA.',
+      'Redesign panel Typography berkontras tinggi & zero-scroll (seluruh fitur Advanced langsung terjangkau dalam grid 2 kolom) + perbaikan pemotongan label di panel Pages.',
+      'Perbaikan presisi 8 handle resize bubble/lasso, tombol toggle Pages di bilah atas, Pengaturan minimalis tanpa deskripsi berlebih, dan tab Tentang khusus.',
+    ],
+  },
   {
     version: '1.5.1',
     summary: 'Lasso Bubble adjustable, kotak deteksi tajam, pan/zoom 60–144 FPS, pindah page instan, & Pages ala studio',
