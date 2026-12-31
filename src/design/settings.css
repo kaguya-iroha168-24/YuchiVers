@@ -24,12 +24,12 @@
   --ys-text-secondary: #A1A1AA;
   --ys-text-muted: #8B8B96;
 
-  /* Accent (Crimson only — blue reserved strictly for :focus-visible) */
-  --ys-accent: #F43F5E;
-  --ys-accent-solid: #E11D48;
-  --ys-accent-solid-hover: #BE123C;
-  --ys-accent-soft: rgba(244, 63, 94, 0.10);
-  --ys-accent-border: rgba(244, 63, 94, 0.45);
+  /* Accent (Cobalt Studio Blue — unified across Settings, Home, and Workspace) */
+  --ys-accent: #60A5FA;
+  --ys-accent-solid: #2563EB;
+  --ys-accent-solid-hover: #1D4ED8;
+  --ys-accent-soft: rgba(59, 130, 246, 0.12);
+  --ys-accent-border: rgba(96, 165, 250, 0.42);
   --ys-on-accent: #FFFFFF;
 
   /* Semantic Status */
@@ -44,7 +44,7 @@
   --ys-error-border: rgba(248, 113, 113, 0.35);
 
   /* Changelog category body tints (high-contrast soft shades, distinct from headings) */
-  --ys-cl-new-text: #FECDD3;
+  --ys-cl-new-text: #BFDBFE;
   --ys-cl-improved-text: #A7F3D0;
   --ys-cl-fixed-text: #FDE68A;
 

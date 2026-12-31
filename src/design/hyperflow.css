@@ -4568,7 +4568,7 @@ body {
   bottom: 0;
   height: 2px;
   border-radius: 999px;
-  background: #F43F5E;
+  background: #3B82F6;
 }
 
 .hf-typo-format-strip {
@@ -5614,8 +5614,8 @@ body {
   bottom: 7px;
   width: 3px;
   border-radius: 999px;
-  background: linear-gradient(180deg, #F43F5E 0%, #E11D48 100%);
-  box-shadow: 0 0 8px rgba(244, 63, 94, 0.45);
+  background: linear-gradient(180deg, #60A5FA 0%, #2563EB 100%);
+  box-shadow: 0 0 8px rgba(59, 130, 246, 0.45);
 }
 
 .hf-set-sidebar-foot {
@@ -5944,14 +5944,14 @@ body {
 }
 
 .hf-set-btn-crimson:not(:disabled) {
-  background: #E11D48 !important;
-  border-color: #E11D48 !important;
+  background: #2563EB !important;
+  border-color: #2563EB !important;
   color: #FFFFFF !important;
 }
 
 .hf-set-btn-crimson:hover:not(:disabled) {
-  background: #F43F5E !important;
-  border-color: #F43F5E !important;
+  background: #1D4ED8 !important;
+  border-color: #1D4ED8 !important;
 }
 
 @media (max-width: 680px) {

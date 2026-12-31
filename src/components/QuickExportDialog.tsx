@@ -198,7 +198,7 @@ export function QuickExportDialog({
         onClick={() => setPageMode('all')}
         className={`px-2.5 h-6 rounded text-[11px] font-medium border-0 cursor-pointer transition-colors ${
           pageMode === 'all'
-            ? 'bg-[#E11D48] text-white font-semibold'
+            ? 'bg-[#2563EB] text-white font-semibold'
             : 'bg-transparent text-[#A3A3AE] hover:text-white'
         }`}
       >
@@ -209,7 +209,7 @@ export function QuickExportDialog({
         onClick={() => setPageMode('custom')}
         className={`px-2.5 h-6 rounded text-[11px] font-medium border-0 cursor-pointer transition-colors ${
           pageMode === 'custom'
-            ? 'bg-[#E11D48] text-white font-semibold'
+            ? 'bg-[#2563EB] text-white font-semibold'
             : 'bg-transparent text-[#A3A3AE] hover:text-white'
         }`}
       >
@@ -228,7 +228,7 @@ export function QuickExportDialog({
             onChange={e => setRangeInput(e.target.value)}
             placeholder="Contoh: 1-4, 8"
             aria-label="Pilih nomor halaman ekspor"
-            className="flex-1 h-8 px-2.5 rounded-md bg-[#16161C] border border-[#2E2E3A] text-[12px] text-[#F4F4F6] font-mono outline-none focus:border-[#FB5A75]"
+            className="flex-1 h-8 px-2.5 rounded-md bg-[#16161C] border border-[#2E2E3A] text-[12px] text-[#F4F4F6] font-mono outline-none focus:border-[#60A5FA]"
           />
           {currentPageNumber && (
             <button
@@ -262,7 +262,7 @@ export function QuickExportDialog({
                   aria-pressed={active}
                   className={`min-w-[28px] h-6 px-1.5 rounded text-[11px] font-mono border cursor-pointer transition-colors ${
                     active
-                      ? 'bg-[#E11D48]/20 border-[#FB5A75] text-white font-semibold'
+                      ? 'bg-[#2563EB]/25 border-[#60A5FA] text-white font-semibold'
                       : 'bg-[#15151B] border-[#282833] text-[#9A9AA8] hover:text-white hover:border-[#3E3E4E]'
                   }`}
                 >
@@ -312,7 +312,7 @@ export function QuickExportDialog({
               onClick={() => setExportTab('quick')}
               className={`h-7 rounded-md text-[12px] font-medium border-0 cursor-pointer transition-colors ${
                 exportTab === 'quick'
-                  ? 'bg-[#24242F] text-white font-semibold shadow-[inset_0_0_0_1px_rgba(251,90,117,0.42)]'
+                  ? 'bg-[#1E2638] text-white font-semibold shadow-[inset_0_0_0_1px_rgba(96,165,250,0.48)]'
                   : 'bg-transparent text-[#A3A3AE] hover:text-white'
               }`}
             >
@@ -326,7 +326,7 @@ export function QuickExportDialog({
                 onClick={() => setExportTab('presets')}
                 className={`h-7 rounded-md text-[12px] font-medium border-0 cursor-pointer transition-colors ${
                   exportTab === 'presets'
-                    ? 'bg-[#24242F] text-white font-semibold shadow-[inset_0_0_0_1px_rgba(251,90,117,0.42)]'
+                    ? 'bg-[#1E2638] text-white font-semibold shadow-[inset_0_0_0_1px_rgba(96,165,250,0.48)]'
                     : 'bg-transparent text-[#A3A3AE] hover:text-white'
                 }`}
               >
@@ -341,7 +341,7 @@ export function QuickExportDialog({
                 onClick={() => setExportTab('editor')}
                 className={`h-7 rounded-md text-[12px] font-medium border-0 cursor-pointer transition-colors ${
                   exportTab === 'editor'
-                    ? 'bg-[#24242F] text-white font-semibold shadow-[inset_0_0_0_1px_rgba(251,90,117,0.42)]'
+                    ? 'bg-[#1E2638] text-white font-semibold shadow-[inset_0_0_0_1px_rgba(96,165,250,0.48)]'
                     : 'bg-transparent text-[#A3A3AE] hover:text-white'
                 }`}
               >
@@ -367,7 +367,7 @@ export function QuickExportDialog({
                     type="button"
                     disabled={busy}
                     onClick={() => onExport('png')}
-                    className="h-9 rounded-lg bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white text-[12.5px] font-semibold flex items-center justify-center gap-1.5 border-0 cursor-pointer transition-colors"
+                    className="h-9 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-[12.5px] font-semibold flex items-center justify-center gap-1.5 border-0 cursor-pointer transition-colors"
                   >
                     <Download size={14} /> Export .PNG
                   </button>
@@ -412,7 +412,7 @@ export function QuickExportDialog({
                         onClick={() => onExportPdf(pkgScope, effectiveRange)}
                         className="h-9 rounded-lg bg-[#1B1B22] hover:bg-[#24242E] disabled:opacity-50 border border-[#2E2E3A] text-[#F2F2F4] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                       >
-                        <FileText size={14} className="text-[#FB5A75]" /> .PDF
+                        <FileText size={14} className="text-[#60A5FA]" /> .PDF
                       </button>
                     )}
                     {onExportZip && (
@@ -445,7 +445,7 @@ export function QuickExportDialog({
                       title="Kemas seluruh halaman proyek (Raw, Clean, Mask, Typeset) jadi 1 berkas .yuipack"
                       className="h-9 rounded-lg bg-[#17171D] hover:bg-[#21212A] disabled:opacity-50 border border-[#363644] text-[#F2F2F4] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                     >
-                      <FileArchive size={14} className="text-[#FB5A75]" /> Paket Proyek (.yuipack)
+                      <FileArchive size={14} className="text-[#60A5FA]" /> Paket Proyek (.yuipack)
                     </button>
                   )}
                 </div>
@@ -464,7 +464,7 @@ export function QuickExportDialog({
                 <button
                   type="button"
                   onClick={() => setCreatingPreset(v => !v)}
-                  className="text-[11.5px] font-medium text-[#FB5A75] hover:text-white bg-transparent border-0 cursor-pointer p-0"
+                  className="text-[11.5px] font-medium text-[#60A5FA] hover:text-white bg-transparent border-0 cursor-pointer p-0"
                 >
                   {creatingPreset ? 'Batal' : '+ Buat Preset'}
                 </button>
@@ -479,7 +479,7 @@ export function QuickExportDialog({
                     value={newPresetName}
                     onChange={e => setNewPresetName(e.target.value)}
                     placeholder="Nama preset (mis. Rilis Web + PDF)"
-                    className="h-8 px-2.5 rounded-md bg-[#16161C] border border-[#2E2E3A] text-[12px] text-white outline-none focus:border-[#FB5A75]"
+                    className="h-8 px-2.5 rounded-md bg-[#16161C] border border-[#2E2E3A] text-[12px] text-white outline-none focus:border-[#60A5FA]"
                   />
                   <div className="flex flex-wrap gap-1">
                     {(Object.keys(EXPORT_FORMAT_LABELS) as ExportBatchFormat[]).map(fmt => {
@@ -491,7 +491,7 @@ export function QuickExportDialog({
                           onClick={() => togglePresetFormat(fmt)}
                           className={`px-2 h-6 rounded text-[11px] border cursor-pointer transition-colors ${
                             on
-                              ? 'bg-[#E11D48]/20 border-[#FB5A75] text-white font-medium'
+                              ? 'bg-[#2563EB]/25 border-[#60A5FA] text-white font-medium'
                               : 'bg-[#16161C] border-[#2A2A34] text-[#A3A3AE] hover:text-white'
                           }`}
                         >
@@ -504,7 +504,7 @@ export function QuickExportDialog({
                     type="button"
                     disabled={!newPresetName.trim() || newPresetFormats.length === 0}
                     onClick={saveCustomPreset}
-                    className="h-8 rounded-md bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-40 text-white text-[12px] font-semibold border-0 cursor-pointer"
+                    className="h-8 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-[12px] font-semibold border-0 cursor-pointer"
                   >
                     Simpan Preset
                   </button>
@@ -556,7 +556,7 @@ export function QuickExportDialog({
                       title="OpenRaster (.ora) 4 layer untuk Krita"
                       className="h-9 rounded-lg bg-[#1B1B22] hover:bg-[#24242E] disabled:opacity-50 border border-[#32323E] text-[#F2F2F4] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                     >
-                      <Layers size={14} className="text-[#FB5A75]" /> Krita (.ora)
+                      <Layers size={14} className="text-[#60A5FA]" /> Krita (.ora)
                     </button>
                   )}
                   {onExportPsd && (

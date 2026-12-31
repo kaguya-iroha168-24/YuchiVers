@@ -13,9 +13,12 @@
   --yp-ink-50: #F2F2F4;
   --yp-ink-300: #A3A3AE;
   --yp-ink-400: #8A8A96;
-  --yp-vermilion-400: #FB5A75;
-  --yp-vermilion-600: #E11D48;
-  --yp-vermilion-700: #BE123C;
+  --yp-cobalt-400: #60A5FA;
+  --yp-cobalt-600: #2563EB;
+  --yp-cobalt-700: #1D4ED8;
+  --yp-vermilion-400: #60A5FA;
+  --yp-vermilion-600: #2563EB;
+  --yp-vermilion-700: #1D4ED8;
   --yp-emerald-400: #34D399;
   --yp-amber-400: #FBBF24;
   --yp-red-400: #F87171;
@@ -34,11 +37,11 @@
   --yh-text-secondary: var(--yp-ink-300);
   --yh-text-muted: var(--yp-ink-400);
 
-  --yh-accent: var(--yp-vermilion-400);
-  --yh-accent-solid: var(--yp-vermilion-600);
-  --yh-accent-solid-hover: var(--yp-vermilion-700);
-  --yh-accent-soft: rgba(251, 90, 117, 0.10);
-  --yh-accent-border: rgba(251, 90, 117, 0.36);
+  --yh-accent: var(--yp-cobalt-400);
+  --yh-accent-solid: var(--yp-cobalt-600);
+  --yh-accent-solid-hover: var(--yp-cobalt-700);
+  --yh-accent-soft: rgba(59, 130, 246, 0.12);
+  --yh-accent-border: rgba(96, 165, 250, 0.40);
   --yh-on-accent: var(--yp-white);
 
   --yh-success: var(--yp-emerald-400);
