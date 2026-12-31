@@ -68,7 +68,7 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
     current.moved ||= Math.hypot(delta.x, delta.y) >= 3;
     return editRegion(current.rect, current.handle, { x: delta.x / props.scale, y: delta.y / props.scale }, { width: props.imageWidth, height: props.imageHeight });
   };
-  const handleScale = Math.min(1.6, Math.max(1, 0.88 + props.scale * 0.28));
+  const handleScale = Math.min(1.42, Math.max(1, 0.9 + props.scale * 0.18));
   return <div ref={surface} className="text-region-overlays">
     <div
       className="text-region-overlays-stage"
@@ -225,7 +225,11 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
             />
           )
         )}
-        {active && props.showSelection && !region.locked && handles.map(handle => <span key={handle} role="button" tabIndex={props.enabled ? 0 : -1} aria-label={`Resize ${props.candidate ? 'bubble' : props.typography ? 'dialogue' : 'text region'} ${handle}`} className={`text-region-handle handle-${handle}`} onPointerDown={event => begin(event, region, handle)} />)}
+        {active && props.showSelection && !region.locked && (w >= 14 || h >= 14) && handles.filter(handle => {
+          if (handle === 'n' || handle === 's') return w >= 42;
+          if (handle === 'e' || handle === 'w') return h >= 42;
+          return true;
+        }).map(handle => <span key={handle} role="button" tabIndex={props.enabled ? 0 : -1} aria-label={`Resize ${props.candidate ? 'bubble' : props.typography ? 'dialogue' : 'text region'} ${handle}`} className={`text-region-handle handle-${handle}`} onPointerDown={event => begin(event, region, handle)} />)}
       </div>;
     })}
     </div>

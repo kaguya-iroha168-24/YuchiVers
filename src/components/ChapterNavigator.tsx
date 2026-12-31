@@ -145,6 +145,11 @@ const ChapterPageRow = memo(function ChapterPageRow({
           {page.thumbnail && (
             <img loading="lazy" decoding="async" src={thumbDataUrl(page.thumbnail) ?? undefined} alt="" />
           )}
+          {isPreview && (
+            <span className={`hf-preview-page-tag ${isActive ? 'is-active' : ''}`} aria-hidden="true">
+              Page {index + 1}
+            </span>
+          )}
           {isSelected && (
             <span className="page-selected-badge" aria-hidden="true">
               <Check size={9} strokeWidth={3} />

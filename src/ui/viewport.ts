@@ -5,9 +5,20 @@ export type ViewTransform = { zoom: number; pan: Point; fit: FitMode; mode: View
 export type ViewMetrics = { width: number; height: number; imageWidth: number; imageHeight: number; scale: number };
 export type PixelPointer = { point: Point; source: 'original' | 'editing' } | null;
 
+const MIN_CANVAS_SCALE = 0.34;
+const MAX_CANVAS_ZOOM = 12;
+
+function minScaleForViewport(size: { width: number; height: number }, image: { width: number; height: number }): number {
+  if (size.width <= 44 || size.height <= 44 || image.width <= 0 || image.height <= 0) {
+    return MIN_CANVAS_SCALE;
+  }
+  const pageFit = Math.min((size.width - 44) / image.width, (size.height - 44) / image.height);
+  return Math.max(0.15, Math.min(MIN_CANVAS_SCALE, pageFit));
+}
+
 export function fitScale(size: { width: number; height: number }, image: { width: number; height: number }, fit: FitMode, zoom: number): number {
   const base = fit === 'actual' ? 1 : fit === 'width' ? (size.width - 44) / image.width : Math.min((size.width - 44) / image.width, (size.height - 44) / image.height);
-  return Math.max(0.01, base * zoom);
+  return Math.max(minScaleForViewport(size, image), base * zoom);
 }
 export function imageOffset(size: { width: number; height: number }, image: { width: number; height: number }, pan: Point, scale: number): Point {
   return { x: size.width / 2 - (image.width / 2 + pan.x) * scale, y: size.height / 2 - (image.height / 2 + pan.y) * scale };
@@ -16,7 +27,9 @@ export function toImage(point: Point, offset: Point, scale: number, width: numbe
   return { x: Math.max(0, Math.min(width, (point.x - offset.x) / scale)), y: Math.max(0, Math.min(height, (point.y - offset.y) / scale)) };
 }
 export function zoomAt(transform: ViewTransform, factor: number, point: Point, size: { width: number; height: number }, image: { width: number; height: number }, scale: number): Pick<ViewTransform, 'zoom' | 'pan'> {
-  const zoom = Math.max(.01, Math.min(12, transform.zoom * factor));
+  const baseScale = Math.max(0.01, scale / Math.max(0.01, transform.zoom));
+  const minZoom = minScaleForViewport(size, image) / baseScale;
+  const zoom = Math.max(minZoom, Math.min(MAX_CANVAS_ZOOM, transform.zoom * factor));
   const nextScale = scale * zoom / transform.zoom;
   const offset = imageOffset(size, image, transform.pan, scale);
   const native = { x: (point.x - offset.x) / scale, y: (point.y - offset.y) / scale };
@@ -119,8 +132,17 @@ export class ViewportController {
   }
   reset() { this.update({ zoom: 1, pan: { x: 0, y: 0 }, fit: 'page', peek: false }); this.updatePointer(null); }
   fit(mode: FitMode) { this.update({ fit: mode, zoom: 1, pan: mode === 'actual' ? this.transform.pan : { x: 0, y: 0 } }); }
-  zoomBy(factor: number) { this.update({ zoom: Math.max(.01, Math.min(12, this.transform.zoom * factor)) }); }
-  actualScale(value: number) { this.update({ fit: 'actual', zoom: Math.max(.01, Math.min(12, value)) }); }
+  zoomBy(factor: number) {
+    const m = this.metrics;
+    const baseScale = Math.max(0.01, m.scale / Math.max(0.01, this.transform.zoom));
+    const minZoom = minScaleForViewport({ width: m.width, height: m.height }, { width: m.imageWidth, height: m.imageHeight }) / baseScale;
+    this.update({ zoom: Math.max(minZoom, Math.min(MAX_CANVAS_ZOOM, this.transform.zoom * factor)) });
+  }
+  actualScale(value: number) {
+    const m = this.metrics;
+    const minScale = minScaleForViewport({ width: m.width, height: m.height }, { width: m.imageWidth, height: m.imageHeight });
+    this.update({ fit: 'actual', zoom: Math.max(minScale, Math.min(MAX_CANVAS_ZOOM, value)) });
+  }
   toggleDual() { this.update({ mode: this.transform.mode === 'dual' ? 'single' : 'dual', peek: false }); }
   cycleMode() {
     const order: ViewMode[] = ['dual', 'onion', 'single'];

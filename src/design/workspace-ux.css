@@ -565,26 +565,27 @@
   color: var(--yh-text, #F2F2F4);
 }
 
-/* ---------- 6. Zoom-Responsive Crisp Resize Handles & Harmonized Vermilion Selection ---------- */
+/* ---------- 6. Chisa-Grade Crisp Cyan Selected Box & Sharp Square Resize Handles ---------- */
 
 .candidate-region-box.is-selected,
 .source-detection-box.is-selected,
 .text-region-box.is-selected {
-  border: 2px solid #E11D48 !important;
-  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.82), 0 2px 10px rgba(225, 29, 72, 0.28) !important;
-  background: rgba(225, 29, 72, 0.07) !important;
+  border: 2px solid #0EA5E9 !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 2px 8px rgba(14, 165, 233, 0.24) !important;
+  background: rgba(14, 165, 233, 0.07) !important;
 }
 
 .is-selected > .candidate-number,
 .is-selected > .source-detection-number {
-  background: #E11D48 !important;
-  border: 1px solid rgba(255, 255, 255, 0.72) !important;
-  box-shadow: 0 2px 8px rgba(225, 29, 72, 0.5) !important;
+  background: #0EA5E9 !important;
+  color: #FFFFFF !important;
+  border: 1px solid rgba(255, 255, 255, 0.65) !important;
+  box-shadow: 0 1px 6px rgba(14, 165, 233, 0.5) !important;
 }
 
 .text-region-handle {
-  width: calc(28px * var(--yw-handle-scale, 1)) !important;
-  height: calc(28px * var(--yw-handle-scale, 1)) !important;
+  width: 18px !important;
+  height: 18px !important;
   transform: translate(-50%, -50%) !important;
 }
 
@@ -598,28 +599,27 @@
 .text-region-handle.handle-w  { left: 0 !important; top: 50% !important; right: auto !important; bottom: auto !important; }
 
 .text-region-handle:after {
-  width: calc(11px * var(--yw-handle-scale, 1)) !important;
-  height: calc(11px * var(--yw-handle-scale, 1)) !important;
-  border: 2.5px solid #E11D48 !important;
+  width: calc(7px * var(--yw-handle-scale, 1)) !important;
+  height: calc(7px * var(--yw-handle-scale, 1)) !important;
+  border-radius: 1.5px !important;
+  border: 1.5px solid #0EA5E9 !important;
   background: #FFFFFF !important;
-  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 2px 6px rgba(0, 0, 0, 0.6) !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45) !important;
 }
 
 .text-region-handle.handle-n:after,
-.text-region-handle.handle-s:after {
-  width: calc(18px * var(--yw-handle-scale, 1)) !important;
-  height: calc(6px * var(--yw-handle-scale, 1)) !important;
-}
-
+.text-region-handle.handle-s:after,
 .text-region-handle.handle-e:after,
 .text-region-handle.handle-w:after {
-  width: calc(6px * var(--yw-handle-scale, 1)) !important;
-  height: calc(18px * var(--yw-handle-scale, 1)) !important;
+  width: calc(7px * var(--yw-handle-scale, 1)) !important;
+  height: calc(7px * var(--yw-handle-scale, 1)) !important;
+  border-radius: 1.5px !important;
 }
 
 .text-region-handle:hover:after {
-  transform: translate(-50%, -50%) scale(1.24) !important;
-  background: #FFE4E6 !important;
+  transform: translate(-50%, -50%) scale(1.25) !important;
+  background: #E0F2FE !important;
+  border-color: #0284C7 !important;
 }
 
 /* Harmonize leftover blue accents in Rail & QA to Sumi & Vermilion */
@@ -690,6 +690,7 @@
 
 /* Mode 1: Compact List View (clean rows: thumb + Page N + filename) */
 .hf-rail-item.is-list-card {
+  flex: 0 0 auto !important;
   height: 60px !important;
   min-height: 60px !important;
   padding: 5px 8px 5px 10px !important;
@@ -706,12 +707,15 @@
   border-radius: 5px !important;
 }
 
-/* Mode 2: Large Thumbnail Preview View (vertical manga cards) */
+/* Mode 2: Large Thumbnail Preview View (vertical manga cards, ZERO overlap) */
 .hf-rail-item.is-preview-card {
+  flex: 0 0 auto !important;
+  display: block !important;
   height: auto !important;
   min-height: 0 !important;
   padding: 6px !important;
   border-radius: 10px !important;
+  overflow: visible !important;
 }
 
 .hf-rail-item.is-preview-card.is-active::before {
@@ -719,18 +723,23 @@
 }
 
 .hf-rail-item.is-preview-card .hf-rail-item-btn {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 7px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  width: 100% !important;
+  height: auto !important;
+  gap: 6px !important;
 }
 
 .hf-rail-item.is-preview-card .hf-rail-thumb {
+  position: relative;
+  flex: 0 0 auto !important;
   width: 100% !important;
-  height: auto !important;
-  aspect-ratio: 3 / 4;
+  height: 196px !important;
   border-radius: 6px !important;
   background: #0A0A0D;
   border: 1px solid #2A2A34;
+  overflow: hidden;
 }
 
 .hf-rail-item.is-preview-card .hf-rail-thumb img {
@@ -740,8 +749,33 @@
   object-position: top center;
 }
 
+.hf-preview-page-tag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(11, 11, 15, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #F4F4F6;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 15px;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.hf-preview-page-tag.is-active {
+  background: #E11D48;
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #FFFFFF;
+}
+
 .hf-rail-item.is-preview-card .hf-rail-info {
-  padding: 0 2px 1px;
+  flex: 0 0 auto !important;
+  padding: 1px 2px 2px;
 }
 
 .hf-rail-item.is-preview-card.is-active .hf-rail-toprow {
