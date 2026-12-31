@@ -1,12 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { toast } from 'sonner';
 import {
+  AlertTriangle,
+  ArrowRight,
   BookOpen,
   Cpu,
   FolderOpen,
   FolderUp,
   Home,
-  ImagePlus,
   Search,
   Settings,
   Type,
@@ -26,16 +27,24 @@ import {
 } from '../api';
 import { MangaCleanLogo } from './YuchiCleanIcons';
 import { extractDroppedFiles } from '../utils/fileDrop';
+import { loadAtelierSettings } from '../utils/settingsStorage';
 import {
   loadRecentProjects,
   removeRecentProject,
+  resolveCoverUrl,
   restoreRecentProject,
   updateProjectInfo,
   validateRecentProjects,
   type MangaProject,
 } from '../utils/recentProjectsStorage';
-import { HfButton, HfKbd } from './ui/HyperFlowControls';
-import { StudioShelf, type ShelfFilter, type ShelfViewMode } from './home/StudioShelf';
+import {
+  formatIndonesianAge,
+  getProjectProgressData,
+  StudioShelf,
+  type ShelfFilter,
+  type ShelfSortMode,
+  type ShelfViewMode,
+} from './home/StudioShelf';
 import type { SettingsSectionId } from './PreferencesDialog';
 
 export type HomeSettingsTarget = SettingsSectionId;
@@ -84,55 +93,76 @@ const STATUS_SHORTCUTS = [
 const FORMAT_LIST = ['PNG', 'JPG', 'WEBP', 'CBZ', 'PDF', '.yui'] as const;
 
 function formatVramCompact(telemetry: SystemTelemetry | null): string {
-  if (!telemetry?.gpu) return 'CPU';
-  if (telemetry.gpu.vramTotalGb > 0) {
-    const used = telemetry.gpu.vramUsedGb.toFixed(1).replace('.', ',');
-    const total = Number.isInteger(telemetry.gpu.vramTotalGb)
-      ? String(telemetry.gpu.vramTotalGb)
-      : telemetry.gpu.vramTotalGb.toFixed(1).replace('.', ',');
-    return `${used}/${total} GB`;
-  }
-  return telemetry.gpu.mode || 'CPU';
+  if (!telemetry?.gpu || telemetry.gpu.vramTotalGb <= 0) return '';
+  const used = telemetry.gpu.vramUsedGb.toFixed(1).replace('.', ',');
+  const total = Number.isInteger(telemetry.gpu.vramTotalGb)
+    ? String(telemetry.gpu.vramTotalGb)
+    : telemetry.gpu.vramTotalGb.toFixed(1).replace('.', ',');
+  return `${used}/${total} GB VRAM`;
 }
 
 function HomeTopBar({
   onOpenCommandPalette,
+  onOpenProject,
+  onOpenFolder,
   onOpenSettings,
 }: {
   onOpenCommandPalette: () => void;
+  onOpenProject: () => void;
+  onOpenFolder: () => void;
   onOpenSettings: () => void;
 }) {
   return (
-    <header className="hf-home-topbar">
-      <div className="hf-home-topbar-left">
-        <MangaCleanLogo size={22} />
-        <strong className="hf-home-brand-name">YuchiVers</strong>
+    <header className="yh-topbar">
+      <div className="yh-topbar-left">
+        <MangaCleanLogo size={24} />
+        <strong className="yh-brand-name">YuchiVers</strong>
       </div>
 
-      <div className="hf-home-topbar-center">
+      <div className="yh-topbar-center">
         <button
           type="button"
-          className="hf-home-search-btn"
+          className="yh-search-trigger"
           onClick={onOpenCommandPalette}
           aria-label="Cari bab dan perintah (Ctrl K)"
         >
-          <span className="hf-home-search-placeholder">
-            <Search size={14} strokeWidth={1.5} aria-hidden="true" />
-            <span>Cari bab, perintah…</span>
+          <span className="yh-search-trigger-left">
+            <Search size={15} strokeWidth={1.65} aria-hidden="true" />
+            <span>Cari bab, perintah...</span>
           </span>
-          <HfKbd>Ctrl K</HfKbd>
+          <kbd className="yh-kbd">Ctrl K</kbd>
         </button>
       </div>
 
-      <div className="hf-home-topbar-right">
+      <div className="yh-topbar-right">
         <button
           type="button"
-          className="hf-home-settings-btn"
+          className="yh-btn yh-btn-primary"
+          onClick={onOpenProject}
+          aria-label="Buka manga (Ctrl O)"
+        >
+          <span>Buka manga</span>
+          <kbd className="yh-kbd">Ctrl O</kbd>
+        </button>
+
+        <button
+          type="button"
+          className="yh-btn yh-btn-secondary"
+          onClick={onOpenFolder}
+          aria-label="Buka folder manga"
+        >
+          <FolderOpen size={15} strokeWidth={1.65} aria-hidden="true" />
+          <span>Buka folder</span>
+        </button>
+
+        <button
+          type="button"
+          className="yh-btn yh-btn-ghost yh-btn-icon"
           onClick={onOpenSettings}
           aria-label="Pengaturan (Ctrl+,)"
           title="Pengaturan (Ctrl+,)"
         >
-          <Settings size={16} strokeWidth={1.5} aria-hidden="true" />
+          <Settings size={17} strokeWidth={1.65} aria-hidden="true" />
         </button>
       </div>
     </header>
@@ -154,62 +184,102 @@ function HomeSidebar({
   onOpenFonts: () => void;
   onOpenModels: () => void;
 }) {
+  const navRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const homeActive = !activeSettingsSidebar && navSection === 'home';
   const chaptersActive = !activeSettingsSidebar && navSection === 'chapters';
   const fontsActive = activeSettingsSidebar === 'fonts';
   const modelsActive = activeSettingsSidebar === 'engine';
 
+  const handleKeyNav = (event: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
+    const total = 4;
+    let target: number | null = null;
+    if (event.key === 'ArrowDown') target = (idx + 1) % total;
+    else if (event.key === 'ArrowUp') target = (idx - 1 + total) % total;
+    else if (event.key === 'Home') target = 0;
+    else if (event.key === 'End') target = total - 1;
+    if (target !== null) {
+      event.preventDefault();
+      navRefs.current[target]?.focus();
+    }
+  };
+
   return (
-    <aside className="hf-home-rail" aria-label="Navigasi studio">
-      <nav className="hf-home-nav-group" aria-label="Utama">
+    <aside className="yh-sidebar" aria-label="Navigasi beranda">
+      <nav className="yh-nav-section" aria-label="Navigasi utama">
         <button
+          ref={el => {
+            navRefs.current[0] = el;
+          }}
           type="button"
-          className={`hf-home-nav-item ${homeActive ? 'is-active' : ''}`}
+          className={`yh-nav-item ${homeActive ? 'is-active' : ''}`.trim()}
           aria-current={homeActive ? 'page' : undefined}
           onClick={() => onSelectNav('home')}
+          onKeyDown={event => handleKeyNav(event, 0)}
         >
-          <span className="hf-home-nav-label">
-            <Home size={15} strokeWidth={1.5} aria-hidden="true" />
+          <span className="yh-nav-item-left">
+            <span className="yh-nav-item-icon">
+              <Home size={16} strokeWidth={1.65} aria-hidden="true" />
+            </span>
             <span>Beranda</span>
           </span>
         </button>
 
         <button
+          ref={el => {
+            navRefs.current[1] = el;
+          }}
           type="button"
-          className={`hf-home-nav-item ${chaptersActive ? 'is-active' : ''}`}
+          className={`yh-nav-item ${chaptersActive ? 'is-active' : ''}`.trim()}
           aria-current={chaptersActive ? 'page' : undefined}
           onClick={() => onSelectNav('chapters')}
+          onKeyDown={event => handleKeyNav(event, 1)}
         >
-          <span className="hf-home-nav-label">
-            <BookOpen size={15} strokeWidth={1.5} aria-hidden="true" />
+          <span className="yh-nav-item-left">
+            <span className="yh-nav-item-icon">
+              <BookOpen size={16} strokeWidth={1.65} aria-hidden="true" />
+            </span>
             <span>Semua bab</span>
           </span>
-          <span className="hf-home-nav-count">{chaptersCount}</span>
+          <span className="yh-nav-count">{chaptersCount}</span>
         </button>
       </nav>
 
-      <div className="hf-home-rail-divider" role="separator" />
+      <div className="yh-sidebar-sep" role="separator" />
 
-      <nav className="hf-home-nav-group hf-home-nav-resources" aria-label="Sumber daya">
+      <nav className="yh-nav-section" aria-label="Alat">
+        <span className="yh-nav-group-label">Alat</span>
         <button
+          ref={el => {
+            navRefs.current[2] = el;
+          }}
           type="button"
-          className={`hf-home-nav-item is-resource ${fontsActive ? 'is-active' : ''}`}
+          className={`yh-nav-item ${fontsActive ? 'is-active' : ''}`.trim()}
           aria-current={fontsActive ? 'page' : undefined}
           onClick={onOpenFonts}
+          onKeyDown={event => handleKeyNav(event, 2)}
         >
-          <span className="hf-home-nav-label">
-            <Type size={15} strokeWidth={1.5} aria-hidden="true" />
+          <span className="yh-nav-item-left">
+            <span className="yh-nav-item-icon">
+              <Type size={16} strokeWidth={1.65} aria-hidden="true" />
+            </span>
             <span>Font komik</span>
           </span>
         </button>
+
         <button
+          ref={el => {
+            navRefs.current[3] = el;
+          }}
           type="button"
-          className={`hf-home-nav-item is-resource ${modelsActive ? 'is-active' : ''}`}
+          className={`yh-nav-item ${modelsActive ? 'is-active' : ''}`.trim()}
           aria-current={modelsActive ? 'page' : undefined}
           onClick={onOpenModels}
+          onKeyDown={event => handleKeyNav(event, 3)}
         >
-          <span className="hf-home-nav-label">
-            <Cpu size={15} strokeWidth={1.5} aria-hidden="true" />
+          <span className="yh-nav-item-left">
+            <span className="yh-nav-item-icon">
+              <Cpu size={16} strokeWidth={1.65} aria-hidden="true" />
+            </span>
             <span>Model AI</span>
           </span>
         </button>
@@ -218,81 +288,135 @@ function HomeSidebar({
   );
 }
 
-function ResumePanel({
+function ContinueCard({
   title,
-  pageIndex,
-  pageCount,
-  previewUrl,
-  stages,
-  onResume,
+  coverUrl,
+  lastPageLabel,
+  completedPages,
+  pagesCount,
+  progressPercent,
+  showProgress,
+  ageLabel,
+  onContinue,
 }: {
   title: string;
-  pageIndex: number;
-  pageCount: number;
-  previewUrl: string | null;
-  stages: { cleanPct: number; translatePct: number; typesetPct: number };
-  onResume: () => void;
+  coverUrl: string | null;
+  lastPageLabel: string | null;
+  completedPages: number;
+  pagesCount: number;
+  progressPercent: number;
+  showProgress: boolean;
+  ageLabel: string | null;
+  onContinue: () => void;
 }) {
-  return (
-    <section className="hf-home-resume" aria-label="Lanjutkan sesi aktif">
-      <div className="hf-home-resume-thumb">
-        {previewUrl ? (
-          <img src={previewUrl} alt="" className="hf-home-resume-img" />
-        ) : (
-          <ImagePlus size={18} strokeWidth={1.5} className="hf-home-muted-icon" aria-hidden="true" />
-        )}
-      </div>
+  const [imgFailed, setImgFailed] = useState(false);
 
-      <div className="hf-home-resume-info">
-        <div className="hf-home-resume-top">
-          <h1 className="hf-home-resume-title" title={title}>
-            {title}
-          </h1>
-          <span className="hf-home-resume-page">
-            Hal {pageIndex}/{pageCount}
-          </span>
+  useEffect(() => {
+    setImgFailed(false);
+  }, [coverUrl]);
+
+  const isDone = progressPercent >= 100 && pagesCount > 0;
+
+  return (
+    <section aria-label="Lanjutkan bab terakhir">
+      <h2 className="yh-section-eyebrow">Lanjutkan</h2>
+      <div className="yh-resume-card">
+        <div className="yh-resume-cover">
+          {coverUrl && !imgFailed ? (
+            <img src={coverUrl} alt="" onError={() => setImgFailed(true)} />
+          ) : (
+            <BookOpen size={20} strokeWidth={1.5} aria-hidden="true" />
+          )}
         </div>
 
-        <div className="hf-home-stage-bars" aria-label="Progres tahap">
-          {(
-            [
-              { label: 'Clean', pct: stages.cleanPct },
-              { label: 'Translate', pct: stages.translatePct },
-              { label: 'Typeset', pct: stages.typesetPct },
-            ] as const
-          ).map(item => (
-            <div key={item.label} className="hf-home-stage-item">
-              <span className="hf-home-stage-label">{item.label}</span>
-              <div className="hf-home-stage-track" aria-hidden="true">
+        <div className="yh-resume-body">
+          <div className="yh-resume-title-row">
+            <h3 className="yh-resume-title" title={title}>
+              {title}
+            </h3>
+          </div>
+
+          {(lastPageLabel || ageLabel) && (
+            <div className="yh-resume-meta">
+              {lastPageLabel && <span className="yh-mono">{lastPageLabel}</span>}
+              {ageLabel && <span>{ageLabel}</span>}
+            </div>
+          )}
+
+          {showProgress && pagesCount > 0 && (
+            <div className="yh-resume-progress-row">
+              <div className="yh-progress-track" aria-hidden="true">
                 <div
-                  className={`hf-home-stage-fill ${item.pct >= 100 ? 'is-done' : ''}`}
-                  style={{ width: `${Math.max(0, Math.min(100, item.pct))}%` }}
+                  className={`yh-progress-fill ${isDone ? 'is-done' : ''}`.trim()}
+                  style={{ width: `${Math.max(0, Math.min(100, progressPercent))}%` }}
                 />
               </div>
+              <span className="yh-progress-label">
+                {completedPages}/{pagesCount} halaman
+              </span>
             </div>
-          ))}
+          )}
         </div>
-      </div>
 
-      <HfButton variant="secondary" shortcut="Enter" onClick={onResume} className="hf-home-resume-cta">
-        <span>Lanjutkan</span>
-      </HfButton>
+        <button
+          type="button"
+          className="yh-btn yh-btn-primary yh-resume-cta"
+          onClick={onContinue}
+        >
+          <span>Lanjutkan</span>
+          <ArrowRight size={15} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      </div>
     </section>
   );
 }
 
-function StartDropzone({
-  isDragOver,
-  onDragOver,
-  onDragLeave,
-  onDrop,
+function DropStrip({
+  onOpenProject,
+}: {
+  onOpenProject: () => void;
+}) {
+  return (
+    <section
+      role="button"
+      tabIndex={0}
+      aria-label="Seret folder, arsip, atau berkas komik untuk membuka"
+      aria-describedby="yh-drop-formats"
+      data-testid="home-dropzone"
+      className="yh-dropstrip"
+      onClick={onOpenProject}
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onOpenProject();
+        }
+      }}
+    >
+      <div className="yh-dropstrip-left">
+        <div className="yh-dropstrip-icon" aria-hidden="true">
+          <FolderUp size={18} strokeWidth={1.65} />
+        </div>
+        <span className="yh-dropstrip-text">
+          Seret folder, arsip, atau proyek ke sini untuk membuka
+        </span>
+      </div>
+
+      <div id="yh-drop-formats" className="yh-format-list">
+        {FORMAT_LIST.map(fmt => (
+          <span key={fmt} className="yh-format-chip">
+            {fmt}
+          </span>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function EmptyHomeDropzone({
   onOpenProject,
   onOpenFolder,
 }: {
-  isDragOver: boolean;
-  onDragOver: (event: React.DragEvent) => void;
-  onDragLeave: (event: React.DragEvent<HTMLElement>) => void;
-  onDrop: (event: React.DragEvent) => void;
   onOpenProject: () => void;
   onOpenFolder: () => void;
 }) {
@@ -300,13 +424,10 @@ function StartDropzone({
     <section
       role="button"
       tabIndex={0}
-      aria-label="Mulai baru: buka manga atau seret folder ke sini"
-      aria-describedby="hf-home-drop-formats"
+      aria-label="Belum ada bab. Buka manga atau seret folder ke sini"
+      aria-describedby="yh-empty-formats"
       data-testid="home-dropzone"
-      className={`hf-home-dropzone ${isDragOver ? 'is-dragover' : ''}`}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
+      className="yh-empty-hero"
       onClick={event => {
         if ((event.target as HTMLElement | null)?.closest('button')) return;
         onOpenProject();
@@ -319,45 +440,43 @@ function StartDropzone({
         }
       }}
     >
-      <div className="hf-home-drop-left">
-        <div className="hf-home-drop-icon" aria-hidden="true">
-          {isDragOver ? <Upload size={20} strokeWidth={1.5} /> : <FolderUp size={20} strokeWidth={1.5} />}
-        </div>
-        <div className="hf-home-drop-copy">
-          <span className="hf-home-drop-heading">
-            {isDragOver ? 'Lepaskan untuk membuka' : 'Seret folder, arsip, atau proyek ke sini'}
-          </span>
-          <div id="hf-home-drop-formats" className="hf-home-drop-formats">
-            {FORMAT_LIST.map(fmt => (
-              <span key={fmt} className="hf-home-format-token">
-                {fmt}
-              </span>
-            ))}
-          </div>
-        </div>
+      <div className="yh-empty-hero-icon" aria-hidden="true">
+        <FolderUp size={26} strokeWidth={1.65} />
       </div>
-
-      <div className="hf-home-drop-actions">
-        <HfButton
-          variant="primary"
-          shortcut="Ctrl O"
+      <h1 className="yh-empty-hero-title">Mulai bab manga pertama Anda</h1>
+      <p className="yh-empty-hero-desc">
+        Seret folder, arsip, atau proyek (.yui) ke mana saja di jendela ini, atau pilih langsung dari komputer Anda.
+      </p>
+      <div id="yh-empty-formats" className="yh-format-list">
+        {FORMAT_LIST.map(fmt => (
+          <span key={fmt} className="yh-format-chip">
+            {fmt}
+          </span>
+        ))}
+      </div>
+      <div className="yh-empty-hero-actions">
+        <button
+          type="button"
+          className="yh-btn yh-btn-primary"
           onClick={event => {
             event.stopPropagation();
             onOpenProject();
           }}
         >
           <span>Buka manga</span>
-        </HfButton>
-        <HfButton
-          variant="secondary"
+          <kbd className="yh-kbd">Ctrl O</kbd>
+        </button>
+        <button
+          type="button"
+          className="yh-btn yh-btn-secondary"
           onClick={event => {
             event.stopPropagation();
             onOpenFolder();
           }}
         >
-          <FolderOpen size={14} strokeWidth={1.5} aria-hidden="true" />
+          <FolderOpen size={15} strokeWidth={1.65} aria-hidden="true" />
           <span>Buka folder</span>
-        </HfButton>
+        </button>
       </div>
     </section>
   );
@@ -366,45 +485,60 @@ function StartDropzone({
 function HomeStatusBar({
   connected,
   telemetry,
+  inpaintLabel,
   onReconnect,
 }: {
   connected: boolean;
   telemetry: SystemTelemetry | null;
+  inpaintLabel: string;
   onReconnect?: () => void;
 }) {
-  const gpuTitle = telemetry?.gpu?.shortName || telemetry?.gpu?.name || 'CPU lokal';
+  const gpuDetected = Boolean(
+    telemetry?.gpu &&
+      telemetry.gpu.mode &&
+      !/cpu/i.test(telemetry.gpu.mode) &&
+      (telemetry.gpu.vramTotalGb > 0 || /cuda|directml|gpu|rocm|metal/i.test(telemetry.gpu.mode)),
+  );
+  const gpuTitle = telemetry?.gpu?.shortName || telemetry?.gpu?.name || '';
   const vramCompact = formatVramCompact(telemetry);
 
   return (
-    <footer className="hf-home-statusbar" aria-label="Status bar beranda">
-      <div className="hf-home-status-left" aria-live="polite">
-        {connected ? (
-          <>
-            <span className="hf-home-status-engine">
-              <Cpu size={12} strokeWidth={1.5} className="hf-home-status-ok-icon" aria-hidden="true" />
-              <span className="hf-home-status-mono">{gpuTitle}</span>
-            </span>
-            <span className="hf-home-status-mono">LaMa ONNX</span>
-            <span className="hf-home-status-mono">{vramCompact}</span>
-            <span className="hf-home-status-muted">Local-first</span>
-          </>
-        ) : (
-          <span className="hf-home-status-offline">
-            <WifiOff size={12} strokeWidth={1.5} aria-hidden="true" />
+    <footer className="yh-statusbar" aria-label="Status bar beranda">
+      <div className="yh-status-left" aria-live="polite">
+        {!connected ? (
+          <span className="yh-status-item yh-status-offline">
+            <WifiOff size={13} strokeWidth={1.75} aria-hidden="true" />
             <span>Engine offline</span>
             {onReconnect && (
-              <button type="button" className="hf-home-retry-link" onClick={onReconnect}>
+              <button type="button" className="yh-retry-btn" onClick={onReconnect}>
                 Coba lagi
               </button>
             )}
           </span>
+        ) : gpuDetected ? (
+          <>
+            <span className="yh-status-item">
+              <Cpu size={13} strokeWidth={1.75} className="yh-status-gpu-ok" aria-hidden="true" />
+              <span className="yh-mono">{gpuTitle || 'GPU aktif'}</span>
+            </span>
+            <span className="yh-status-item yh-mono">{inpaintLabel}</span>
+            {vramCompact && <span className="yh-status-item yh-mono">{vramCompact}</span>}
+          </>
+        ) : (
+          <>
+            <span className="yh-status-item yh-status-warn">
+              <AlertTriangle size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>GPU tidak tersedia (Mode CPU)</span>
+            </span>
+            <span className="yh-status-item yh-mono">{inpaintLabel}</span>
+          </>
         )}
       </div>
 
-      <div className="hf-home-status-right">
+      <div className="yh-status-right">
         {STATUS_SHORTCUTS.map(item => (
-          <span key={item.keys} className="hf-home-shortcut-hint">
-            <HfKbd>{item.keys}</HfKbd>
+          <span key={item.keys} className="yh-shortcut-hint">
+            <kbd className="yh-kbd">{item.keys}</kbd>
             <span>{item.label}</span>
           </span>
         ))}
@@ -434,13 +568,21 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
   onDismissAutosave,
 }) => {
   const [projects, setProjects] = useState<MangaProject[]>(() => loadRecentProjects());
-  const [isDragOver, setIsDragOver] = useState(false);
+  const [validatingShelf, setValidatingShelf] = useState(false);
+  const [isWindowDragOver, setIsWindowDragOver] = useState(false);
   const [navSection, setNavSection] = useState<HomeNavSection>('home');
   const [shelfFilter, setShelfFilter] = useState<ShelfFilter>('all');
+  const [shelfSortMode, setShelfSortMode] = useState<ShelfSortMode>('recent');
   const [shelfViewMode, setShelfViewMode] = useState<ShelfViewMode>('grid');
   const [searchQuery, setSearchQuery] = useState('');
   const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+
+  const inpaintLabel = useMemo(() => {
+    const saved = loadAtelierSettings();
+    return saved.inpainting?.defaultEngine === 'opencv' ? 'Solid / Telea' : 'LaMa ONNX';
+  }, [activeSettingsSidebar]);
 
   useEffect(() => {
     setProjects(loadRecentProjects());
@@ -450,39 +592,44 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
     const saved = loadRecentProjects();
     if (!api || !saved.length) return;
     let cancelled = false;
-    void validateRecentProjects(saved, api, activeProjectId).then(async validated => {
-      if (cancelled) return;
-      setProjects(validated);
-      // Automatically detect parent Volume Cover (e.g. `Vol 4/Poster...jpg`) or upgrade legacy low-res PNG covers
-      const needsRefresh = validated.filter(
-        p =>
-          !p.isMissing &&
-          Boolean(p.folderPath || p.imagePaths?.[0]) &&
-          (p.coverSource === undefined ||
-            !p.coverImage ||
-            p.coverImage.startsWith('data:image/png;base64,')),
-      );
-      for (const proj of needsRefresh) {
-        if (cancelled) break;
-        const target = proj.folderPath || proj.imagePaths?.[0];
-        if (!target) continue;
-        try {
-          const fresh = await api.getCoverThumb(target);
-          if (fresh.coverImage && !cancelled) {
-            const nextList = updateProjectInfo(proj.id, {
-              coverImage: fresh.coverImage,
-              coverSource: fresh.isVolumeCover ? 'volume' : 'page',
-            });
-            setProjects(nextList);
-          } else if (!cancelled) {
-            const nextList = updateProjectInfo(proj.id, { coverSource: 'page' });
-            setProjects(nextList);
+    setValidatingShelf(true);
+    void validateRecentProjects(saved, api, activeProjectId)
+      .then(async validated => {
+        if (cancelled) return;
+        setProjects(validated);
+        setValidatingShelf(false);
+        const needsRefresh = validated.filter(
+          p =>
+            !p.isMissing &&
+            Boolean(p.folderPath || p.imagePaths?.[0]) &&
+            (p.coverSource === undefined ||
+              !p.coverImage ||
+              p.coverImage.startsWith('data:image/png;base64,')),
+        );
+        for (const proj of needsRefresh) {
+          if (cancelled) break;
+          const target = proj.folderPath || proj.imagePaths?.[0];
+          if (!target) continue;
+          try {
+            const fresh = await api.getCoverThumb(target);
+            if (fresh.coverImage && !cancelled) {
+              const nextList = updateProjectInfo(proj.id, {
+                coverImage: fresh.coverImage,
+                coverSource: fresh.isVolumeCover ? 'volume' : 'page',
+              });
+              setProjects(nextList);
+            } else if (!cancelled) {
+              const nextList = updateProjectInfo(proj.id, { coverSource: 'page' });
+              setProjects(nextList);
+            }
+          } catch {
+            // ignore cover refresh errors
           }
-        } catch {
-          // ignore cover refresh errors
         }
-      }
-    });
+      })
+      .catch(() => {
+        if (!cancelled) setValidatingShelf(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -514,23 +661,33 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [navSection]);
 
-  const handleDragOver = (event: React.DragEvent) => {
+  const handleWindowDragEnter = (event: React.DragEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    if (!isDragOver) setIsDragOver(true);
+    dragDepthRef.current += 1;
+    if (!isWindowDragOver) setIsWindowDragOver(true);
   };
 
-  const handleDragLeave = (event: React.DragEvent<HTMLElement>) => {
+  const handleWindowDragOver = (event: React.DragEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-    setIsDragOver(false);
+    if (!isWindowDragOver) setIsWindowDragOver(true);
   };
 
-  const handleDrop = async (event: React.DragEvent) => {
+  const handleWindowDragLeave = (event: React.DragEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    setIsDragOver(false);
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsWindowDragOver(false);
+    }
+  };
+
+  const handleWindowDrop = async (event: React.DragEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsWindowDragOver(false);
     const collected = await extractDroppedFiles(event.dataTransfer);
     if (collected.length > 0) {
       onDropFiles?.(collected);
@@ -592,57 +749,111 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
   };
 
   const hasActiveSession = Boolean(currentProject || state?.chapter);
-  const activePageCount = state?.chapter?.pages?.length || 1;
-  const activePageIndex = useMemo(() => {
-    if (!state?.chapter?.pages?.length) return 1;
-    const idx = state.chapter.pages.findIndex(p => p.id === state.chapter?.activePageId);
-    return idx >= 0 ? idx + 1 : 1;
-  }, [state?.chapter]);
+  const latestResumableProject = useMemo(
+    () => projects.find(p => !p.isMissing) ?? null,
+    [projects],
+  );
 
-  const activeStageSummary = useMemo(() => {
-    const pages = state?.chapter?.pages ?? [];
-    const total = Math.max(1, pages.length || (currentProject ? 1 : 0));
-    const cleaned = pages.length
-      ? pages.filter(p => p.cleaned || p.bubbles > 0).length
-      : currentProject && currentProject.bubbles.length > 0
-        ? 1
-        : 0;
-    const translated = pages.length
-      ? pages.filter(p => p.translated).length
-      : currentProject && currentProject.dialogues.some(d => d.text.trim())
-        ? 1
-        : 0;
-    const typesetRatio =
-      currentProject && currentProject.bubbles.length > 0
-        ? Math.min(1, currentProject.dialogues.filter(d => d.text.trim()).length / currentProject.bubbles.length)
-        : translated / total;
-    return {
-      cleanPct: Math.round((cleaned / total) * 100),
-      translatePct: Math.round((translated / total) * 100),
-      typesetPct: Math.round(typesetRatio * 100),
+  const activeContinueInfo = useMemo(() => {
+    if (hasActiveSession) {
+      const pages = state?.chapter?.pages ?? [];
+      const pageCount = Math.max(1, pages.length || (currentProject ? 1 : 0));
+      const idx = pages.findIndex(p => p.id === state?.chapter?.activePageId);
+      const pageIndex = idx >= 0 ? idx + 1 : 1;
+      const donePages = pages.length
+        ? pages.filter(p => p.cleaned || p.translated).length
+        : currentProject && currentProject.dialogues.some(d => d.text.trim())
+          ? 1
+          : 0;
+      const pct = Math.round((donePages / pageCount) * 100);
+      const pageThumb = pages.find(p => p.id === state?.chapter?.activePageId)?.thumbnail;
+      const coverUrl = activePageThumbnail || thumbDataUrl(pageThumb) || null;
+      const title =
+        currentProject?.projectName ||
+        currentProject?.sourceName ||
+        pages.find(p => p.id === state?.chapter?.activePageId)?.name ||
+        'Sesi aktif';
+      return {
+        title,
+        coverUrl,
+        lastPageLabel: `Halaman ${pageIndex} dari ${pageCount}`,
+        completedPages: donePages,
+        pagesCount: pageCount,
+        progressPercent: pct,
+        showProgress: true,
+        ageLabel: 'Sesi aktif',
+        onContinue: onResumeSession,
+      };
+    }
+
+    if (latestResumableProject) {
+      const prog = getProjectProgressData(latestResumableProject);
+      const lastPageLabel = latestResumableProject.lastActivePage
+        ? `Halaman terakhir: ${latestResumableProject.lastActivePage}`
+        : null;
+      return {
+        title: latestResumableProject.seriesTitle,
+        coverUrl: resolveCoverUrl(latestResumableProject.coverImage),
+        lastPageLabel,
+        completedPages: prog.completedPages,
+        pagesCount: prog.pagesCount,
+        progressPercent: prog.percent,
+        showProgress: prog.hasProgress && prog.pagesCount > 0,
+        ageLabel: formatIndonesianAge(
+          latestResumableProject.lastEdited,
+          latestResumableProject.lastEditedTimestamp,
+        ) || null,
+        onContinue: () => onSelectProjectCard(latestResumableProject),
+      };
+    }
+
+    return null;
+  }, [
+    hasActiveSession,
+    state?.chapter,
+    currentProject,
+    activePageThumbnail,
+    onResumeSession,
+    latestResumableProject,
+    onSelectProjectCard,
+  ]);
+
+  const isShelfEmpty = projects.length === 0 && !hasActiveSession;
+
+  // Enter resumes last opened chapter when focus is not inside an interactive control or dialog
+  useEffect(() => {
+    if (navSection !== 'home' || !activeContinueInfo) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('button, a, input, textarea, select, [role="button"], [role="dialog"], [role="alertdialog"], [role="menu"]')) {
+        return;
+      }
+      if (window.document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      event.preventDefault();
+      activeContinueInfo.onContinue();
     };
-  }, [state?.chapter, currentProject]);
-
-  const activePreviewUrl = useMemo(() => {
-    if (activePageThumbnail) return activePageThumbnail;
-    const pageThumb = state?.chapter?.pages.find(p => p.id === state.chapter?.activePageId)?.thumbnail;
-    return thumbDataUrl(pageThumb);
-  }, [activePageThumbnail, state?.chapter]);
-
-  const resumeTitle =
-    currentProject?.projectName ||
-    currentProject?.sourceName ||
-    state?.chapter?.pages.find(p => p.id === state.chapter?.activePageId)?.name ||
-    'Sesi aktif';
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navSection, activeContinueInfo]);
 
   return (
-    <div className="hf-home-root" data-home-v3="true">
+    <div
+      className="yh-home-root"
+      data-home-v4="true"
+      onDragEnter={handleWindowDragEnter}
+      onDragOver={handleWindowDragOver}
+      onDragLeave={handleWindowDragLeave}
+      onDrop={event => void handleWindowDrop(event)}
+    >
       <HomeTopBar
         onOpenCommandPalette={() => (onOpenCommandPalette ? onOpenCommandPalette() : onOpenProject())}
+        onOpenProject={onOpenProject}
+        onOpenFolder={onOpenFolder}
         onOpenSettings={() => onOpenSettings('translation')}
       />
 
-      <div className="hf-home-body">
+      <div className="yh-body">
         <HomeSidebar
           navSection={navSection}
           activeSettingsSidebar={activeSettingsSidebar}
@@ -655,88 +866,104 @@ export const AtelierHomeScreen: React.FC<AtelierHomeScreenProps> = ({
           onOpenModels={() => onOpenSettings('engine', 'engine')}
         />
 
-        <main className="hf-home-main">
-          <div className="hf-home-container">
+        <main className="yh-main">
+          <div className={`yh-container ${navSection === 'home' && isShelfEmpty ? 'is-empty-home' : ''}`.trim()}>
             {navSection === 'home' && !hasActiveSession && autosaveStatus?.available && onRestoreAutosave && (
-              <section
-                aria-label="Pemulihan sesi autosave"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  padding: '12px 16px',
-                  borderRadius: 12,
-                  background: 'rgba(245, 158, 11, 0.10)',
-                  border: '1px solid rgba(245, 158, 11, 0.35)',
-                  marginBottom: 14,
-                }}
-              >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                  <strong style={{ fontSize: 13, color: 'var(--text-primary)' }}>
+              <section className="yh-autosave-banner" aria-label="Pemulihan sesi simpan otomatis">
+                <div className="yh-autosave-copy">
+                  <strong className="yh-autosave-title">
                     Sesi belum tersimpan ditemukan: {autosaveStatus.projectName || 'Proyek terakhir'}
                   </strong>
-                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    {autosaveStatus.savedPagesCount ?? 1} halaman dari autosave siap dipulihkan.
+                  <span className="yh-autosave-desc">
+                    {autosaveStatus.savedPagesCount ?? 1} halaman dari simpan otomatis siap dipulihkan.
                   </span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+                <div className="yh-autosave-actions">
                   {onDismissAutosave && (
-                    <HfButton variant="ghost" onClick={onDismissAutosave}>
-                      <span>Abaikan</span>
-                    </HfButton>
+                    <button type="button" className="yh-btn yh-btn-ghost" onClick={onDismissAutosave}>
+                      Abaikan
+                    </button>
                   )}
-                  <HfButton variant="primary" onClick={onRestoreAutosave}>
-                    <span>Pulihkan sesi</span>
-                  </HfButton>
+                  <button type="button" className="yh-btn yh-btn-primary" onClick={onRestoreAutosave}>
+                    Pulihkan sesi
+                  </button>
                 </div>
               </section>
             )}
 
-            {navSection === 'home' && hasActiveSession && (
-              <ResumePanel
-                title={resumeTitle}
-                pageIndex={activePageIndex}
-                pageCount={activePageCount}
-                previewUrl={activePreviewUrl}
-                stages={activeStageSummary}
-                onResume={onResumeSession}
-              />
-            )}
+            {navSection === 'home' && isShelfEmpty ? (
+              <EmptyHomeDropzone onOpenProject={onOpenProject} onOpenFolder={onOpenFolder} />
+            ) : (
+              <>
+                {navSection === 'home' && activeContinueInfo && (
+                  <ContinueCard
+                    title={activeContinueInfo.title}
+                    coverUrl={activeContinueInfo.coverUrl}
+                    lastPageLabel={activeContinueInfo.lastPageLabel}
+                    completedPages={activeContinueInfo.completedPages}
+                    pagesCount={activeContinueInfo.pagesCount}
+                    progressPercent={activeContinueInfo.progressPercent}
+                    showProgress={activeContinueInfo.showProgress}
+                    ageLabel={activeContinueInfo.ageLabel}
+                    onContinue={activeContinueInfo.onContinue}
+                  />
+                )}
 
-            {navSection === 'home' && (
-              <StartDropzone
-                isDragOver={isDragOver}
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onDrop={handleDrop}
-                onOpenProject={onOpenProject}
-                onOpenFolder={onOpenFolder}
-              />
-            )}
+                {navSection === 'home' && <DropStrip onOpenProject={onOpenProject} />}
 
-            <StudioShelf
-              projects={projects}
-              activeProjectId={activeProjectId}
-              mode={navSection}
-              filter={shelfFilter}
-              onFilterChange={setShelfFilter}
-              viewMode={shelfViewMode}
-              onViewModeChange={setShelfViewMode}
-              searchQuery={searchQuery}
-              onSearchQueryChange={setSearchQuery}
-              searchInputRef={searchInputRef}
-              onOpenProject={onSelectProjectCard}
-              onRevealInFolder={handleRevealInFolder}
-              onRelocateProject={project => void handleRelocateProject(project)}
-              onRelocateFile={project => void handleRelocateFile(project)}
-              onRemoveProject={handleRemoveProject}
-            />
+                <StudioShelf
+                  projects={projects}
+                  activeProjectId={activeProjectId}
+                  mode={navSection}
+                  loading={validatingShelf}
+                  filter={shelfFilter}
+                  onFilterChange={setShelfFilter}
+                  sortMode={shelfSortMode}
+                  onSortModeChange={setShelfSortMode}
+                  viewMode={shelfViewMode}
+                  onViewModeChange={setShelfViewMode}
+                  searchQuery={searchQuery}
+                  onSearchQueryChange={setSearchQuery}
+                  searchInputRef={searchInputRef}
+                  onOpenProject={onSelectProjectCard}
+                  onRevealInFolder={handleRevealInFolder}
+                  onRelocateProject={project => void handleRelocateProject(project)}
+                  onRelocateFile={project => void handleRelocateFile(project)}
+                  onRemoveProject={handleRemoveProject}
+                />
+              </>
+            )}
           </div>
         </main>
       </div>
 
-      <HomeStatusBar connected={connected} telemetry={telemetry} onReconnect={onReconnect} />
+      <HomeStatusBar
+        connected={connected}
+        telemetry={telemetry}
+        inpaintLabel={inpaintLabel}
+        onReconnect={onReconnect}
+      />
+
+      {isWindowDragOver && (
+        <div className="yh-drag-overlay" role="status" aria-live="polite">
+          <div className="yh-drag-overlay-box">
+            <div className="yh-drag-overlay-icon" aria-hidden="true">
+              <Upload size={26} strokeWidth={1.75} />
+            </div>
+            <h2 className="yh-drag-overlay-title">Lepas untuk membuka</h2>
+            <p className="yh-drag-overlay-sub">
+              Folder manga, gambar, arsip CBZ/PDF, atau proyek .yui
+            </p>
+            <div className="yh-format-list">
+              {FORMAT_LIST.map(fmt => (
+                <span key={fmt} className="yh-format-chip">
+                  {fmt}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

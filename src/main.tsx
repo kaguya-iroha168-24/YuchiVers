@@ -8,6 +8,7 @@ import './design/chapter.css';
 import './design/automation.css';
 import './design/hyperflow.css';
 import './design/settings.css';
+import './design/home.css';
 
 document.documentElement.dataset.theme = 'sumi-dark';
 
