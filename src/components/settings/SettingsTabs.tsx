@@ -192,7 +192,7 @@ export const MANAGEABLE_MODELS: ReadonlyArray<ManageableModelSpec> = [
 ];
 
 export const FONT_PREVIEW_JP = 'みんなの驚きで土砂降りになった';
-export const FONT_PREVIEW_ID_DEFAULT = 'Saking kagetnya semua, turun hujan deras.';
+export const FONT_PREVIEW_ID_DEFAULT = 'The quick brown fox jumps over the lazy dog.';
 
 interface ChangelogRelease {
   version: string;
@@ -1359,7 +1359,6 @@ export function AboutTab({
                         Terbaru
                       </StatusBadge>
                     )}
-                    <span className="ys-accordion-summary">{rel.summary}</span>
                   </span>
                   <ChevronDown
                     size={16}
@@ -1374,7 +1373,7 @@ export function AboutTab({
                     {rel.baru && rel.baru.length > 0 && (
                       <div className="ys-changelog-group">
                         <span className="ys-changelog-group-title is-new">Baru</span>
-                        <ul className="ys-changelog-bullets">
+                        <ul className="ys-changelog-bullets is-new">
                           {rel.baru.map(item => (
                             <li key={item}>{item}</li>
                           ))}
@@ -1384,7 +1383,7 @@ export function AboutTab({
                     {rel.ditingkatkan && rel.ditingkatkan.length > 0 && (
                       <div className="ys-changelog-group">
                         <span className="ys-changelog-group-title is-improved">Ditingkatkan</span>
-                        <ul className="ys-changelog-bullets">
+                        <ul className="ys-changelog-bullets is-improved">
                           {rel.ditingkatkan.map(item => (
                             <li key={item}>{item}</li>
                           ))}
@@ -1394,7 +1393,7 @@ export function AboutTab({
                     {rel.diperbaiki && rel.diperbaiki.length > 0 && (
                       <div className="ys-changelog-group">
                         <span className="ys-changelog-group-title is-fixed">Diperbaiki</span>
-                        <ul className="ys-changelog-bullets">
+                        <ul className="ys-changelog-bullets is-fixed">
                           {rel.diperbaiki.map(item => (
                             <li key={item}>{item}</li>
                           ))}

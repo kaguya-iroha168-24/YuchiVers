@@ -43,6 +43,11 @@
   --ys-error-soft: rgba(248, 113, 113, 0.12);
   --ys-error-border: rgba(248, 113, 113, 0.35);
 
+  /* Changelog category body tints (high-contrast soft shades, distinct from headings) */
+  --ys-cl-new-text: #FECDD3;
+  --ys-cl-improved-text: #A7F3D0;
+  --ys-cl-fixed-text: #FDE68A;
+
   /* Focus ring (only blue in the entire Settings surface) */
   --ys-focus: #7DB2FF;
 
@@ -1787,6 +1792,7 @@
 .ys-changelog-bullets {
   margin: 0;
   padding-left: 18px;
+  list-style-type: disc;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1797,6 +1803,30 @@
   line-height: 1.55;
   color: var(--ys-text-secondary);
   max-width: 65ch;
+}
+
+.ys-changelog-bullets.is-new li {
+  color: var(--ys-cl-new-text);
+}
+
+.ys-changelog-bullets.is-new li::marker {
+  color: var(--ys-accent);
+}
+
+.ys-changelog-bullets.is-improved li {
+  color: var(--ys-cl-improved-text);
+}
+
+.ys-changelog-bullets.is-improved li::marker {
+  color: var(--ys-ok);
+}
+
+.ys-changelog-bullets.is-fixed li {
+  color: var(--ys-cl-fixed-text);
+}
+
+.ys-changelog-bullets.is-fixed li::marker {
+  color: var(--ys-warn);
 }
 
 /* ==========================================================================
