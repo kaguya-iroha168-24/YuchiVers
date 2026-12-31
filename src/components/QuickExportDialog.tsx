@@ -189,167 +189,297 @@ export function QuickExportDialog({
         : 'pilih min. 1 halaman'
       : `${totalPages} pages`;
 
+  const [exportTab, setExportTab] = useState<'quick' | 'presets' | 'editor'>('quick');
+
+  const scopeSelectorNode = hasMultiplePages ? (
+    <div className="inline-flex rounded-md bg-[#0C0C0E] border border-[#2A2A32] p-0.5">
+      <button
+        type="button"
+        onClick={() => setPageMode('all')}
+        className={`px-2.5 h-6 rounded text-[11px] font-medium border-0 cursor-pointer transition-colors ${
+          pageMode === 'all'
+            ? 'bg-[#E11D48] text-white font-semibold'
+            : 'bg-transparent text-[#A3A3AE] hover:text-white'
+        }`}
+      >
+        Semua ({totalPages})
+      </button>
+      <button
+        type="button"
+        onClick={() => setPageMode('custom')}
+        className={`px-2.5 h-6 rounded text-[11px] font-medium border-0 cursor-pointer transition-colors ${
+          pageMode === 'custom'
+            ? 'bg-[#E11D48] text-white font-semibold'
+            : 'bg-transparent text-[#A3A3AE] hover:text-white'
+        }`}
+      >
+        Pilih
+      </button>
+    </div>
+  ) : null;
+
+  const customRangePanelNode =
+    hasMultiplePages && pageMode === 'custom' ? (
+      <div className="flex flex-col gap-2 p-2.5 rounded-lg bg-[#0E0E12] border border-[#2A2A32]">
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            value={rangeInput}
+            onChange={e => setRangeInput(e.target.value)}
+            placeholder="Contoh: 1-4, 8"
+            aria-label="Pilih nomor halaman ekspor"
+            className="flex-1 h-8 px-2.5 rounded-md bg-[#16161C] border border-[#2E2E3A] text-[12px] text-[#F4F4F6] font-mono outline-none focus:border-[#FB5A75]"
+          />
+          {currentPageNumber && (
+            <button
+              type="button"
+              onClick={() => setRangeInput(String(currentPageNumber))}
+              className="h-8 px-2 rounded-md bg-[#1B1B22] hover:bg-[#24242E] border border-[#2E2E3A] text-[11px] text-[#D4D4DC] cursor-pointer shrink-0"
+              title="Hanya halaman aktif"
+            >
+              Hal. {currentPageNumber}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setRangeInput('')}
+            className="h-8 px-2 rounded-md bg-[#1B1B22] hover:bg-[#24242E] border border-[#2E2E3A] text-[11px] text-[#A3A3AE] hover:text-white cursor-pointer shrink-0"
+          >
+            Reset
+          </button>
+        </div>
+
+        {totalPages <= 60 && (
+          <div className="flex flex-wrap gap-1 max-h-[76px] overflow-y-auto pr-0.5">
+            {Array.from({ length: totalPages }, (_, idx) => {
+              const pageNum = idx + 1;
+              const active = selectedPages.includes(pageNum);
+              return (
+                <button
+                  key={pageNum}
+                  type="button"
+                  onClick={() => togglePagePill(pageNum)}
+                  aria-pressed={active}
+                  className={`min-w-[28px] h-6 px-1.5 rounded text-[11px] font-mono border cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#E11D48]/20 border-[#FB5A75] text-white font-semibold'
+                      : 'bg-[#15151B] border-[#282833] text-[#9A9AA8] hover:text-white hover:border-[#3E3E4E]'
+                  }`}
+                >
+                  {pageNum}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <span className={`text-[11px] ${selectedPages.length > 0 ? 'text-[#9A9AA8]' : 'text-[#FBBF24]'}`}>
+          {selectedPages.length > 0
+            ? `${selectedPages.length} halaman dipilih (${effectiveRange})`
+            : 'Pilih minimal 1 halaman.'}
+        </span>
+      </div>
+    ) : null;
+
   return (
-    <ModalFrame title="Export Output" onClose={onClose} className="atelier-settings-modal">
-      <div className="w-[460px] max-w-[94vw] max-h-[calc(100dvh-44px)] bg-[#13161E] border border-[#232730] rounded-xl shadow-2xl overflow-hidden flex flex-col text-[#F3F4F6]">
-        <div className="h-[46px] px-4 border-b border-[#20242F] flex items-center justify-between bg-[#111319] shrink-0">
-          <h2 className="text-[13px] font-semibold m-0">Export Result</h2>
+    <ModalFrame title="Ekspor" onClose={onClose} className="atelier-settings-modal">
+      <div className="w-[436px] max-w-[94vw] max-h-[calc(100dvh-48px)] bg-[#141418] border border-[#2A2A32] rounded-xl shadow-2xl overflow-hidden flex flex-col text-[#F2F2F4]">
+        {/* Minimalist Header */}
+        <div className="h-[46px] px-4 border-b border-[#24242C] flex items-center justify-between gap-2 bg-[#111115] shrink-0">
+          <div className="flex items-center gap-2">
+            <h2 className="text-[14px] font-semibold m-0 text-[#F4F4F6]">Ekspor</h2>
+            <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-[#1B1B22] border border-[#2C2C36] text-[#A3A3AE]">
+              {width} × {height}
+            </span>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Export"
-            className="w-7 h-7 rounded-md grid place-items-center text-[#8A909E] hover:text-white hover:bg-[#1E222D] bg-transparent border-0 cursor-pointer"
+            aria-label="Tutup Ekspor"
+            className="w-7 h-7 rounded-md grid place-items-center text-[#A3A3AE] hover:text-white hover:bg-[#1E1E26] bg-transparent border-0 cursor-pointer"
           >
             <X size={15} />
           </button>
         </div>
-        <div className="p-4 flex flex-col gap-3 overflow-y-auto overscroll-contain min-h-0">
-          <p className="text-[12px] text-[#9CA3AF] m-0">
-            Bake cleaned background + all visible translation typography layers at native resolution (
-            <strong className="text-[#E5E7EB] font-mono">{width} × {height}</strong>).
-          </p>
-          {typographyNotice}
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">Current Page (Flat)</span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onExport('png')}
-                className="h-9 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--on-accent)] text-[12px] font-semibold flex items-center justify-center gap-1.5 border-0 cursor-pointer"
-              >
-                <Download size={14} /> Export .PNG
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onExport('jpeg')}
-                className="h-9 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Download size={14} /> Export .JPG
-              </button>
-            </div>
-          </div>
 
-          {hasMultiplePages && (
-            <div className="flex flex-col gap-2 pt-2.5 border-t border-[#20242F]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
-                  Cakupan Halaman Batch
+        {/* Clean 3-Tab Switcher */}
+        <div className="px-4 pt-3 pb-1 shrink-0">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#0C0C0E] border border-[#262630]" role="tablist" aria-label="Kategori ekspor">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={exportTab === 'quick'}
+              onClick={() => setExportTab('quick')}
+              className={`h-7 rounded-md text-[12px] font-medium border-0 cursor-pointer transition-colors ${
+                exportTab === 'quick'
+                  ? 'bg-[#24242F] text-white font-semibold shadow-[inset_0_0_0_1px_rgba(251,90,117,0.42)]'
+                  : 'bg-transparent text-[#A3A3AE] hover:text-white'
+              }`}
+            >
+              Cepat
+            </button>
+            {onRunExportPreset && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={exportTab === 'presets'}
+                onClick={() => setExportTab('presets')}
+                className={`h-7 rounded-md text-[12px] font-medium border-0 cursor-pointer transition-colors ${
+                  exportTab === 'presets'
+                    ? 'bg-[#24242F] text-white font-semibold shadow-[inset_0_0_0_1px_rgba(251,90,117,0.42)]'
+                    : 'bg-transparent text-[#A3A3AE] hover:text-white'
+                }`}
+              >
+                Preset
+              </button>
+            )}
+            {showLayeredSection && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={exportTab === 'editor'}
+                onClick={() => setExportTab('editor')}
+                className={`h-7 rounded-md text-[12px] font-medium border-0 cursor-pointer transition-colors ${
+                  exportTab === 'editor'
+                    ? 'bg-[#24242F] text-white font-semibold shadow-[inset_0_0_0_1px_rgba(251,90,117,0.42)]'
+                    : 'bg-transparent text-[#A3A3AE] hover:text-white'
+                }`}
+              >
+                Editor
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Tab Content */}
+        <div className="p-4 pt-3 flex flex-col gap-3.5 overflow-y-auto overscroll-contain min-h-0">
+          {typographyNotice}
+
+          {exportTab === 'quick' && (
+            <>
+              {/* Current Page */}
+              <div className="flex flex-col gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#A3A3AE]">
+                  Halaman Aktif
                 </span>
-                <div className="inline-flex rounded-md bg-[#0E1017] border border-[#232734] p-0.5">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setPageMode('all')}
-                    className={`px-2.5 h-6 rounded text-[11px] font-medium border-0 cursor-pointer transition-colors ${
-                      pageMode === 'all'
-                        ? 'bg-[var(--accent)] text-[var(--on-accent)]'
-                        : 'bg-transparent text-[#9CA3AF] hover:text-white'
-                    }`}
+                    disabled={busy}
+                    onClick={() => onExport('png')}
+                    className="h-9 rounded-lg bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white text-[12.5px] font-semibold flex items-center justify-center gap-1.5 border-0 cursor-pointer transition-colors"
                   >
-                    Semua ({totalPages})
+                    <Download size={14} /> Export .PNG
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPageMode('custom')}
-                    className={`px-2.5 h-6 rounded text-[11px] font-medium border-0 cursor-pointer transition-colors ${
-                      pageMode === 'custom'
-                        ? 'bg-[var(--accent)] text-[var(--on-accent)]'
-                        : 'bg-transparent text-[#9CA3AF] hover:text-white'
-                    }`}
+                    disabled={busy}
+                    onClick={() => onExport('jpeg')}
+                    className="h-9 rounded-lg bg-[#1C1C24] hover:bg-[#262632] disabled:opacity-50 border border-[#32323E] text-[#F2F2F4] text-[12.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   >
-                    Pilih Halaman
+                    <Download size={14} /> Export .JPG
                   </button>
                 </div>
               </div>
 
-              {pageMode === 'custom' && (
-                <div className="flex flex-col gap-2 p-2.5 rounded-lg bg-[#0F1219] border border-[#232734]">
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={rangeInput}
-                      onChange={e => setRangeInput(e.target.value)}
-                      placeholder="Contoh: 3, 6 atau 1-4, 8"
-                      aria-label="Pilih nomor halaman ekspor"
-                      className="flex-1 h-8 px-2.5 rounded-md bg-[#161A24] border border-[#2B3040] text-[12px] text-[#F3F4F6] font-mono outline-none focus:border-[var(--accent)]"
-                    />
-                    {currentPageNumber && (
-                      <button
-                        type="button"
-                        onClick={() => setRangeInput(String(currentPageNumber))}
-                        className="h-8 px-2 rounded-md bg-[#1A1E28] hover:bg-[#232836] border border-[#2C3242] text-[10.5px] text-[#CBD5E1] cursor-pointer shrink-0"
-                        title="Hanya halaman aktif saat ini"
-                      >
-                        Hal. {currentPageNumber}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setRangeInput('')}
-                      className="h-8 px-2 rounded-md bg-[#1A1E28] hover:bg-[#232836] border border-[#2C3242] text-[10.5px] text-[#9CA3AF] hover:text-white cursor-pointer shrink-0"
-                      title="Kosongkan pilihan"
-                    >
-                      Reset
-                    </button>
+              {/* Chapter Package */}
+              {showPackageSection && (
+                <div className="flex flex-col gap-2.5 pt-3 border-t border-[#24242C]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#A3A3AE]">
+                      {hasMultiplePages ? `Paket (${batchLabelSuffix})` : 'Paket Dokumen'}
+                    </span>
+                    {scopeSelectorNode}
                   </div>
 
-                  {totalPages <= 60 && (
-                    <div className="flex flex-wrap gap-1 max-h-[84px] overflow-y-auto pr-0.5">
-                      {Array.from({ length: totalPages }, (_, idx) => {
-                        const pageNum = idx + 1;
-                        const active = selectedPages.includes(pageNum);
-                        return (
-                          <button
-                            key={pageNum}
-                            type="button"
-                            onClick={() => togglePagePill(pageNum)}
-                            aria-pressed={active}
-                            className={`min-w-[28px] h-6 px-1.5 rounded text-[11px] font-mono border cursor-pointer transition-colors ${
-                              active
-                                ? 'bg-[var(--accent)]/20 border-[var(--accent)] text-white font-semibold'
-                                : 'bg-[#151923] border-[#262B3A] text-[#8A909E] hover:text-white hover:border-[#3A4154]'
-                            }`}
-                          >
-                            {pageNum}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                  {customRangePanelNode}
 
-                  <span className={`text-[11px] ${selectedPages.length > 0 ? 'text-[#9CA3AF]' : 'text-[#F59E0B]'}`}>
-                    {selectedPages.length > 0
-                      ? `${selectedPages.length} halaman dipilih (${effectiveRange}). Berlaku untuk semua tombol ekspor batch di bawah.`
-                      : 'Masukkan atau klik minimal 1 nomor halaman (mis. 3, 6 atau 1-4).'}
-                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    {onExportCbz && (
+                      <button
+                        type="button"
+                        disabled={batchDisabled}
+                        onClick={() => onExportCbz('png', effectiveRange)}
+                        className="h-9 rounded-lg bg-[#1B1B22] hover:bg-[#24242E] disabled:opacity-50 border border-[#2E2E3A] text-[#F2F2F4] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <FileArchive size={14} className="text-[#FBBF24]" /> .CBZ
+                      </button>
+                    )}
+                    {onExportPdf && (
+                      <button
+                        type="button"
+                        disabled={batchDisabled}
+                        onClick={() => onExportPdf(pkgScope, effectiveRange)}
+                        className="h-9 rounded-lg bg-[#1B1B22] hover:bg-[#24242E] disabled:opacity-50 border border-[#2E2E3A] text-[#F2F2F4] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <FileText size={14} className="text-[#FB5A75]" /> .PDF
+                      </button>
+                    )}
+                    {onExportZip && (
+                      <button
+                        type="button"
+                        disabled={batchDisabled}
+                        onClick={() => onExportZip('png', effectiveRange)}
+                        className="h-9 rounded-lg bg-[#1B1B22] hover:bg-[#24242E] disabled:opacity-50 border border-[#2E2E3A] text-[#F2F2F4] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Download size={14} className="text-[#A3A3AE]" /> .ZIP (PNG)
+                      </button>
+                    )}
+                    {hasMultiplePages && onExportPages && (
+                      <button
+                        type="button"
+                        disabled={batchDisabled}
+                        onClick={() => onExportPages('png', effectiveRange)}
+                        className="h-9 rounded-lg bg-[#1B1B22] hover:bg-[#24242E] disabled:opacity-50 border border-[#2E2E3A] text-[#F2F2F4] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Download size={14} className="text-[#A3A3AE]" /> Ke Folder
+                      </button>
+                    )}
+                  </div>
+
+                  {onExportYuiPack && (
+                    <button
+                      type="button"
+                      disabled={batchDisabled}
+                      onClick={() => onExportYuiPack(effectiveRange)}
+                      title="Kemas seluruh halaman proyek (Raw, Clean, Mask, Typeset) jadi 1 berkas .yuipack"
+                      className="h-9 rounded-lg bg-[#17171D] hover:bg-[#21212A] disabled:opacity-50 border border-[#363644] text-[#F2F2F4] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <FileArchive size={14} className="text-[#FB5A75]" /> Paket Proyek (.yuipack)
+                    </button>
+                  )}
                 </div>
               )}
-            </div>
+            </>
           )}
 
-          {onRunExportPreset && (
-            <div className="flex flex-col gap-1.5 pt-2.5 border-t border-[#20242F]">
+          {exportTab === 'presets' && onRunExportPreset && (
+            <div className="flex flex-col gap-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
-                  Preset Export Batch (1 Klik)
-                </span>
+                {scopeSelectorNode ?? (
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#A3A3AE]">
+                    Preset 1-Klik
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => setCreatingPreset(v => !v)}
-                  className="text-[10.5px] text-[#9CA3AF] hover:text-white bg-transparent border-0 cursor-pointer p-0"
+                  className="text-[11.5px] font-medium text-[#FB5A75] hover:text-white bg-transparent border-0 cursor-pointer p-0"
                 >
                   {creatingPreset ? 'Batal' : '+ Buat Preset'}
                 </button>
               </div>
+
+              {customRangePanelNode}
+
               {creatingPreset && (
-                <div className="p-2.5 rounded-lg bg-[#0F1219] border border-[#232734] flex flex-col gap-2">
+                <div className="p-2.5 rounded-lg bg-[#0E0E12] border border-[#2A2A32] flex flex-col gap-2">
                   <input
                     type="text"
                     value={newPresetName}
                     onChange={e => setNewPresetName(e.target.value)}
                     placeholder="Nama preset (mis. Rilis Web + PDF)"
-                    className="h-7 px-2 rounded-md bg-[#161A24] border border-[#2B3040] text-[11.5px] text-white outline-none focus:border-[var(--accent)]"
+                    className="h-8 px-2.5 rounded-md bg-[#16161C] border border-[#2E2E3A] text-[12px] text-white outline-none focus:border-[#FB5A75]"
                   />
                   <div className="flex flex-wrap gap-1">
                     {(Object.keys(EXPORT_FORMAT_LABELS) as ExportBatchFormat[]).map(fmt => {
@@ -359,10 +489,10 @@ export function QuickExportDialog({
                           key={fmt}
                           type="button"
                           onClick={() => togglePresetFormat(fmt)}
-                          className={`px-2 h-6 rounded text-[10.5px] border cursor-pointer ${
+                          className={`px-2 h-6 rounded text-[11px] border cursor-pointer transition-colors ${
                             on
-                              ? 'bg-[var(--accent)]/20 border-[var(--accent)] text-white font-medium'
-                              : 'bg-[#151923] border-[#262B3A] text-[#9CA3AF]'
+                              ? 'bg-[#E11D48]/20 border-[#FB5A75] text-white font-medium'
+                              : 'bg-[#16161C] border-[#2A2A34] text-[#A3A3AE] hover:text-white'
                           }`}
                         >
                           {EXPORT_FORMAT_LABELS[fmt]}
@@ -374,12 +504,13 @@ export function QuickExportDialog({
                     type="button"
                     disabled={!newPresetName.trim() || newPresetFormats.length === 0}
                     onClick={saveCustomPreset}
-                    className="h-7 rounded-md bg-[var(--accent)] disabled:opacity-40 text-[var(--on-accent)] text-[11px] font-semibold border-0 cursor-pointer"
+                    className="h-8 rounded-md bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-40 text-white text-[12px] font-semibold border-0 cursor-pointer"
                   >
                     Simpan Preset
                   </button>
                 </div>
               )}
+
               <div className="flex flex-col gap-1.5">
                 {allPresets.map(preset => (
                   <div key={preset.id} className="flex items-center gap-1.5">
@@ -387,10 +518,10 @@ export function QuickExportDialog({
                       type="button"
                       disabled={batchDisabled}
                       onClick={() => onRunExportPreset(preset.formats, effectiveRange, preset.name)}
-                      className="flex-1 h-8 px-2.5 rounded-md bg-[#161B26] hover:bg-[#1F2636] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11.5px] font-medium flex items-center justify-between gap-2 cursor-pointer"
+                      className="flex-1 h-9 px-3 rounded-lg bg-[#1B1B22] hover:bg-[#24242E] disabled:opacity-50 border border-[#2E2E3A] text-[#F2F2F4] text-[12px] font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors"
                     >
                       <span className="truncate">{preset.name}</span>
-                      <span className="text-[10px] font-mono text-[#8A909E] shrink-0">
+                      <span className="text-[10.5px] font-mono text-[#9A9AA8] shrink-0">
                         {preset.formats.map(f => EXPORT_FORMAT_LABELS[f]).join(' + ')}
                       </span>
                     </button>
@@ -399,9 +530,9 @@ export function QuickExportDialog({
                         type="button"
                         aria-label={`Hapus preset ${preset.name}`}
                         onClick={() => deleteCustomPreset(preset.id)}
-                        className="h-8 w-7 rounded-md grid place-items-center bg-[#161A24] hover:bg-[#2A1D24] border border-[#262B3A] text-[#8A909E] hover:text-[#FB7185] cursor-pointer"
+                        className="h-9 w-8 rounded-lg grid place-items-center bg-[#18181F] hover:bg-[#2D1A21] border border-[#2E2E3A] text-[#9A9AA8] hover:text-[#FB5A75] cursor-pointer"
                       >
-                        <Trash2 size={12} />
+                        <Trash2 size={13} />
                       </button>
                     )}
                   </div>
@@ -410,119 +541,70 @@ export function QuickExportDialog({
             </div>
           )}
 
-          {showLayeredSection && (
-            <div className="flex flex-col gap-1.5 pt-2.5 border-t border-[#20242F]">
-              <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
-                Layered Editor (Krita &amp; Photoshop)
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                {onExportKrita && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onExportKrita('page')}
-                    title="Export native OpenRaster (.ora) with 4 editable layers for Krita (Original, Cleaned, Typeset, SFX)"
-                    className="h-9 rounded-md bg-[#161B26] hover:bg-[#1F2636] disabled:opacity-50 border border-[#38BDF8]/35 text-[#E0F2FE] text-[11.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Layers size={14} className="text-[#38BDF8]" /> Krita (.ora)
-                  </button>
-                )}
-                {onExportPsd && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onExportPsd('page')}
-                    title="Export layered .PSD compatible with Krita, Photopea, Clip Studio Paint & Photoshop"
-                    className="h-9 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Layers size={14} className="text-[#A78BFA]" /> Layered .PSD
-                  </button>
-                )}
-              </div>
-              {hasMultiplePages && (
+          {exportTab === 'editor' && showLayeredSection && (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#A3A3AE]">
+                  Halaman Aktif (Layered)
+                </span>
                 <div className="grid grid-cols-2 gap-2">
                   {onExportKrita && (
                     <button
                       type="button"
-                      disabled={batchDisabled}
-                      onClick={() => onExportKrita('chapter', effectiveRange)}
-                      className="h-7 rounded-md bg-[#12151D] hover:bg-[#1C212E] disabled:opacity-50 border border-[#232734] text-[#9CA3AF] hover:text-white text-[10.5px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                      disabled={busy}
+                      onClick={() => onExportKrita('page')}
+                      title="OpenRaster (.ora) 4 layer untuk Krita"
+                      className="h-9 rounded-lg bg-[#1B1B22] hover:bg-[#24242E] disabled:opacity-50 border border-[#32323E] text-[#F2F2F4] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                     >
-                      <Layers size={12} /> {pageMode === 'custom' ? 'Selected Krita (.zip)' : 'All Pages Krita (.zip)'}
+                      <Layers size={14} className="text-[#FB5A75]" /> Krita (.ora)
                     </button>
                   )}
                   {onExportPsd && (
                     <button
                       type="button"
-                      disabled={batchDisabled}
-                      onClick={() => onExportPsd('chapter', effectiveRange)}
-                      className="h-7 rounded-md bg-[#12151D] hover:bg-[#1C212E] disabled:opacity-50 border border-[#232734] text-[#9CA3AF] hover:text-white text-[10.5px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                      disabled={busy}
+                      onClick={() => onExportPsd('page')}
+                      title="Layered .PSD untuk Photoshop, CSP, Photopea & Krita"
+                      className="h-9 rounded-lg bg-[#1B1B22] hover:bg-[#24242E] disabled:opacity-50 border border-[#32323E] text-[#F2F2F4] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                     >
-                      <Layers size={12} /> {pageMode === 'custom' ? 'Selected .PSD (.zip)' : 'All Pages .PSD (.zip)'}
+                      <Layers size={14} className="text-[#D4D4DE]" /> Layered .PSD
                     </button>
                   )}
                 </div>
-              )}
-            </div>
-          )}
-
-          {showPackageSection && (
-            <div className="flex flex-col gap-1.5 pt-2.5 border-t border-[#20242F]">
-              <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8A909E]">
-                {hasMultiplePages ? `Comic / Document Package (${batchLabelSuffix})` : 'Comic / Document Package'}
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                {onExportCbz && (
-                  <button
-                    type="button"
-                    disabled={batchDisabled}
-                    onClick={() => onExportCbz('png', effectiveRange)}
-                    className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <FileArchive size={13} className="text-[#F59E0B]" /> Export .CBZ
-                  </button>
-                )}
-                {onExportPdf && (
-                  <button
-                    type="button"
-                    disabled={batchDisabled}
-                    onClick={() => onExportPdf(pkgScope, effectiveRange)}
-                    className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <FileText size={13} className="text-[#FB7185]" /> Export .PDF
-                  </button>
-                )}
-                {onExportZip && (
-                  <button
-                    type="button"
-                    disabled={batchDisabled}
-                    onClick={() => onExportZip('png', effectiveRange)}
-                    className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Download size={13} /> Download .ZIP (PNG)
-                  </button>
-                )}
-                {hasMultiplePages && onExportPages && (
-                  <button
-                    type="button"
-                    disabled={batchDisabled}
-                    onClick={() => onExportPages('png', effectiveRange)}
-                    className="h-8 rounded-md bg-[#1A1E28] hover:bg-[#232836] disabled:opacity-50 border border-[#2C3242] text-[#E5E7EB] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Download size={13} /> Export to Folder
-                  </button>
-                )}
               </div>
-              {onExportYuiPack && (
-                <button
-                  type="button"
-                  disabled={batchDisabled}
-                  onClick={() => onExportYuiPack(effectiveRange)}
-                  title="Simpan seluruh halaman proyek (gambar asli, clean, mask, teks, typesetting) dalam 1 berkas .yuipack agar mudah dipindah atau dibagikan"
-                  className="h-8 mt-1 rounded-md bg-[#161B26] hover:bg-[#1F2636] disabled:opacity-50 border border-[var(--accent)]/40 text-[#E5E7EB] text-[11.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <FileArchive size={13} className="text-[var(--accent)]" /> Paket Proyek Chapter (.yuipack)
-                </button>
+
+              {hasMultiplePages && (
+                <div className="flex flex-col gap-2 pt-3 border-t border-[#24242C]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#A3A3AE]">
+                      Batch Layered ({batchLabelSuffix})
+                    </span>
+                    {scopeSelectorNode}
+                  </div>
+                  {customRangePanelNode}
+                  <div className="grid grid-cols-2 gap-2">
+                    {onExportKrita && (
+                      <button
+                        type="button"
+                        disabled={batchDisabled}
+                        onClick={() => onExportKrita('chapter', effectiveRange)}
+                        className="h-9 rounded-lg bg-[#17171D] hover:bg-[#22222C] disabled:opacity-50 border border-[#2C2C36] text-[#D4D4DC] hover:text-white text-[11.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Layers size={13} /> {pageMode === 'custom' ? 'Krita Terpilih (.zip)' : 'Semua Krita (.zip)'}
+                      </button>
+                    )}
+                    {onExportPsd && (
+                      <button
+                        type="button"
+                        disabled={batchDisabled}
+                        onClick={() => onExportPsd('chapter', effectiveRange)}
+                        className="h-9 rounded-lg bg-[#17171D] hover:bg-[#22222C] disabled:opacity-50 border border-[#2C2C36] text-[#D4D4DC] hover:text-white text-[11.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Layers size={13} /> {pageMode === 'custom' ? 'PSD Terpilih (.zip)' : 'Semua .PSD (.zip)'}
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
           )}

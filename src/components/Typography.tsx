@@ -980,14 +980,15 @@ export function TypographyLayerList({
   );
 }
 
-export function TypographyExportNotice({ session, count }: { session: TypographySession; count: number }) {
+export function TypographyExportNotice({ session }: { session: TypographySession; count: number }) {
   const live = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const warnings = Object.values(live.layers).flatMap(layer => layer.warnings);
   const errors = Object.values(live.errors);
+  const notices = [...new Set([...warnings, ...errors])];
+  if (notices.length === 0) return null;
   return (
     <div className="typography-export-notice">
-      <p>{count} editable text layer(s). Export bakes visible typography onto the cleaned image.</p>
-      {[...new Set([...warnings, ...errors])].map((warning, index) => (
+      {notices.map((warning, index) => (
         <p className="warning-note" key={index}>
           {warning}
         </p>

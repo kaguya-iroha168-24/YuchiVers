@@ -5,6 +5,8 @@ import {
   ArrowUp,
   Check,
   CheckSquare,
+  GalleryVertical,
+  List,
   Plus,
   Sparkles,
   Trash2,
@@ -22,6 +24,17 @@ export type PageRailStat = {
 };
 
 type RailFilter = 'all' | 'todo' | 'error';
+type RailViewMode = 'list' | 'preview';
+
+const RAIL_VIEW_STORAGE_KEY = 'yuchi-pages-rail-view-v1';
+
+function loadRailViewMode(): RailViewMode {
+  try {
+    return localStorage.getItem(RAIL_VIEW_STORAGE_KEY) === 'preview' ? 'preview' : 'list';
+  } catch {
+    return 'list';
+  }
+}
 
 function resolvePageMetrics(page: ChapterPage, stat?: PageRailStat) {
   const total = stat ? stat.total : page.bubbles;
@@ -45,6 +58,7 @@ const ChapterPageRow = memo(function ChapterPageRow({
   page,
   index,
   stat,
+  viewMode,
   isActive,
   isCurrentPage,
   isBusy,
@@ -64,6 +78,7 @@ const ChapterPageRow = memo(function ChapterPageRow({
   page: ChapterPage;
   index: number;
   stat?: PageRailStat;
+  viewMode: RailViewMode;
   isActive: boolean;
   isCurrentPage: boolean;
   isBusy: boolean;
@@ -88,20 +103,20 @@ const ChapterPageRow = memo(function ChapterPageRow({
       ? `${done}/${total}`
       : cleaned
         ? 'Clean'
-        : 'Raw';
+        : null;
   const pillClass = hasError
     ? 'is-error'
     : isDone
       ? 'is-done'
-      : cleaned || done > 0
-        ? 'is-progress'
-        : 'is-raw';
+      : 'is-progress';
 
   useEffect(() => {
     if (isActive && rowRef.current) {
       rowRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
   }, [isActive]);
+
+  const isPreview = viewMode === 'preview';
 
   return (
     <div
@@ -114,7 +129,7 @@ const ChapterPageRow = memo(function ChapterPageRow({
       onDragOver={event => onDragOver(event, page.id)}
       onDrop={event => onDrop(event, page.id)}
       onDragEnd={onDragEnd}
-      className={`chapter-page hf-rail-item ${isActive ? 'active is-active' : ''} ${isDone ? 'is-done' : ''} ${hasError ? 'is-error' : ''} ${isSelected ? 'is-selected' : ''} ${isDragging ? 'is-dragging' : ''} ${dropClass}`.trim()}
+      className={`chapter-page hf-rail-item ${isPreview ? 'is-preview-card' : 'is-list-card'} ${isActive ? 'active is-active' : ''} ${isDone ? 'is-done' : ''} ${hasError ? 'is-error' : ''} ${isSelected ? 'is-selected' : ''} ${isDragging ? 'is-dragging' : ''} ${dropClass}`.trim()}
       onContextMenu={event => onContextMenu(event, page, index)}
     >
       <button
@@ -150,13 +165,15 @@ const ChapterPageRow = memo(function ChapterPageRow({
 
         <div className="hf-rail-info">
           <div className="hf-rail-toprow">
-            <span className="hf-rail-name">Page {String(index + 1).padStart(2, '0')}</span>
-            <span className={`hf-rail-pill ${pillClass}`}>{pillText}</span>
+            <span className="hf-rail-name">Page {index + 1}</span>
+            {pillText && <span className={`hf-rail-pill ${pillClass}`}>{pillText}</span>}
           </div>
-          <span className="hf-rail-filename" title={page.name}>
-            {page.name}
-          </span>
-          {pct > 0 && (
+          {!isPreview && (
+            <span className="hf-rail-filename" title={page.name}>
+              {page.name}
+            </span>
+          )}
+          {!isPreview && pct > 0 && (
             <div className="hf-rail-bar" aria-hidden="true">
               <div
                 className={`hf-rail-bar-fill ${isDone ? 'is-done' : ''}`}
@@ -210,6 +227,16 @@ export function ChapterNavigator({
 }) {
   const activeIndex = chapter.pages.findIndex(page => page.id === (pendingPageId ?? chapter.activePageId));
   const [filter, setFilter] = useState<RailFilter>('all');
+  const [viewMode, setViewMode] = useState<RailViewMode>(() => loadRailViewMode());
+  const toggleViewMode = useCallback(() => {
+    setViewMode(prev => {
+      const next: RailViewMode = prev === 'list' ? 'preview' : 'list';
+      try {
+        localStorage.setItem(RAIL_VIEW_STORAGE_KEY, next);
+      } catch {}
+      return next;
+    });
+  }, []);
   const [contextMenu, setContextMenu] = useState<{ id: string; index: number; name: string; x: number; y: number } | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null);
@@ -424,6 +451,19 @@ export function ChapterNavigator({
           >
             <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
           </button>
+          <button
+            type="button"
+            className="hf-rail-add"
+            onClick={toggleViewMode}
+            aria-label={viewMode === 'list' ? 'Tampilan pratinjau besar' : 'Tampilan daftar ringkas'}
+            title={viewMode === 'list' ? 'Ubah ke tampilan pratinjau besar' : 'Ubah ke tampilan daftar ringkas'}
+          >
+            {viewMode === 'list' ? (
+              <GalleryVertical size={13} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <List size={14} strokeWidth={1.85} aria-hidden="true" />
+            )}
+          </button>
         </div>
       </div>
 
@@ -526,6 +566,7 @@ export function ChapterNavigator({
                 page={page}
                 index={index}
                 stat={pageStats?.[page.id]}
+                viewMode={viewMode}
                 isActive={isActive}
                 isCurrentPage={chapter.activePageId === page.id}
                 isBusy={isBusy}

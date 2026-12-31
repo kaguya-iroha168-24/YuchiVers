@@ -23,11 +23,11 @@
   --text-done-primary:  #B2B2BC;
   --text-done-secondary:#70707A;
 
-  /* Primary Accent — Calm Blue (STRICT: 1 Primary CTA per screen + canvas selection + focus) */
-  --accent:             #2F6BEA;
-  --accent-hover:       #2459CC;
-  --accent-text:        #7FAEFF;
-  --accent-selection:   rgba(47, 107, 234, 0.18);
+  /* Primary Accent — Sumi & Vermilion (1 Primary CTA per screen + active states; blue reserved for focus ring only) */
+  --accent:             #E11D48;
+  --accent-hover:       #BE123C;
+  --accent-text:        #FB5A75;
+  --accent-selection:   rgba(225, 29, 72, 0.16);
   --on-accent:          #FFFFFF;
 
   /* Destructive & Brand Mark ONLY (NEVER used for Primary CTA) */
@@ -93,9 +93,9 @@
   --border-subtle:      var(--border);
   --border-control:     var(--border-ctrl);
   --accent-subtle:      var(--accent-selection);
-  --focus-ring:         var(--accent-text);
+  --focus-ring:         #7DB2FF;
 
-  --status-raw:         rgba(127, 174, 255, 0.70);
+  --status-raw:         #9A9AA8;
   --status-draft:       var(--status-warn-70);
   --status-done:        var(--status-ok-70);
   --status-excluded:    var(--text-disabled);

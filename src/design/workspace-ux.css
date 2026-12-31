@@ -116,15 +116,19 @@
 
 .yw-tool-rail {
   flex: none;
-  width: 46px;
-  min-width: 46px;
-  background: var(--yh-card, #141418);
-  border: 1px solid var(--yh-border, #2A2A32);
+  align-self: center;
+  width: 44px;
+  min-width: 44px;
+  height: auto;
+  max-height: calc(100% - 20px);
+  background: #101014;
+  border: 1px solid #22222A;
   border-radius: 12px;
-  padding: 8px 4px;
+  padding: 6px 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   overflow-y: auto;
   overflow-x: hidden;
@@ -132,18 +136,18 @@
 }
 
 .yw-tool-rail-sep {
-  width: 24px;
+  width: 22px;
   height: 1px;
-  background: var(--yh-border, #2A2A32);
-  margin: 4px 0;
+  background: #24242E;
+  margin: 3px 0;
   flex: none;
 }
 
 .yw-tool-btn {
   position: relative;
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -158,11 +162,11 @@
 .yw-tool-btn::before {
   content: '';
   position: absolute;
-  left: -4px;
+  left: 0;
   top: 7px;
   bottom: 7px;
-  width: 3px;
-  border-radius: 0 2px 2px 0;
+  width: 2.5px;
+  border-radius: 999px;
   background: transparent;
   transition: background-color 150ms ease;
 }
@@ -561,7 +565,22 @@
   color: var(--yh-text, #F2F2F4);
 }
 
-/* ---------- 6. Zoom-Responsive Crisp Resize Handles (Never Tiny at 200-435% Zoom) ---------- */
+/* ---------- 6. Zoom-Responsive Crisp Resize Handles & Harmonized Vermilion Selection ---------- */
+
+.candidate-region-box.is-selected,
+.source-detection-box.is-selected,
+.text-region-box.is-selected {
+  border: 2px solid #E11D48 !important;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.82), 0 2px 10px rgba(225, 29, 72, 0.28) !important;
+  background: rgba(225, 29, 72, 0.07) !important;
+}
+
+.is-selected > .candidate-number,
+.is-selected > .source-detection-number {
+  background: #E11D48 !important;
+  border: 1px solid rgba(255, 255, 255, 0.72) !important;
+  box-shadow: 0 2px 8px rgba(225, 29, 72, 0.5) !important;
+}
 
 .text-region-handle {
   width: calc(28px * var(--yw-handle-scale, 1)) !important;
@@ -581,7 +600,7 @@
 .text-region-handle:after {
   width: calc(11px * var(--yw-handle-scale, 1)) !important;
   height: calc(11px * var(--yw-handle-scale, 1)) !important;
-  border: 2.5px solid #2563EB !important;
+  border: 2.5px solid #E11D48 !important;
   background: #FFFFFF !important;
   box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 2px 6px rgba(0, 0, 0, 0.6) !important;
 }
@@ -600,7 +619,33 @@
 
 .text-region-handle:hover:after {
   transform: translate(-50%, -50%) scale(1.24) !important;
-  background: #DBEAFE !important;
+  background: #FFE4E6 !important;
+}
+
+/* Harmonize leftover blue accents in Rail & QA to Sumi & Vermilion */
+.hf-rail-item.is-selected {
+  background: rgba(225, 29, 72, 0.14) !important;
+  border-color: rgba(251, 90, 117, 0.48) !important;
+}
+
+.hf-rail-bar-fill {
+  background: #FB5A75 !important;
+}
+
+.hf-rail-bar-fill.is-done {
+  background: #34D399 !important;
+}
+
+.hf-qa-compare-cta {
+  background: rgba(225, 29, 72, 0.12) !important;
+  border-color: rgba(251, 90, 117, 0.42) !important;
+  color: #FDA4AF !important;
+}
+
+.hf-qa-compare-cta:hover:not(:disabled) {
+  background: rgba(225, 29, 72, 0.22) !important;
+  border-color: rgba(251, 90, 117, 0.65) !important;
+  color: #FFFFFF !important;
 }
 
 /* ---------- 7. QA Before/After Curtain GPU-Accelerated Zero-Lag Drag ---------- */
@@ -625,7 +670,7 @@
   cursor: ew-resize !important;
 }
 
-/* ---------- 8. Readable Pages Rail (Zero "Pag..." Truncation) ---------- */
+/* ---------- 8. Clean Dual-Mode Pages Rail (List View & Large Preview Card View) ---------- */
 
 .left-dock-container.hf-left-dock {
   max-width: 268px !important;
@@ -634,40 +679,101 @@
 .chapter-navigator.hf-page-rail {
   min-width: 184px !important;
   max-width: 268px !important;
+  background: #111115 !important;
+  border-color: #24242D !important;
 }
 
 .hf-rail-list {
   padding: 6px !important;
+  gap: 5px !important;
 }
 
-.hf-rail-item {
-  height: 58px !important;
-  min-height: 58px !important;
-  padding: 5px 7px 5px 9px !important;
+/* Mode 1: Compact List View (clean rows: thumb + Page N + filename) */
+.hf-rail-item.is-list-card {
+  height: 60px !important;
+  min-height: 60px !important;
+  padding: 5px 8px 5px 10px !important;
+  border-radius: 9px !important;
 }
 
-.hf-rail-item-btn {
-  gap: 8px !important;
+.hf-rail-item.is-list-card .hf-rail-item-btn {
+  gap: 9px !important;
 }
 
-.hf-rail-thumb {
-  width: 34px !important;
-  height: 46px !important;
+.hf-rail-item.is-list-card .hf-rail-thumb {
+  width: 36px !important;
+  height: 48px !important;
+  border-radius: 5px !important;
+}
+
+/* Mode 2: Large Thumbnail Preview View (vertical manga cards) */
+.hf-rail-item.is-preview-card {
+  height: auto !important;
+  min-height: 0 !important;
+  padding: 6px !important;
+  border-radius: 10px !important;
+}
+
+.hf-rail-item.is-preview-card.is-active::before {
+  display: none !important;
+}
+
+.hf-rail-item.is-preview-card .hf-rail-item-btn {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px !important;
+}
+
+.hf-rail-item.is-preview-card .hf-rail-thumb {
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 3 / 4;
+  border-radius: 6px !important;
+  background: #0A0A0D;
+  border: 1px solid #2A2A34;
+}
+
+.hf-rail-item.is-preview-card .hf-rail-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+}
+
+.hf-rail-item.is-preview-card .hf-rail-info {
+  padding: 0 2px 1px;
+}
+
+.hf-rail-item.is-preview-card.is-active .hf-rail-toprow {
+  position: relative;
+  padding-left: 9px;
+}
+
+.hf-rail-item.is-preview-card.is-active .hf-rail-toprow::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 1px;
+  bottom: 1px;
+  width: 3px;
+  border-radius: 999px;
+  background: #E11D48;
 }
 
 .hf-rail-toprow {
-  gap: 4px !important;
+  gap: 6px !important;
 }
 
 .hf-rail-name {
-  font-size: 12px !important;
+  font-size: 12.5px !important;
+  font-weight: 650 !important;
   flex-shrink: 0;
   color: #F4F4F6;
 }
 
 .hf-rail-filename {
   font-size: 10.5px !important;
-  color: #9A9AA8;
+  color: #8A8A98;
 }
 
 @media (prefers-reduced-motion: reduce) {
