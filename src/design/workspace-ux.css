@@ -1,0 +1,463 @@
+/* ==========================================================================
+   YuchiVers Workspace UX Redesign — Sumi & Vermilion Studio Layout
+   Docked 44px left tool rail · Docked 38px bottom viewport bar · Crimson CTA
+   ========================================================================== */
+
+/* ---------- 1. Top Bar (3 balanced zones, Crimson active stage) ---------- */
+
+.studio-header.hf-topbar {
+  height: 50px;
+  min-height: 50px;
+  background: var(--yh-card, #141418);
+  border-bottom: 1px solid var(--yh-border, #2A2A32);
+  padding: 0 12px;
+  gap: 16px;
+}
+
+.hf-topbar .hf-stage-switcher {
+  background: var(--yh-bg, #0C0C0E);
+  border: 1px solid var(--yh-border, #2A2A32);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 2px;
+}
+
+.hf-topbar .hf-stage-switcher .hf-segmented-btn {
+  min-width: 82px;
+  height: 30px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--yh-text-secondary, #A3A3AE);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.hf-topbar .hf-stage-switcher .hf-segmented-btn:hover:not(.is-active):not(:disabled) {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--yh-text, #F2F2F4);
+}
+
+.hf-topbar .hf-stage-switcher.has-underline .hf-segmented-btn.is-active {
+  background: var(--yh-accent-soft, rgba(251, 90, 117, 0.10));
+  color: var(--yh-text, #F2F2F4);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--yh-accent, #FB5A75);
+}
+
+.hf-topbar .hf-stage-switcher.has-underline .hf-segmented-btn.is-active::after {
+  background: var(--yh-accent, #FB5A75);
+  height: 2px;
+}
+
+/* Legible Undo / Redo + clean separator before Save */
+.hf-topbar .hf-undo-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 6px;
+  margin-right: 2px;
+  border-right: 1px solid var(--yh-border, #2A2A32);
+}
+
+.hf-topbar .hf-undo-group .hf-icon-btn {
+  color: var(--yh-text-secondary, #A3A3AE);
+}
+
+.hf-topbar .hf-undo-group .hf-icon-btn:hover:not(:disabled) {
+  color: var(--yh-text, #F2F2F4);
+  background: var(--yh-raised, #1C1C22);
+}
+
+.hf-topbar .hf-undo-group .hf-icon-btn:disabled {
+  opacity: 0.32;
+}
+
+/* ---------- 2. Docked Slim Left Tool Rail (44px, 0% canvas overlap) ---------- */
+
+.yw-tool-rail {
+  flex: none;
+  width: 44px;
+  min-width: 44px;
+  background: var(--yh-card, #141418);
+  border-right: 1px solid var(--yh-border, #2A2A32);
+  padding: 8px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  z-index: 6;
+}
+
+.yw-tool-rail-sep {
+  width: 24px;
+  height: 1px;
+  background: var(--yh-border, #2A2A32);
+  margin: 4px 0;
+  flex: none;
+}
+
+.yw-tool-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--yh-text-secondary, #A3A3AE);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.yw-tool-btn::before {
+  content: '';
+  position: absolute;
+  left: -4px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: transparent;
+  transition: background-color 150ms ease;
+}
+
+.yw-tool-btn:hover:not(:disabled):not(.is-active) {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--yh-text, #F2F2F4);
+}
+
+.yw-tool-btn.is-active {
+  background: var(--yh-accent-soft, rgba(251, 90, 117, 0.10));
+  border-color: var(--yh-accent-border, rgba(251, 90, 117, 0.36));
+  color: var(--yh-accent, #FB5A75);
+}
+
+.yw-tool-btn.is-active::before {
+  background: var(--yh-accent, #FB5A75);
+}
+
+.yw-tool-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.yw-tool-btn:focus-visible {
+  outline: 2px solid var(--yh-focus, #7DB2FF);
+  outline-offset: 2px;
+}
+
+/* ---------- 3. Canvas Column + Docked Bottom Viewport Bar (38px) ---------- */
+
+.yw-canvas-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--yh-bg, #0C0C0E);
+}
+
+.yw-canvas-shell > .dual-canvas.viewport-panes {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* Docked bottom bar — sits BELOW artwork, 0% overlap at any zoom */
+.yw-bottom-bar {
+  flex: none;
+  height: 40px;
+  min-height: 40px;
+  padding: 0 12px;
+  background: var(--yh-card, #141418);
+  border-top: 1px solid var(--yh-border, #2A2A32);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.yw-bottom-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.yw-bottom-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.yw-bottom-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+}
+
+.yw-bar-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  background: var(--yh-bg, #0C0C0E);
+  border: 1px solid var(--yh-border, #2A2A32);
+  border-radius: 8px;
+  height: 30px;
+}
+
+.yw-bar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--yh-border, #2A2A32);
+  flex: none;
+}
+
+.yw-bar-btn {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--yh-text-secondary, #A3A3AE);
+  font-family: var(--yh-font-sans, inherit);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.yw-bar-btn:hover:not(.is-active):not(:disabled) {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--yh-text, #F2F2F4);
+}
+
+.yw-bar-btn.is-active {
+  background: var(--yh-accent-soft, rgba(251, 90, 117, 0.14));
+  color: var(--yh-text, #F2F2F4);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--yh-accent-border, rgba(251, 90, 117, 0.42));
+}
+
+.yw-bar-btn.is-zoom-step {
+  width: 26px;
+  padding: 0;
+  font-family: var(--yh-font-mono, monospace);
+  font-size: 14px;
+}
+
+.yw-bar-btn.is-zoom-readout {
+  min-width: 48px;
+  padding: 0 8px;
+  font-family: var(--yh-font-mono, monospace);
+  color: var(--yh-text, #F2F2F4);
+}
+
+.yw-bar-btn:focus-visible {
+  outline: 2px solid var(--yh-focus, #7DB2FF);
+  outline-offset: 2px;
+}
+
+/* ---------- 4. Clean & Inpaint Panel (Crimson CTA + 2-Row Anti-Overlap Sliders) ---------- */
+
+.hf-workarea .hf-btn-primary {
+  background: var(--yh-accent-solid, #E11D48) !important;
+  border-color: var(--yh-accent-solid, #E11D48) !important;
+  color: var(--yh-on-accent, #FFFFFF) !important;
+}
+
+.hf-workarea .hf-btn-primary:hover:not(:disabled) {
+  background: var(--yh-accent-solid-hover, #BE123C) !important;
+  border-color: var(--yh-accent-solid-hover, #BE123C) !important;
+}
+
+.hf-workarea .hf-btn-primary .hf-kbd-on-primary {
+  background: rgba(0, 0, 0, 0.24);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #FFFFFF;
+}
+
+.yw-clean-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--yh-bg, #0C0C0E);
+  border: 1px solid var(--yh-border, #2A2A32);
+  border-radius: 10px;
+}
+
+.yw-clean-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.yw-clean-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--yh-text-secondary, #A3A3AE);
+  letter-spacing: 0.01em;
+}
+
+.yw-clean-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.yw-clean-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--yh-text-muted, #8A8A96);
+}
+
+.yw-clean-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 12px;
+}
+
+/* 2-row studio scrubber — ZERO overlap between slider thumb and text */
+.hf-inspector-inner .hf-scrubber {
+  height: auto !important;
+  min-height: 46px;
+  padding: 8px 10px 10px !important;
+  display: flex !important;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  background: var(--yh-card, #141418) !important;
+  border: 1px solid var(--yh-border, #2A2A32) !important;
+  border-radius: 8px !important;
+  overflow: visible !important;
+}
+
+.hf-inspector-inner .hf-scrubber:hover:not(.is-disabled) {
+  border-color: var(--yh-border-hover, #3D3D47) !important;
+}
+
+.hf-inspector-inner .hf-scrubber-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  pointer-events: none;
+}
+
+.hf-inspector-inner .hf-scrubber-label {
+  position: static !important;
+  font-size: 12px !important;
+  font-weight: 500;
+  color: var(--yh-text-secondary, #A3A3AE) !important;
+}
+
+.hf-inspector-inner .hf-scrubber-value {
+  position: static !important;
+  font-family: var(--yh-font-mono, monospace) !important;
+  font-size: 12px !important;
+  font-weight: 600;
+  color: var(--yh-text, #F2F2F4) !important;
+}
+
+.hf-inspector-inner .hf-scrubber-rail {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--yh-raised, #1C1C22);
+  pointer-events: none;
+}
+
+.hf-inspector-inner .hf-scrubber-fill-bar {
+  position: relative;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--yh-accent-solid, #E11D48);
+}
+
+.hf-inspector-inner .hf-scrubber-thumb {
+  position: absolute;
+  right: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--yh-text, #F2F2F4);
+  border: 2px solid var(--yh-accent-solid, #E11D48);
+}
+
+/* ---------- 5. Bottom Status Bar (neutral info chip) ---------- */
+
+.hf-statusbar {
+  height: 28px !important;
+  min-height: 28px !important;
+  background: var(--yh-card, #141418) !important;
+  border-top: 1px solid var(--yh-border, #2A2A32) !important;
+  font-size: 12px !important;
+  color: var(--yh-text-secondary, #A3A3AE) !important;
+}
+
+.yw-status-chip-neutral {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--yh-bg, #0C0C0E);
+  border: 1px solid var(--yh-border, #2A2A32);
+  color: var(--yh-text-secondary, #A3A3AE);
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.yw-status-chip-neutral.is-ok {
+  color: var(--yh-success, #34D399);
+}
+
+.yw-status-chip-neutral.is-err {
+  color: var(--yh-error, #F87171);
+  border-color: var(--yh-error-border, rgba(248, 113, 113, 0.36));
+}
+
+.yw-status-chip-btn {
+  cursor: pointer;
+}
+
+.yw-status-chip-btn:hover {
+  border-color: var(--yh-border-hover, #3D3D47);
+  color: var(--yh-text, #F2F2F4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yw-tool-btn,
+  .yw-tool-btn::before,
+  .yw-bar-btn,
+  .hf-topbar .hf-stage-switcher .hf-segmented-btn {
+    transition-duration: 0.01ms !important;
+  }
+}

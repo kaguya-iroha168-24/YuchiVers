@@ -25,7 +25,7 @@ import {
 import type { Bubble, DocumentState, Job } from '../api';
 import type { ViewportController } from '../ui/viewport';
 import { MangaCleanLogo } from './YuchiCleanIcons';
-import { HfButton, HfKbd, HfSegmented, HfStatusChip } from './ui/HyperFlowControls';
+import { HfButton, HfKbd, HfSegmented } from './ui/HyperFlowControls';
 
 export type WorkspaceStage = 'clean' | 'translate' | 'typeset' | 'qa';
 
@@ -117,12 +117,14 @@ export function UndoRedoMenu({
   const totalPages = Math.max(1, pageCount ?? 1);
   return (
     <div className="header-history" aria-label="Undo and Redo">
-      <ChromeButton label="Undo (Ctrl+Z)" disabled={!document?.canUndo || busy} onClick={onUndo}>
-        <Undo2 size={15} strokeWidth={1.5} />
-      </ChromeButton>
-      <ChromeButton label="Redo (Ctrl+Shift+Z)" disabled={!document?.canRedo || busy} onClick={onRedo}>
-        <Redo2 size={15} strokeWidth={1.5} />
-      </ChromeButton>
+      <div className="hf-undo-group">
+        <ChromeButton label="Undo (Ctrl+Z)" disabled={!document?.canUndo || busy} onClick={onUndo}>
+          <Undo2 size={15} strokeWidth={1.65} />
+        </ChromeButton>
+        <ChromeButton label="Redo (Ctrl+Shift+Z)" disabled={!document?.canRedo || busy} onClick={onRedo}>
+          <Redo2 size={15} strokeWidth={1.65} />
+        </ChromeButton>
+      </div>
       {onSaveYuiPack ? (
         <div className={`hf-save-split ${saveDisabled ? 'is-disabled' : ''}`}>
           <button
@@ -230,7 +232,6 @@ export function StudioHeader(props: {
   onCommandPalette?: () => void;
 }) {
   const file = props.document;
-  const allPages = props.detectAll && props.pageCount > 1;
   const currentStage: WorkspaceStage = props.stage ?? 'typeset';
   const displayTitle = props.chapterTitle || file?.projectName || file?.sourceName || 'Yuchi';
   const pageNumLabel = props.pages ? String(props.pages.number).padStart(2, '0') : '00';
@@ -312,40 +313,8 @@ export function StudioHeader(props: {
         />
       </div>
 
-      {/* Right: Neutral Scope (1P|All), Single Chapter StatusChip, Undo/Redo/Save, Ctrl+K, Export, Settings */}
+      {/* Right: Undo/Redo, Save, Ctrl+K, Export, Settings */}
       <div className="hf-topbar-right">
-        {file && (
-          <HfSegmented<'1p' | 'all'>
-            value={allPages ? 'all' : '1p'}
-            ariaLabel="Pipeline scope"
-            compact
-            className="hf-scope-toggle"
-            disabled={!props.canScan}
-            options={[
-              { value: '1p', label: '1P', title: 'Apply pipeline actions to current page' },
-              {
-                value: 'all',
-                label: 'All',
-                title: 'Apply pipeline actions to all chapter pages',
-                disabled: props.pageCount < 2,
-              },
-            ]}
-            onChange={next => {
-              if ((next === 'all') !== allPages) props.onToggleAll();
-            }}
-          />
-        )}
-
-        {props.chapterChip && (
-          <HfStatusChip
-            className="hf-topbar-chip"
-            variant={props.chapterChip.variant}
-            label={props.chapterChip.label}
-            title={props.chapterChip.title}
-            onClick={props.chapterChip.onClick}
-          />
-        )}
-
         <UndoRedoMenu
           document={file}
           saveBusy={props.processing}
@@ -628,10 +597,9 @@ export function EngineStatusBar({
   connected,
   document,
   job,
-  zoom,
-  zoomPercent,
   activeContext,
   activeBubbleLabel,
+  chapterChip,
   errorCount = 0,
   onJumpError,
   onCancel,
@@ -639,6 +607,7 @@ export function EngineStatusBar({
   activeContext?: string;
   activeBubbleLabel?: string | null;
   bubbleSummary?: string;
+  chapterChip?: { variant: 'ok' | 'warn' | 'err'; label: string; title?: string; onClick?: () => void } | null;
   zoom?: ReactNode;
   zoomPercent?: number;
   errorCount?: number;
@@ -656,9 +625,28 @@ export function EngineStatusBar({
       ? job.message || 'Processing…'
       : activeContext || activeBubbleLabel || (document ? 'Ready' : connected ? 'Ready' : 'Disconnected');
 
+  const chipToneClass =
+    chapterChip?.variant === 'err' ? 'is-err' : chapterChip?.variant === 'ok' ? 'is-ok' : '';
+
   return (
     <footer className="engine-statusbar hf-statusbar" aria-label="Status bar">
       <div className="hf-status-left">
+        {chapterChip && (
+          chapterChip.onClick ? (
+            <button
+              type="button"
+              className={`yw-status-chip-neutral yw-status-chip-btn ${chipToneClass}`.trim()}
+              title={chapterChip.title}
+              onClick={chapterChip.onClick}
+            >
+              {chapterChip.label}
+            </button>
+          ) : (
+            <span className={`yw-status-chip-neutral ${chipToneClass}`.trim()} title={chapterChip.title}>
+              {chapterChip.label}
+            </span>
+          )
+        )}
         <span className="truncate">{leftLabel}</span>
         {job?.status === 'running' && onCancel && (
           <button
@@ -673,7 +661,7 @@ export function EngineStatusBar({
       </div>
 
       <div className="hf-status-center">
-        {typeof zoomPercent === 'number' ? `${Math.round(zoomPercent)}%` : zoom ?? (document ? '100%' : '—')}
+        {document ? `${document.width} × ${document.height}` : ''}
       </div>
 
       <div className="hf-status-right">

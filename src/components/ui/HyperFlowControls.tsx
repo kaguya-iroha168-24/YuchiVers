@@ -184,11 +184,15 @@ export function HfScrubber({
         }
       }}
     >
-      <div className="hf-scrubber-fill" style={{ width: `${pct}%` }}>
-        <span className="hf-scrubber-edge" />
+      <div className="hf-scrubber-row">
+        <span className="hf-scrubber-label">{label}</span>
+        <span className="hf-scrubber-value">{formatted}</span>
       </div>
-      <span className="hf-scrubber-label">{label}</span>
-      <span className="hf-scrubber-value">{formatted}</span>
+      <div className="hf-scrubber-rail" aria-hidden="true">
+        <div className="hf-scrubber-fill-bar" style={{ width: `${pct}%` }}>
+          <span className="hf-scrubber-thumb" />
+        </div>
+      </div>
     </div>
   );
 }

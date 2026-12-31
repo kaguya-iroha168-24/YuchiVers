@@ -30,6 +30,8 @@ export function CleanInspector({
   canScan,
   scanBusy,
   scopeAll = false,
+  pageCount = 1,
+  onToggleAll,
   onAutoCleanPage,
   hasManualStrokes,
   onApplyStrokes,
@@ -79,6 +81,8 @@ export function CleanInspector({
   canScan: boolean;
   scanBusy: boolean;
   scopeAll?: boolean;
+  pageCount?: number;
+  onToggleAll?: () => void;
   onAutoCleanPage: () => void;
   hasManualStrokes: boolean;
   onApplyStrokes: () => void;
@@ -166,20 +170,51 @@ export function CleanInspector({
         )}
       </div>
 
-      {/* Engine Section (Fixed position — 0px shift when disclosures expand) */}
-      <div className="hf-inspector-section">
-        <span className="hf-section-label">Engine</span>
-        <HfSegmented<'auto' | 'local' | 'ai'>
-          value={healEngineMode}
-          ariaLabel="Inpaint engine"
-          disabled={disabled}
-          options={[
-            { value: 'auto', label: 'Auto LaMa', title: 'Local Screentone + LaMa ONNX' },
-            { value: 'local', label: 'Local', title: 'Fast local structure & LaMa ONNX' },
-            { value: 'ai', label: 'AI Art', title: 'AI lineart reconstruction for complex art' },
-          ]}
-          onChange={onHealEngineMode}
-        />
+      <div className="yw-clean-stack">
+      {/* Card 1: Deteksi & Bersihkan */}
+      <div className="yw-clean-card">
+        <div className="yw-clean-card-head">
+          <span className="yw-clean-card-title">1. Deteksi &amp; Bersihkan</span>
+        </div>
+
+        {onToggleAll && (
+          <div className="yw-clean-field">
+            <span className="yw-clean-field-label">Cakupan</span>
+            <HfSegmented<'1p' | 'all'>
+              value={scopeAll && pageCount > 1 ? 'all' : '1p'}
+              ariaLabel="Cakupan deteksi dan pembersihan"
+              compact
+              disabled={!canScan || disabled}
+              options={[
+                { value: '1p', label: '1 Halaman', title: 'Terapkan hanya pada halaman aktif' },
+                {
+                  value: 'all',
+                  label: `Semua (${pageCount})`,
+                  title: 'Terapkan pada seluruh halaman chapter',
+                  disabled: pageCount < 2,
+                },
+              ]}
+              onChange={next => {
+                if ((next === 'all') !== (scopeAll && pageCount > 1)) onToggleAll();
+              }}
+            />
+          </div>
+        )}
+
+        <div className="yw-clean-field">
+          <span className="yw-clean-field-label">Engine</span>
+          <HfSegmented<'auto' | 'local' | 'ai'>
+            value={healEngineMode}
+            ariaLabel="Inpaint engine"
+            disabled={disabled}
+            options={[
+              { value: 'auto', label: 'Auto LaMa', title: 'Local Screentone + LaMa ONNX' },
+              { value: 'local', label: 'Local', title: 'Fast local structure & LaMa ONNX' },
+              { value: 'ai', label: 'AI Art', title: 'AI lineart reconstruction for complex art' },
+            ]}
+            onChange={onHealEngineMode}
+          />
+        </div>
 
         {/* Strictly 1 Primary Vermilion CTA on Clean screen */}
         {hasManualStrokes ? (
@@ -244,7 +279,7 @@ export function CleanInspector({
                   disabled={disabled}
                   onClick={selectedLasso && onCleanSelectedLasso ? onCleanSelectedLasso : onCleanAllLasso}
                   shortcut="H"
-                  style={{ flex: 1, borderColor: 'rgba(56, 189, 248, 0.55)', color: '#E0F2FE' }}
+                  style={{ flex: 1 }}
                   title={
                     selectedLasso
                       ? (selectedLasso.cleaned ? 'Bersihkan ulang kotak Lasso ini (H)' : 'Hapus teks/isi di dalam kotak Lasso yang dipilih (H)')
@@ -302,9 +337,9 @@ export function CleanInspector({
               shortcut="L"
               style={{
                 width: '100%',
-                borderColor: lassoActiveTool ? 'rgba(56, 189, 248, 0.75)' : undefined,
-                background: lassoActiveTool ? 'rgba(56, 189, 248, 0.14)' : undefined,
-                color: lassoActiveTool ? '#E0F2FE' : undefined,
+                borderColor: lassoActiveTool ? 'var(--yh-accent)' : undefined,
+                background: lassoActiveTool ? 'var(--yh-accent-soft)' : undefined,
+                color: lassoActiveTool ? 'var(--yh-text)' : undefined,
               }}
               title="Gambar kotak penanda Lasso (L), atur ukurannya, lalu klik Hapus Isi Lasso"
             >
@@ -319,11 +354,11 @@ export function CleanInspector({
         )}
       </div>
 
-      <div className="hf-inspector-divider" />
-
-      {/* Spot Brush Section (Fixed position — neutral scrubbers & segmented) */}
-      <div className="hf-inspector-section">
-        <span className="hf-section-label">Spot brush</span>
+      {/* Card 2: Spot Brush */}
+      <div className="yw-clean-card">
+        <div className="yw-clean-card-head">
+          <span className="yw-clean-card-title">2. Spot Brush</span>
+        </div>
         <HfSegmented<'add' | 'erase' | 'restore'>
           value={healBrushMode}
           ariaLabel="Spot brush mode"
@@ -386,8 +421,11 @@ export function CleanInspector({
         />
       </div>
 
-      {/* Inline Downward Accordion Cards (mutually exclusive, 0px shift of controls above) */}
-      <div className="hf-inspector-scroll">
+      {/* Card 3: Lanjutan (Disclosures grouped cleanly) */}
+      <div className="yw-clean-card">
+        <div className="yw-clean-card-head">
+          <span className="yw-clean-card-title">3. Lanjutan</span>
+        </div>
         <HfDisclosureCard
           title="Mask & behavior"
           icon={<SlidersHorizontal size={15} strokeWidth={1.5} />}
@@ -567,6 +605,7 @@ export function CleanInspector({
             </div>
           </HfDisclosureCard>
         )}
+      </div>
       </div>
     </>
   );

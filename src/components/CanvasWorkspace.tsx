@@ -106,69 +106,72 @@ export function FloatingCanvasToolbar({
 
   return (
     <aside
-      className="floating-canvas-pill hf-view-pill"
+      className="yw-bottom-bar"
       role="toolbar"
-      aria-label="Canvas viewport and pipeline stage controls"
+      aria-label="Kontrol tampilan kanvas dan zoom"
       onPointerDown={event => event.stopPropagation()}
     >
-      <div className="pill-group" role="group" aria-label="Canvas View Mode">
-        {viewModes.map(m => (
-          <button
-            key={m.id}
-            type="button"
-            className={`pill-btn ${view.mode === m.id ? 'active' : ''}`}
-            title={m.title}
-            aria-pressed={view.mode === m.id}
-            onClick={() => controller.update({ mode: m.id, peek: false })}
-          >
-            {m.label}
-          </button>
-        ))}
+      <div className="yw-bottom-bar-left">
+        <div className="yw-bar-group" role="group" aria-label="Mode tampilan kanvas">
+          {viewModes.map(m => (
+            <button
+              key={m.id}
+              type="button"
+              className={`yw-bar-btn ${view.mode === m.id ? 'is-active' : ''}`}
+              title={m.title}
+              aria-pressed={view.mode === m.id}
+              onClick={() => controller.update({ mode: m.id, peek: false })}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+
+        {onPcdStage && (
+          <>
+            <div className="yw-bar-sep" aria-hidden="true" />
+            <div className="yw-bar-group" role="group" aria-label="Lapisan kanvas">
+              {stages.map(s => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`yw-bar-btn ${pcdStage === s.id ? 'is-active' : ''}`}
+                  title={s.title}
+                  aria-pressed={pcdStage === s.id}
+                  onClick={() => onPcdStage(s.id)}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+
+        {onToggleDebugOverlay && (
+          <>
+            <div className="yw-bar-sep" aria-hidden="true" />
+            <div className="yw-bar-group" role="group" aria-label="Debug overlay">
+              <button
+                type="button"
+                className={`yw-bar-btn ${showDebugOverlay ? 'is-active' : ''}`}
+                title="Tampilkan Debug Overlay (body_mask cyan, safe_mask hijau/merah, kategori & rasio)"
+                aria-pressed={showDebugOverlay}
+                onClick={onToggleDebugOverlay}
+              >
+                Debug
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
-      {onPcdStage && (
-        <>
-          <div className="pill-separator" />
-          <div className="pill-group" role="group" aria-label="PCD Pipeline Stage View">
-            {stages.map(s => (
-              <button
-                key={s.id}
-                type="button"
-                className={`pill-btn ${pcdStage === s.id ? 'active' : ''}`}
-                title={s.title}
-                aria-pressed={pcdStage === s.id}
-                onClick={() => onPcdStage(s.id)}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-
-      {onToggleDebugOverlay && (
-        <>
-          <div className="pill-separator" />
-          <div className="pill-group" role="group" aria-label="Typeset Debug Mask Overlay">
-            <button
-              type="button"
-              className={`pill-btn ${showDebugOverlay ? 'active' : ''}`}
-              title="Tampilkan Debug Overlay (body_mask cyan, safe_mask hijau/merah, kategori & rasio)"
-              aria-pressed={showDebugOverlay}
-              onClick={onToggleDebugOverlay}
-            >
-              Debug
-            </button>
-          </div>
-        </>
-      )}
-
-      <div className="pill-separator" />
-      <div className="pill-group pill-zoom">
-        <button type="button" className="pill-btn pill-zoom-step" title="Zoom out (−)" aria-label="Zoom out" onClick={() => controller.zoomBy(1 / 1.2)}>−</button>
-        <button type="button" className="pill-btn pill-readout" title="Reset zoom to 100%" onClick={() => controller.actualScale(1.0)}>{Math.round(scale * 100)}%</button>
-        <button type="button" className="pill-btn pill-zoom-step" title="Zoom in (+)" aria-label="Zoom in" onClick={() => controller.zoomBy(1.2)}>+</button>
-        <button type="button" className="pill-btn pill-fit" title="Fit to page" aria-label="Fit to page" onClick={() => controller.fit('page')}>Fit</button>
+      <div className="yw-bottom-bar-right">
+        <div className="yw-bar-group" role="group" aria-label="Kontrol zoom">
+          <button type="button" className="yw-bar-btn is-zoom-step" title="Perkecil (−)" aria-label="Perkecil zoom" onClick={() => controller.zoomBy(1 / 1.2)}>−</button>
+          <button type="button" className="yw-bar-btn is-zoom-readout" title="Reset zoom ke 100%" onClick={() => controller.actualScale(1.0)}>{Math.round(scale * 100)}%</button>
+          <button type="button" className="yw-bar-btn is-zoom-step" title="Perbesar (+)" aria-label="Perbesar zoom" onClick={() => controller.zoomBy(1.2)}>+</button>
+          <button type="button" className="yw-bar-btn" title="Sesuaikan halaman (Fit)" aria-label="Fit halaman" onClick={() => controller.fit('page')}>Fit</button>
+        </div>
       </div>
     </aside>
   );
@@ -995,51 +998,53 @@ export function CanvasWorkspace(props: {
   const rightTypography = activeStage === 'final' ? props.typography : { ...props.typography, visible: false };
 
   return (
-    <div className={`dual-canvas viewport-panes mode-${view.mode}`} ref={host} role="region" aria-label={`Page canvas: ${props.name}`}>
-      {props.verticalToolDock}
+    <div className="yw-canvas-shell">
+      <div className={`dual-canvas viewport-panes mode-${view.mode}`} ref={host} role="region" aria-label={`Page canvas: ${props.name}`}>
+        {props.verticalToolDock}
 
-      {view.mode === 'dual' && (
+        {view.mode === 'dual' && (
+          <CanvasPane
+            {...common}
+            title="Original"
+            showDims={true}
+            source="original"
+            image={props.showOriginal ? props.original : null}
+            comparison={null}
+            mask={null}
+            showMask={false}
+            onion={false}
+            onBrush={props.tool.startsWith('heal-') && props.tool !== 'heal-restore' ? props.onBrush : undefined}
+          />
+        )}
+
         <CanvasPane
           {...common}
-          title="Original"
-          showDims={true}
-          source="original"
-          image={props.showOriginal ? props.original : null}
-          comparison={null}
-          mask={null}
-          showMask={false}
-          onion={false}
-          onBrush={props.tool.startsWith('heal-') && props.tool !== 'heal-restore' ? props.onBrush : undefined}
+          title={rightTitle}
+          showDims={view.mode !== 'dual'}
+          source="editing"
+          image={rightImage}
+          comparison={rightComparison}
+          mask={props.mask}
+          maskOnly={activeStage === 'mask'}
+          showMask={activeStage === 'mask' ? true : props.showMask}
+          typography={rightTypography}
+          debugOverlay={props.debugOverlay}
+          showDebugOverlay={props.showDebugOverlay}
+          onion={view.mode === 'onion'}
+          onBrush={props.onBrush}
         />
-      )}
 
-      <CanvasPane
-        {...common}
-        title={rightTitle}
-        showDims={view.mode !== 'dual'}
-        source="editing"
-        image={rightImage}
-        comparison={rightComparison}
-        mask={props.mask}
-        maskOnly={activeStage === 'mask'}
-        showMask={activeStage === 'mask' ? true : props.showMask}
-        typography={rightTypography}
-        debugOverlay={props.debugOverlay}
-        showDebugOverlay={props.showDebugOverlay}
-        onion={view.mode === 'onion'}
-        onBrush={props.onBrush}
-      />
+        {qol?.reorderMode && (
+          <div className="reorder-hud-banner" role="status" aria-live="polite">
+            <span>Reorder Mode: Click bubbles in reading order</span>
+            <span className="reorder-hud-next">(Next: #{String(qol.reorderNextNumber).padStart(2, '0')})</span>
+            <span>· Press Esc or Enter to finish</span>
+            <button type="button" className="reorder-hud-done" onClick={qol.onFinishReorder}>Finish</button>
+          </div>
+        )}
 
-      {qol?.reorderMode && (
-        <div className="reorder-hud-banner" role="status" aria-live="polite">
-          <span>Reorder Mode: Click bubbles in reading order</span>
-          <span className="reorder-hud-next">(Next: #{String(qol.reorderNextNumber).padStart(2, '0')})</span>
-          <span>· Press Esc or Enter to finish</span>
-          <button type="button" className="reorder-hud-done" onClick={qol.onFinishReorder}>Finish</button>
-        </div>
-      )}
-
-      {props.onCanvasHud}
+        {props.onCanvasHud}
+      </div>
 
       <FloatingCanvasToolbar
         controller={props.controller}

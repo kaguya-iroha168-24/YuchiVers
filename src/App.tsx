@@ -145,6 +145,7 @@ function WorkspaceStatusBar({
   selected,
   tool,
   activeContext,
+  chapterChip,
   errorCount,
   onJumpError,
   onCancel,
@@ -156,6 +157,7 @@ function WorkspaceStatusBar({
   selected: number;
   tool: Tool;
   activeContext: string;
+  chapterChip?: { variant: 'ok' | 'warn' | 'err'; label: string; title?: string; onClick?: () => void } | null;
   errorCount: number;
   onJumpError?: () => void;
   onCancel?: () => void;
@@ -170,6 +172,7 @@ function WorkspaceStatusBar({
       tool={tool}
       controller={controller}
       activeContext={activeContext}
+      chapterChip={chapterChip}
       zoomPercent={document ? Math.round(scale * 100) : undefined}
       errorCount={errorCount}
       onJumpError={onJumpError}
@@ -190,7 +193,7 @@ export default function App() {
   const initialAtelierSettings = useMemo(() => loadAtelierSettings(), []);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
-  const [leftWidth, setLeftWidth] = useState(192);
+  const [leftWidth, setLeftWidth] = useState(172);
   const [rightWidth, setRightWidth] = useState(304);
   const [exportOpen, setExportOpen] = useState(false);
   const [showOriginal] = useState(true);
@@ -2699,94 +2702,100 @@ export default function App() {
   }, [document, activeManualBubble]);
 
   const verticalToolDockNode = (stage === 'clean' || stage === 'typeset') && document ? (
-    <nav className="hf-vertical-tooldock" aria-label={stage === 'clean' ? 'Clean tools' : 'Typeset quick touch-up tools'} onPointerDown={e => e.stopPropagation()}>
+    <nav className="yw-tool-rail" aria-label={stage === 'clean' ? 'Alat Clean & Inpaint' : 'Alat sentuh cepat Typeset'} onPointerDown={e => e.stopPropagation()}>
       <button
         type="button"
-        className={`hf-dock-tool-btn ${tool === 'select' ? 'is-active' : ''}`}
+        className={`yw-tool-btn ${tool === 'select' ? 'is-active' : ''}`}
         aria-label="Select (V)"
         aria-pressed={tool === 'select'}
-        title="Select (V)"
+        title="Select · V"
         disabled={!api || busy || running}
         onClick={() => activateTool('select')}
       >
-        <MousePointer2 size={18} strokeWidth={1.5} />
+        <MousePointer2 size={17} strokeWidth={1.65} />
       </button>
+
+      <div className="yw-tool-rail-sep" role="separator" />
+
       <button
         type="button"
-        className={`hf-dock-tool-btn ${tool === 'heal-touchup' ? 'is-active' : ''}`}
+        className={`yw-tool-btn ${tool === 'heal-touchup' ? 'is-active' : ''}`}
         aria-label="Bubble-Safe Touch-Up Brush (W)"
         aria-pressed={tool === 'heal-touchup'}
-        title="Bubble-Safe Touch-Up Brush (W) · Instant erase without blocking mask · Alt+Scroll size"
+        title="Bubble-Safe Touch-Up · W"
         disabled={!api || busy || running || Boolean(composition.artwork_locked)}
         onClick={() => activateTool(tool === 'heal-touchup' ? 'select' : 'heal-touchup')}
       >
-        <Bandage size={18} strokeWidth={1.5} />
+        <Bandage size={17} strokeWidth={1.65} />
       </button>
       <button
         type="button"
-        className={`hf-dock-tool-btn ${tool === 'heal-restore' ? 'is-active' : ''}`}
+        className={`yw-tool-btn ${tool === 'heal-restore' ? 'is-active' : ''}`}
         aria-label="Restore Original Brush"
         aria-pressed={tool === 'heal-restore'}
-        title="Restore Original Brush · Lukis untuk kembalikan gambar asli yang terhapus · Alt+Scroll size"
+        title="Restore Original Brush"
         disabled={!api || busy || running || Boolean(composition.artwork_locked)}
         onClick={() => activateTool(tool === 'heal-restore' ? 'select' : 'heal-restore')}
       >
-        <RotateCcw size={18} strokeWidth={1.5} />
+        <RotateCcw size={17} strokeWidth={1.65} />
       </button>
       {stage === 'clean' && (
         <>
           <button
             type="button"
-            className={`hf-dock-tool-btn ${tool === 'heal-brush' && healBrushMode === 'add' ? 'is-active' : ''}`}
+            className={`yw-tool-btn ${tool === 'heal-brush' && healBrushMode === 'add' ? 'is-active' : ''}`}
             aria-label="Spot Brush (B)"
             aria-pressed={tool === 'heal-brush' && healBrushMode === 'add'}
-            title="Spot Brush (B)"
+            title="Spot Brush · B"
             disabled={!api || busy || running}
             onClick={() => { setHealBrushMode('add'); activateTool('heal-brush'); }}
           >
-            <Paintbrush size={18} strokeWidth={1.5} />
+            <Paintbrush size={17} strokeWidth={1.65} />
           </button>
           <button
             type="button"
-            className={`hf-dock-tool-btn ${tool === 'heal-brush' && healBrushMode === 'erase' ? 'is-active' : ''}`}
+            className={`yw-tool-btn ${tool === 'heal-brush' && healBrushMode === 'erase' ? 'is-active' : ''}`}
             aria-label="Eraser (E)"
             aria-pressed={tool === 'heal-brush' && healBrushMode === 'erase'}
-            title="Eraser (E)"
+            title="Eraser · E"
             disabled={!api || busy || running}
             onClick={() => { setHealBrushMode('erase'); activateTool('heal-brush'); }}
           >
-            <Eraser size={18} strokeWidth={1.5} />
+            <Eraser size={17} strokeWidth={1.65} />
           </button>
+
+          <div className="yw-tool-rail-sep" role="separator" />
+
           <button
             type="button"
-            className={`hf-dock-tool-btn ${tool === 'manual' ? 'is-active' : ''}`}
-            aria-label="Lasso / Manual Bubble Box (L)"
+            className={`yw-tool-btn ${tool === 'manual' ? 'is-active' : ''}`}
+            aria-label="Kotak Lasso Manual (L)"
             aria-pressed={tool === 'manual'}
-            title="Lasso / Manual Bubble Box (L) · Buat kotak penanda dulu, atur ukuran, lalu klik Hapus"
+            title="Kotak Lasso Manual · L"
             disabled={!api || busy || running}
             onClick={() => activateTool(tool === 'manual' ? 'select' : 'manual')}
           >
-            <Lasso size={18} strokeWidth={1.5} />
+            <Lasso size={17} strokeWidth={1.65} />
           </button>
           <button
             type="button"
-            className="hf-dock-tool-btn"
-            aria-label={detectAll && pageCount > 1 ? 'Auto-Clean All Pages (D)' : 'Auto-Clean Page (D)'}
-            title={detectAll && pageCount > 1 ? 'Auto-Clean All Pages (D)' : 'Auto-Clean Page (D)'}
+            className="yw-tool-btn"
+            aria-label={detectAll && pageCount > 1 ? 'Auto-Clean Semua Halaman (D)' : 'Auto-Clean Halaman (D)'}
+            title={detectAll && pageCount > 1 ? 'Auto-Clean Semua Halaman · D' : 'Auto-Clean Halaman · D'}
             disabled={!canScan}
             onClick={() => scan()}
           >
-            <Scan size={18} strokeWidth={1.5} />
+            <Scan size={17} strokeWidth={1.65} />
           </button>
           <button
             type="button"
-            className="hf-dock-tool-btn"
+            className="yw-tool-btn"
             aria-label="Magic Heal / Hapus Lasso (H)"
-            title="Magic Heal / Hapus Isi Lasso (H)"
+            title="Magic Heal / Hapus Isi Lasso · H"
             disabled={!api || busy || running || (!healingStrokes.some(s => s.mode === 'add') && !canCleanSelected && !selectedLassoInfo && uncleanedLassoBubbles.length === 0)}
             onClick={applyHealingRemove}
           >
-            <Wand2 size={18} strokeWidth={1.5} />
+            <Wand2 size={17} strokeWidth={1.65} />
           </button>
         </>
       )}
@@ -3394,6 +3403,7 @@ export default function App() {
           </main>
         ) : (
           <main className="workarea hf-workarea">
+            {!zenHidden && verticalToolDockNode}
             {document && !leftCollapsed && !zenHidden && (
               <div className="left-dock-container hf-left-dock" style={{ width: leftWidth }}>
                 {state.chapter ? (
@@ -3429,7 +3439,7 @@ export default function App() {
                     onOpen={addPages}
                   />
                 )}
-                <DockResizeHandle side="left" width={leftWidth} minimum={176} maximum={240} onResize={setLeftWidth} />
+                <DockResizeHandle side="left" width={leftWidth} minimum={152} maximum={224} onResize={setLeftWidth} />
               </div>
             )}
 
@@ -3447,7 +3457,6 @@ export default function App() {
                     onPcdStage={nextPcd => { setPcdStage(nextPcd); if (nextPcd !== 'mask' && !preview) setShowMask(false); }}
                     healingStrokes={cachedPreview ? undefined : healingStrokes}
                     healBrushMode={healBrushMode}
-                    verticalToolDock={verticalToolDockNode}
                     onCanvasHud={onCanvasHudNode}
                     onPaintActiveChange={setIsPaintingStroke}
                     typography={{ session: typography, dialogues: cachedPreview ? (cachedPreview.dialogues ?? []) : document.dialogues ?? [], selected: cachedPreview ? null : selectedDialogueId, visible: showTypography, coverText: composition.text_mode === 'overlay', onSelect: selectDialogue, onEdit: selectDialogue }}
@@ -3518,6 +3527,8 @@ export default function App() {
                       canScan={canScan}
                       scanBusy={scanBusy}
                       scopeAll={detectAll && pageCount > 1}
+                      pageCount={pageCount}
+                      onToggleAll={() => setDetectAll(v => !v)}
                       onAutoCleanPage={() => scan()}
                       hasManualStrokes={healingStrokes.some(s => s.mode === 'add')}
                       onApplyStrokes={applyHealingRemove}
@@ -3666,6 +3677,7 @@ export default function App() {
                       document={document}
                       detectAll={detectAll}
                       pageCount={pageCount}
+                      onToggleAll={() => setDetectAll(v => !v)}
                       activeBubbleId={active?.id ?? null}
                       activeTextId={activeTextId}
                       overflowIds={overflowIds}
@@ -3772,6 +3784,7 @@ export default function App() {
           selected={selected.size}
           tool={tool}
           activeContext={activeStatusContext}
+          chapterChip={chapterChip}
           errorCount={overflowEntries.length}
           onJumpError={overflowEntries.length > 0 ? jumpToNextOverflow : undefined}
           onCancel={activeJob ? () => { if (api) void api.post(`/v1/jobs/${activeJob.id}/cancel`).catch(reportError); } : undefined}

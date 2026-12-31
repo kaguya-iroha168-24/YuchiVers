@@ -5,7 +5,6 @@ import {
   ArrowUp,
   Check,
   CheckSquare,
-  PanelLeftClose,
   Plus,
   Sparkles,
   Trash2,
@@ -179,7 +178,6 @@ export function ChapterNavigator({
   selected,
   pageStats,
   onExpand,
-  onCollapse,
   onPage,
   onHoverPage,
   onAdd,
@@ -426,17 +424,6 @@ export function ChapterNavigator({
           >
             <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
           </button>
-          {onCollapse && (
-            <button
-              type="button"
-              className="hf-rail-add"
-              onClick={onCollapse}
-              aria-label="Sembunyikan panel Pages"
-              title="Sembunyikan panel Pages (Ctrl+B)"
-            >
-              <PanelLeftClose size={13} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          )}
         </div>
       </div>
 
