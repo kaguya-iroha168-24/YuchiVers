@@ -36,6 +36,53 @@ type QAViewMode = 'final' | 'working' | 'original';
 type QAInspectMode = 'compare' | 'final' | 'working' | 'original';
 type QADensity = 'large' | 'medium' | 'compact';
 
+// Module-level bounded LRU cache of pre-decoded HD QA preview blob URLs so re-entering QA
+// or switching view modes never flashes black or re-fetches unchanged pages.
+const QA_HD_CACHE_MAX = 48;
+const qaHdUrlCache = new Map<string, string>();
+
+function getCachedQaHdUrl(key: string): string | undefined {
+  const hit = qaHdUrlCache.get(key);
+  if (hit !== undefined) {
+    qaHdUrlCache.delete(key);
+    qaHdUrlCache.set(key, hit);
+  }
+  return hit;
+}
+
+function setCachedQaHdUrl(key: string, url: string): void {
+  const existing = qaHdUrlCache.get(key);
+  if (existing && existing !== url) {
+    URL.revokeObjectURL(existing);
+  }
+  qaHdUrlCache.delete(key);
+  qaHdUrlCache.set(key, url);
+  while (qaHdUrlCache.size > QA_HD_CACHE_MAX) {
+    const oldestKey = qaHdUrlCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldestUrl = qaHdUrlCache.get(oldestKey);
+    qaHdUrlCache.delete(oldestKey);
+    if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+  }
+}
+
+async function predecodeBlobUrl(url: string): Promise<void> {
+  if (typeof Image === 'undefined') return;
+  await new Promise<void>(resolve => {
+    const img = new Image();
+    img.decoding = 'sync';
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(() => resolve(), () => resolve());
+      } else {
+        resolve();
+      }
+    };
+    img.onerror = () => resolve();
+    img.src = url;
+  });
+}
+
 function classifyPage(
   page: ChapterPage,
   stat?: PageRailStat,
@@ -80,8 +127,16 @@ export function QALightbox({
   const [filter, setFilter] = useState<QAFilter>('all');
   const [viewMode, setViewMode] = useState<QAViewMode>('final');
   const [density, setDensity] = useState<QADensity>('medium');
-  const [hdUrls, setHdUrls] = useState<Record<string, string>>({});
-  const hdUrlsRef = useRef<Record<string, string>>({});
+  const [hdUrls, setHdUrls] = useState<Record<string, string>>(() => {
+    const seeded: Record<string, string> = {};
+    for (const p of pages) {
+      const k = `${p.id}:final:${p.revision}`;
+      const hit = getCachedQaHdUrl(k);
+      if (hit) seeded[k] = hit;
+    }
+    return seeded;
+  });
+  const hdUrlsRef = useRef<Record<string, string>>(hdUrls);
 
   // C7 Checklist interactive states
   const [scanningLeftover, setScanningLeftover] = useState(false);
@@ -175,22 +230,42 @@ export function QALightbox({
     [pages],
   );
 
-  // Load crisp Lanczos3-rendered previews (max 960px) for every page in batches of 3
+  // Load & pre-decode crisp Lanczos3-rendered previews (max 960px) in batches of 3.
+  // Because each bitmap is pre-decoded BEFORE mounting on top of the permanent base thumbnail
+  // and cached across QA visits, cards NEVER flash black when entering QA or switching layers.
   useEffect(() => {
     if (!api || pages.length === 0) return;
     const controller = new AbortController();
     let cancelled = false;
-    const created: string[] = [];
+
+    // Immediately hydrate any already-cached HD URLs for this viewMode/revision
+    const hydrated: Record<string, string> = {};
+    let hasHydrated = false;
+    for (const page of pages) {
+      const key = `${page.id}:${viewMode}:${page.revision}`;
+      if (!hdUrlsRef.current[key]) {
+        const hit = getCachedQaHdUrl(key);
+        if (hit) {
+          hydrated[key] = hit;
+          hasHydrated = true;
+        }
+      }
+    }
+    if (hasHydrated) {
+      hdUrlsRef.current = { ...hdUrlsRef.current, ...hydrated };
+      setHdUrls(prev => ({ ...prev, ...hydrated }));
+    }
 
     const run = async () => {
-      const queue = [...pages];
+      const queue = pages.filter(p => !getCachedQaHdUrl(`${p.id}:${viewMode}:${p.revision}`));
+      if (queue.length === 0) return;
       const concurrency = 3;
       const worker = async () => {
         while (!cancelled && queue.length > 0) {
           const page = queue.shift();
           if (!page) break;
           const key = `${page.id}:${viewMode}:${page.revision}`;
-          if (hdUrlsRef.current[key]) continue;
+          if (getCachedQaHdUrl(key)) continue;
           try {
             const url = await api.fetchPageImageUrl(page.id, viewMode, {
               fmt: 'jpeg',
@@ -202,7 +277,13 @@ export function QALightbox({
               URL.revokeObjectURL(url);
               return;
             }
-            created.push(url);
+            // Decode off-DOM first so Chromium paints the HD frame instantaneously with 0 black flash
+            await predecodeBlobUrl(url);
+            if (cancelled) {
+              URL.revokeObjectURL(url);
+              return;
+            }
+            setCachedQaHdUrl(key, url);
             hdUrlsRef.current = { ...hdUrlsRef.current, [key]: url };
             setHdUrls(prev => ({ ...prev, [key]: url }));
           } catch {
@@ -210,7 +291,7 @@ export function QALightbox({
           }
         }
       };
-      await Promise.all(Array.from({ length: Math.min(concurrency, pages.length) }, () => worker()));
+      await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
     };
 
     void run();
@@ -218,22 +299,6 @@ export function QALightbox({
     return () => {
       cancelled = true;
       controller.abort();
-      for (const u of created) URL.revokeObjectURL(u);
-      const createdSet = new Set(created);
-      const next = { ...hdUrlsRef.current };
-      for (const k of Object.keys(next)) {
-        if (createdSet.has(next[k])) delete next[k];
-      }
-      hdUrlsRef.current = next;
-      setHdUrls(prev => {
-        let changed = false;
-        const cleaned: Record<string, string> = {};
-        for (const [k, v] of Object.entries(prev)) {
-          if (createdSet.has(v)) changed = true;
-          else cleaned[k] = v;
-        }
-        return changed ? cleaned : prev;
-      });
     };
   }, [api, viewMode, pageSig]);
 
@@ -637,7 +702,8 @@ export function QALightbox({
             const total = summary ? summary.totalBubbles : (stat ? stat.total : page.bubbles);
             const done = summary ? summary.translatedCount : (stat ? stat.done : (page.translated ? total : 0));
             const hdKey = `${page.id}:${viewMode}:${page.revision}`;
-            const imgSrc = hdUrls[hdKey] ?? thumbDataUrl(page.thumbnail);
+            const thumbSrc = thumbDataUrl(page.thumbnail);
+            const hdSrc = hdUrls[hdKey] ?? getCachedQaHdUrl(hdKey);
             const pageNum = String(index + 1).padStart(2, '0');
             const isApproved = Boolean(summary?.approved || page.approved);
             const ovCount = summary?.overflowCount ?? (stat?.errors ?? 0);
@@ -664,12 +730,24 @@ export function QALightbox({
                   aria-label={`Bandingkan Halaman ${pageNum} (Raw vs Final)`}
                 >
                   <div className="hf-qa-thumb">
-                    {imgSrc ? (
-                      <img
-                        decoding="async"
-                        src={imgSrc}
-                        alt={`Halaman ${pageNum}`}
-                      />
+                    {thumbSrc || hdSrc ? (
+                      <>
+                        {thumbSrc && (
+                          <img
+                            className="hf-qa-thumb-base"
+                            src={thumbSrc}
+                            alt={hdSrc ? '' : `Halaman ${pageNum}`}
+                            aria-hidden={Boolean(hdSrc)}
+                          />
+                        )}
+                        {hdSrc && (
+                          <img
+                            className="hf-qa-thumb-hd"
+                            src={hdSrc}
+                            alt={`Halaman ${pageNum}`}
+                          />
+                        )}
+                      </>
                     ) : (
                       <div className="hf-qa-thumb-empty">
                         <ImagePlus size={22} strokeWidth={1.5} aria-hidden="true" />
