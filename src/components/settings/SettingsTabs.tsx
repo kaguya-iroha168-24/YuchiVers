@@ -492,14 +492,8 @@ export function TranslationTab({
 
   return (
     <>
-      <SettingsSection
-        title="Layanan AI"
-        description="Pilih penyedia terjemahan, kelola API key, dan tentukan model yang aktif."
-      >
-        <SettingRow
-          label="Penyedia"
-          description="Layanan AI yang digunakan untuk menerjemahkan dialog komik."
-        >
+      <SettingsSection title="Layanan AI">
+        <SettingRow label="Penyedia">
           <SegmentedControl
             options={PROVIDER_SEGMENTS}
             value={activeProvider}
@@ -509,12 +503,7 @@ export function TranslationTab({
           />
         </SettingRow>
 
-        <SettingRow
-          label="API Key"
-          htmlFor="yuchi-api-key-input"
-          description="Kunci autentikasi disimpan lokal di perangkat Anda dan tidak pernah dicatat ke log."
-          stacked
-        >
+        <SettingRow label="API Key" htmlFor="yuchi-api-key-input" stacked>
           <div className="ys-apikey-stack">
             <div className="ys-apikey-row">
               <div
@@ -673,11 +662,7 @@ export function TranslationTab({
           </div>
         </SettingRow>
 
-        <SettingRow
-          label="Model"
-          description="Menentukan kecepatan respons dan biaya token setiap halaman."
-          stacked
-        >
+        <SettingRow label="Model" stacked>
           <Select
             options={modelOptions}
             value={cleanSelectedModel}
@@ -725,14 +710,8 @@ export function TranslationTab({
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection
-        title="Gaya terjemahan"
-        description="Sesuaikan bahasa tujuan dan instruksi gaya dialog komik."
-      >
-        <SettingRow
-          label="Bahasa target"
-          description="Bahasa hasil terjemahan untuk seluruh balon bicara."
-        >
+      <SettingsSection title="Gaya terjemahan">
+        <SettingRow label="Bahasa target">
           <Select
             options={TARGET_LANGUAGE_OPTIONS}
             value={langPair}
@@ -744,10 +723,7 @@ export function TranslationTab({
           />
         </SettingRow>
 
-        <SettingRow
-          label="Gaya bahasa"
-          description="Atur nada percakapan atau ubah instruksi prompt secara langsung."
-        >
+        <SettingRow label="Gaya bahasa">
           <div className="ys-inline-control-pair">
             <Select
               options={presetOptions}
@@ -764,10 +740,7 @@ export function TranslationTab({
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection
-        title="Coba terjemahan"
-        description="Uji penyedia, model, dan gaya bahasa aktif pada satu baris dialog."
-      >
+      <SettingsSection title="Coba terjemahan">
         <div className="ys-try-grid">
           <div className="ys-try-pane">
             <div className="ys-try-pane-head">
@@ -876,10 +849,7 @@ export function EngineTab({
 
   return (
     <>
-      <SettingsSection
-        title="Status perangkat"
-        description="Informasi akselerasi perangkat keras dan model AI lokal yang siap digunakan."
-      >
+      <SettingsSection title="Status perangkat">
         <div className="ys-device-grid">
           <div className="ys-device-stat">
             <span className="ys-device-stat-label">GPU</span>
@@ -905,14 +875,8 @@ export function EngineTab({
         </div>
       </SettingsSection>
 
-      <SettingsSection
-        title="Model"
-        description="Pilih model bawaan untuk deteksi balon bicara dan penghapusan teks."
-      >
-        <SettingRow
-          label="Model deteksi"
-          description="Mendeteksi balon bicara, teks bebas, dan kotak dialog pada halaman."
-        >
+      <SettingsSection title="Model">
+        <SettingRow label="Model deteksi">
           <div className="ys-inline-control-pair">
             <Select
               options={detectionOptions}
@@ -926,10 +890,7 @@ export function EngineTab({
           </div>
         </SettingRow>
 
-        <SettingRow
-          label="Mode inpainting"
-          description="Menghapus teks asli dan memulihkan tekstur latar belakang gambar."
-        >
+        <SettingRow label="Mode inpainting">
           <div className="ys-inline-control-pair">
             <Select
               options={inpaintingOptions}
@@ -943,14 +904,8 @@ export function EngineTab({
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection
-        title="Akselerasi"
-        description="Atur perangkat komputasi yang menjalankan inferensi ONNX lokal."
-      >
-        <SettingRow
-          label="Mode eksekusi ONNX"
-          description="Otomatis (GPU) mempercepat deteksi dan inpainting lewat DirectML; CPU saja menghemat VRAM tetapi berjalan lebih lambat."
-        >
+      <SettingsSection title="Akselerasi">
+        <SettingRow label="Mode eksekusi ONNX">
           <SegmentedControl
             options={[
               { value: 'auto', label: 'Otomatis (GPU)' },
@@ -964,10 +919,7 @@ export function EngineTab({
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection
-        title="Kelola model"
-        description="Daftar model AI lokal untuk deteksi, OCR, dan inpainting."
-      >
+      <SettingsSection title="Kelola model">
         <div className="ys-model-list" role="list" aria-label="Daftar model AI lokal">
           {MANAGEABLE_MODELS.map(spec => {
             const installed = isModelInstalled(spec);
@@ -1053,7 +1005,6 @@ export function FontsTab({
     <>
       <SettingsSection
         title="Font utama"
-        description="Pilih font bawaan untuk balon baru dan uji tampilannya secara langsung."
         headerAction={
           <>
             <span className="ys-mono" style={{ fontSize: 'var(--ys-fs-help)', color: 'var(--ys-text-secondary)' }}>
@@ -1113,9 +1064,6 @@ export function FontsTab({
                 placeholder="Ketik dialog komik..."
                 onChange={event => setPreviewText(event.target.value)}
               />
-              <span className="ys-setting-desc">
-                Ketik contoh dialog untuk melihat keterbacaan di dalam balon bicara.
-              </span>
             </div>
           </div>
 
@@ -1152,10 +1100,7 @@ export function FontsTab({
         </div>
       </SettingsSection>
 
-      <SettingsSection
-        title="Preset tipografi"
-        description="Pilih slot preset 1 hingga 5 untuk penggantian font cepat di panel tipografi."
-      >
+      <SettingsSection title="Preset tipografi">
         <div className="ys-preset-grid" role="radiogroup" aria-label="Preset tipografi 1 sampai 5">
           {([1, 2, 3, 4, 5] as const).map(slot => {
             const active = presetSlot === slot;
@@ -1216,14 +1161,8 @@ export function GeneralExportTab({
 
   return (
     <>
-      <SettingsSection
-        title="Ekspor"
-        description="Atur format keluaran utama dan lokasi penyimpanan hasil ekspor."
-      >
-        <SettingRow
-          label="Format ekspor default"
-          description={EXPORT_FORMAT_DESCRIPTIONS[appearance.defaultExportFormat]}
-        >
+      <SettingsSection title="Ekspor">
+        <SettingRow label="Format ekspor default">
           <SegmentedControl
             options={[
               { value: 'cbz', label: 'CBZ' },
@@ -1237,10 +1176,7 @@ export function GeneralExportTab({
           />
         </SettingRow>
 
-        <SettingRow
-          label="Folder tujuan"
-          description="Folder bawaan tempat berkas hasil ekspor disimpan."
-        >
+        <SettingRow label="Folder tujuan">
           <div className="ys-folder-box">
             <span className="ys-path-chip" title={appearance.exportFolder}>
               {truncatePathMiddle(appearance.exportFolder, 32)}
@@ -1252,14 +1188,8 @@ export function GeneralExportTab({
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection
-        title="Aplikasi"
-        description="Pengaturan bahasa antarmuka dan penyimpanan otomatis proyek."
-      >
-        <SettingRow
-          label="Bahasa antarmuka"
-          description="Bahasa yang digunakan pada menu dan dialog aplikasi."
-        >
+      <SettingsSection title="Aplikasi">
+        <SettingRow label="Bahasa antarmuka">
           <Select
             options={UI_LANGUAGE_OPTIONS}
             value={appearance.uiLanguage}
@@ -1268,10 +1198,7 @@ export function GeneralExportTab({
           />
         </SettingRow>
 
-        <SettingRow
-          label="Simpan otomatis proyek (.yui)"
-          description="Menyimpan progres proyek secara berkala untuk mencegah kehilangan pekerjaan."
-        >
+        <SettingRow label="Simpan otomatis proyek (.yui)">
           <Select
             options={autoSaveOptions}
             value={activeAutoSave}
@@ -1313,14 +1240,8 @@ export function AdvancedTab({
 
   return (
     <>
-      <SettingsSection
-        title="Editor"
-        description="Pengaturan bantuan penataan teks dan pintasan keyboard kanvas."
-      >
-        <SettingRow
-          label="Auto-Fit default"
-          description="Sesuaikan ukuran teks otomatis agar pas di balon"
-        >
+      <SettingsSection title="Editor">
+        <SettingRow label="Auto-Fit default">
           <Switch
             checked={autoFitDefault}
             onChange={onAutoFitChange}
@@ -1329,24 +1250,15 @@ export function AdvancedTab({
           />
         </SettingRow>
 
-        <SettingRow
-          label="Pintasan keyboard"
-          description="Sesuaikan kombinasi tombol cepat untuk alat studio dan navigasi."
-        >
+        <SettingRow label="Pintasan keyboard">
           <Button variant="secondary" onClick={onOpenShortcuts}>
             Atur
           </Button>
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection
-        title="Penyimpanan"
-        description="Kelola berkas cache sementara yang disimpan oleh YuchiVers."
-      >
-        <SettingRow
-          label="Cache lokal"
-          description="Berkas impor sementara dan salinan pemulihan sesi. Proyek .yui Anda tidak terpengaruh."
-        >
+      <SettingsSection title="Penyimpanan">
+        <SettingRow label="Cache lokal">
           <div className="ys-inline-control-pair">
             <span className="ys-mono" style={{ fontSize: 'var(--ys-fs-help)', color: 'var(--ys-text-secondary)' }}>
               {cacheInfo ? formatCacheBytes(totalBytes) : '—'}
@@ -1425,10 +1337,7 @@ export function AboutTab({
         </div>
       </div>
 
-      <SettingsSection
-        title="Riwayat perubahan"
-        description="Catatan pembaruan resmi per versi YuchiVers."
-      >
+      <SettingsSection title="Riwayat perubahan">
         <div className="ys-changelog-list">
           {APP_CHANGELOG_GROUPED.map((rel, idx) => {
             const isOpen = Boolean(openVersions[rel.version]);

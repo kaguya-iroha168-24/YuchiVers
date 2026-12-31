@@ -1364,7 +1364,6 @@ export function PreferencesDialog(props: {
           <header className="ys-set-header">
             <div className="ys-set-header-copy">
               <h3 className="ys-set-header-title">{activeNavMeta.label}</h3>
-              <p className="ys-set-header-subtitle">{activeNavMeta.subtitle}</p>
             </div>
             <Button
               variant="ghost"
