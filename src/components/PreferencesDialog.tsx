@@ -819,17 +819,17 @@ export function PreferencesDialog(props: {
     };
     const isAvailable = (name: string) =>
       availableFonts.some(f => f.toLowerCase() === name.trim().toLowerCase());
-    const fallbacks = [
-      ...availableFonts,
-      'Segoe UI',
-      'Arial',
-    ];
+    const fallbacks = [...availableFonts, 'Segoe UI', 'Arial'];
+    const slots = [1, 2, 3, 4, 5] as const;
     const used = new Set<string>();
-    const pickFallback = (preferred: string, slotIdx: number): string => {
-      if (isAvailable(preferred)) {
-        used.add(preferred.toLowerCase());
-        return preferred;
+    // Reserve already-installed preset fonts first so fallback slots never duplicate them
+    for (const s of slots) {
+      if (isAvailable(raw[s])) {
+        used.add(raw[s].trim().toLowerCase());
       }
+    }
+    const pickFallback = (preferred: string, slotIdx: number): string => {
+      if (isAvailable(preferred)) return preferred;
       const nextDistinct = fallbacks.find(f => !used.has(f.toLowerCase()));
       const chosen = nextDistinct ?? fallbacks[slotIdx % fallbacks.length] ?? 'Segoe UI';
       used.add(chosen.toLowerCase());
