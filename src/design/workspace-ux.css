@@ -815,10 +815,82 @@
   color: #8A8A98;
 }
 
+/* ---------- 9. Silky-Smooth Tab, Stage, Inspector & Disclosure Transitions ---------- */
+
+@keyframes yw-pane-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes yw-disclosure-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.yw-tab-pane {
+  animation: yw-pane-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
+}
+
+.yw-stage-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  gap: inherit;
+  animation: yw-pane-enter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
+}
+
+.yw-disclosure-reveal {
+  animation: yw-disclosure-enter 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.hf-segmented-btn {
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 160ms ease,
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.hf-disclosure-header {
+  transition: background-color 160ms ease, color 160ms ease !important;
+}
+
+.hf-disclosure-chevron {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hf-preset-btn,
+.hf-typo-fmt-btn,
+.hf-typo-vert-btn {
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .yw-tab-pane,
+  .yw-stage-pane,
+  .yw-disclosure-reveal {
+    animation: none !important;
+  }
   .yw-tool-btn,
   .yw-tool-btn::before,
   .yw-bar-btn,
+  .hf-segmented-btn,
+  .hf-disclosure-header,
+  .hf-disclosure-chevron,
   .hf-topbar .hf-stage-switcher .hf-segmented-btn {
     transition-duration: 0.01ms !important;
   }

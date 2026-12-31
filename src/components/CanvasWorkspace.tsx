@@ -805,11 +805,16 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                   ? (item.maskSource === 'screentone_contour' ? 'TONE' : 'MASK')
                   : 'BOX';
                 const gapRounded = Number(Number(item.gapPx ?? 0).toFixed(1));
+                const isPreviewOnly = item.category === 'preview';
                 const statusLabel = item.pixelCheckPassed && !item.overflow ? 'OK' : 'OVF';
-                const catTag = item.category && item.category !== 'normal' ? ` · ${item.category}` : '';
+                const catTag = item.category && item.category !== 'normal' && !isPreviewOnly ? ` · ${item.category}` : '';
                 const ratioTag = item.ratio !== null ? ` · r${item.ratio.toFixed(1)}` : '';
-                const compactLabel = `${modeLabel} ${Math.round(item.effectiveSize)}px · g${gapRounded}${catTag}${ratioTag} · ${statusLabel}`;
-                const fullDetail = `${modeLabel} · font ${Math.round(item.effectiveSize)}px · gap ${gapRounded}px · ${item.category} · ratio ${item.ratio !== null ? item.ratio.toFixed(2) : '—'} · ${statusLabel}`;
+                const compactLabel = isPreviewOnly
+                  ? `${modeLabel} · g${gapRounded}`
+                  : `${modeLabel} ${Math.round(item.effectiveSize)}px · g${gapRounded}${catTag}${ratioTag} · ${statusLabel}`;
+                const fullDetail = isPreviewOnly
+                  ? `${modeLabel} (belum diterjemahkan) · safe gap ${gapRounded}px`
+                  : `${modeLabel} · font ${Math.round(item.effectiveSize)}px · gap ${gapRounded}px · ${item.category} · ratio ${item.ratio !== null ? item.ratio.toFixed(2) : '—'} · ${statusLabel}`;
                 return (
                 <div
                   key={item.id}
@@ -819,8 +824,8 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                     left: offset.x + item.rect[0] * scale,
                     top: Math.max(4, offset.y + item.rect[1] * scale - 18),
                     background: item.overflow ? 'rgba(180, 28, 28, 0.92)' : 'rgba(14, 20, 30, 0.88)',
-                    color: item.overflow ? '#FFE4E4' : '#7BF2FF',
-                    border: `1px solid ${item.overflow ? '#FF5A5F' : 'rgba(0, 212, 255, 0.72)'}`,
+                    color: item.overflow ? '#FFE4E4' : isPreviewOnly ? '#A5F3FC' : '#7BF2FF',
+                    border: `1px solid ${item.overflow ? '#FF5A5F' : isPreviewOnly ? 'rgba(56, 189, 248, 0.58)' : 'rgba(0, 212, 255, 0.72)'}`,
                     borderRadius: 4,
                     padding: '1px 5px',
                     fontSize: 10,

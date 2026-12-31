@@ -551,7 +551,8 @@ export function ChapterNavigator({
       )}
 
       <div
-        className="chapter-pages hf-rail-list"
+        key={viewMode}
+        className="chapter-pages hf-rail-list yw-tab-pane"
         onScroll={() => { if (contextMenu) setContextMenu(null); }}
       >
         {filteredPages.length === 0 ? (

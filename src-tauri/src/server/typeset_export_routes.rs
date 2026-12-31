@@ -717,6 +717,10 @@ pub(crate) async fn typography_debug_overlay(
             }
         }
 
+        let mut covered_bubbles = std::collections::HashSet::<String>::new();
+        let std_sz_page = effective_standard_font_size(page);
+        let gap_ratio_page = effective_mask_gap_ratio(page);
+
         for dlg in &page.dialogues {
             if !dlg.visible || dlg.text.trim().is_empty() {
                 continue;
@@ -737,9 +741,7 @@ pub(crate) async fn typography_debug_overlay(
             let respect_cap = dlg.auto_fit
                 && dlg.manual_box != Some(true)
                 && (dlg.bubble_id.is_some() || dlg.source_region_id.is_some());
-            let std_sz = effective_standard_font_size(page);
-            let gap_ratio = effective_mask_gap_ratio(page);
-            let req_size = if respect_cap { std_sz } else { dlg.size };
+            let req_size = if respect_cap { std_sz_page } else { dlg.size };
             let line_spacing = dlg
                 .style
                 .as_ref()
@@ -764,7 +766,7 @@ pub(crate) async fn typography_debug_overlay(
                 rotation: dlg.style.as_ref().and_then(|s| s.rotation).unwrap_or(0.0),
                 bubble_mask: mask_opt.clone(),
                 respect_requested_cap: respect_cap,
-                gap_ratio,
+                gap_ratio: gap_ratio_page,
                 allow_hyphenation: true,
                 vertical_text: dlg
                     .style
@@ -785,6 +787,10 @@ pub(crate) async fn typography_debug_overlay(
             ) else {
                 continue;
             };
+
+            if let Some(ref bid) = dlg.bubble_id {
+                covered_bubbles.insert(bid.clone());
+            }
 
             if let Some(ref m) = mask_opt {
                 if m.is_contour() {
@@ -826,6 +832,61 @@ pub(crate) async fn typography_debug_overlay(
                 "usedHyphenation": metrics.used_hyphenation,
                 "opticalCenter": metrics.optical_center,
                 "category": "normal",
+                "ratio": null
+            }));
+        }
+
+        // Also render debug contours & safe zones for all detected bubbles that do not yet have
+        // translated text, so Debug Mode works immediately after Clean on pages with any bubble count.
+        let preview_gap_px = ((std_sz_page * gap_ratio_page).max(1.0) * 10.0).round() / 10.0;
+        for (bid, brect, bkind) in &bubble_ids_rects {
+            if covered_bubbles.contains(bid) {
+                continue;
+            }
+            let mask_opt = page.bubble_masks.get(bid);
+            let is_contour = mask_opt.map(|m| m.is_contour()).unwrap_or(false);
+            if let Some(m) = mask_opt {
+                if is_contour {
+                    m.draw_debug_contours(
+                        &mut debug_canvas,
+                        preview_gap_px,
+                        [0, 212, 255, 185], // cyan = body_mask
+                        [57, 255, 20, 195], // lime = safe text area
+                    );
+                }
+            }
+            let cx = brect[0] + brect[2] / 2;
+            let cy = brect[1] + brect[3] / 2;
+            for d in -4..=4 {
+                if cx + d >= 0 && cx + d < pw as i32 && cy >= 0 && cy < ph as i32 {
+                    debug_canvas.put_pixel((cx + d) as u32, cy as u32, Rgba([255, 176, 32, 210]));
+                }
+                if cy + d >= 0 && cy + d < ph as i32 && cx >= 0 && cx < pw as i32 {
+                    debug_canvas.put_pixel(cx as u32, (cy + d) as u32, Rgba([255, 176, 32, 210]));
+                }
+            }
+            let mask_source = if is_contour {
+                mask_opt
+                    .map(|m| m.mask_source.clone())
+                    .unwrap_or_else(|| "contour".to_string())
+            } else if bkind.eq_ignore_ascii_case("Free Text") {
+                "free_text".to_string()
+            } else {
+                "fallback_rect".to_string()
+            };
+            items.push(json!({
+                "id": format!("bubble-debug-{}", bid),
+                "bubbleId": bid,
+                "rect": brect,
+                "mode": if is_contour { "mask" } else { "manual_box" },
+                "maskSource": mask_source,
+                "effectiveSize": std_sz_page,
+                "gapPx": preview_gap_px,
+                "overflow": false,
+                "pixelCheckPassed": true,
+                "usedHyphenation": false,
+                "opticalCenter": [cx as f32, cy as f32],
+                "category": "preview",
                 "ratio": null
             }));
         }

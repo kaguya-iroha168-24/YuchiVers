@@ -352,7 +352,7 @@ export function QuickExportDialog({
         </div>
 
         {/* Tab Content */}
-        <div className="p-4 pt-3 flex flex-col gap-3.5 overflow-y-auto overscroll-contain min-h-0">
+        <div key={exportTab} className="p-4 pt-3 flex flex-col gap-3.5 overflow-y-auto overscroll-contain min-h-0 yw-tab-pane">
           {typographyNotice}
 
           {exportTab === 'quick' && (

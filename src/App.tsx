@@ -2018,7 +2018,7 @@ export default function App() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [showDebugOverlay, api, document?.pageId, document?.revision, typographyLive.layers]);
+  }, [showDebugOverlay, api, document?.pageId, document?.revision, document?.bubbles?.length, typographyLive.layers]);
 
   // Cross-page QA overflow scan across ALL pages in the chapter (cached per page revision in Rust)
   const chapterPagesKey = state.chapter?.pages?.map(p => `${p.id}:${p.revision}`).join('|') ?? '';
@@ -3520,6 +3520,7 @@ export default function App() {
             {document && !rightCollapsed && !zenHidden && (
               <div className="right-dock-container hf-inspector-dock" inert={Boolean(pendingPageId)} style={{ width: rightWidth }}>
                 <InspectorDock document={document} selected={selected} onSelect={selectFromScript} tab="Script" onTab={() => {}} onCollapse={() => setRightCollapsed(true)}>
+                  <div key={stage} className="yw-stage-pane">
                   {stage === 'clean' ? (
                     <CleanInspector
                       healEngineMode={healEngineMode}
@@ -3769,6 +3770,7 @@ export default function App() {
                       />
                     </>
                   )}
+                  </div>
                 </InspectorDock>
                 <DockResizeHandle side="right" width={rightWidth} minimum={288} maximum={340} onResize={setRightWidth} />
               </div>

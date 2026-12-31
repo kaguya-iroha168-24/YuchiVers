@@ -437,7 +437,7 @@ export function HfDisclosureCard({
           <ChevronRight size={15} strokeWidth={1.5} className="hf-disclosure-chevron" aria-hidden="true" />
         )}
       </button>
-      {open && <div className="hf-disclosure-body">{children}</div>}
+      {open && <div className="hf-disclosure-body yw-disclosure-reveal">{children}</div>}
     </div>
   );
 }

@@ -514,8 +514,8 @@ export function TypographyControls({
 
       {tab === 'style' ? (
         <div
-          key={selectedText?.id ?? (canDraftNew ? 'drafting-bubble' : 'no-dialogue')}
-          className={`hf-typo-body ${disabled ? 'is-idle' : ''}`}
+          key="typo-tab-style"
+          className={`hf-typo-body yw-tab-pane ${disabled ? 'is-idle' : ''}`}
           aria-disabled={disabled}
         >
           {fontError && (
@@ -867,7 +867,7 @@ export function TypographyControls({
           )}
         </div>
       ) : (
-        <div className="hf-inspector-scroll">
+        <div key="typo-tab-layers" className="hf-inspector-scroll yw-tab-pane">
           {layersNode ? (
             layersNode
           ) : allDialogues.length > 0 ? (

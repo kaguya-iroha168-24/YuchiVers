@@ -552,7 +552,7 @@ export function QALightbox({
   const inspectedApproved = Boolean(inspectedSummary?.approved || inspectedPage?.approved);
 
   return (
-    <section className="hf-qa-lightbox" aria-label="QA Lightbox">
+    <section className="hf-qa-lightbox yw-tab-pane" aria-label="QA Lightbox">
       <div className="hf-qa-header">
         <div className="hf-qa-header-left">
           <h1 className="hf-qa-title">QA Lightbox</h1>
