@@ -156,28 +156,90 @@ const NAV_ITEMS: ReadonlyArray<{
   },
 ];
 
-const DEFAULT_FONTS = [
-  'CC Wild Words',
+const CANDIDATE_FONTS = [
   'Komika Text Kaps',
   'Komika Text Tight',
   'CCMeanwhile',
+  'Architects Daughter',
+  'Shadows Into Light',
+  'Cormorant Garamond',
+  'CC Wild Words',
   'Anime Ace',
   'Bangers',
   'Manga Temple',
   'Comic Neue',
-  'Architects Daughter',
-  'Noto Sans JP',
+  'Comic Sans MS',
+  'Cambria Math',
   'Segoe UI',
   'Arial',
 ] as const;
 
+const SYSTEM_ALWAYS_AVAILABLE_FONTS = new Set([
+  'segoe ui',
+  'arial',
+  'comic sans ms',
+  'cambria math',
+  'georgia',
+]);
+
 const DEFAULT_PRESET_FONTS: Record<1 | 2 | 3 | 4 | 5, string> = {
-  1: 'CC Wild Words',
-  2: 'Komika Text Kaps',
+  1: 'Komika Text Kaps',
+  2: 'Komika Text Tight',
   3: 'CCMeanwhile',
-  4: 'Anime Ace',
-  5: 'Bangers',
+  4: 'Architects Daughter',
+  5: 'Shadows Into Light',
 };
+
+const fontAvailabilityCache = new Map<string, boolean>();
+
+function isFontAvailableInRuntime(family: string): boolean {
+  const clean = family.trim();
+  if (!clean) return false;
+  const key = clean.toLowerCase();
+  if (SYSTEM_ALWAYS_AVAILABLE_FONTS.has(key)) return true;
+  if (fontAvailabilityCache.has(key)) return fontAvailabilityCache.get(key)!;
+
+  if (typeof window === 'undefined' || typeof window.document === 'undefined') {
+    return true;
+  }
+
+  try {
+    // Check dynamically loaded FontFace entries first (e.g. via "Tambah font")
+    if (window.document.fonts) {
+      for (const face of window.document.fonts) {
+        if (face.status === 'loaded' && face.family.replace(/^['"]|['"]$/g, '').toLowerCase() === key) {
+          fontAvailabilityCache.set(key, true);
+          return true;
+        }
+      }
+    }
+
+    const canvas = window.document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+
+    const testText = 'mmmmmmmmmmlliWMQ0123456789The quick brown fox';
+    const baseFamilies = ['monospace', 'serif', 'sans-serif'] as const;
+    const escaped = clean.replace(/"/g, '\\"');
+    let detected = false;
+
+    for (const base of baseFamilies) {
+      ctx.font = `72px ${base}`;
+      const baseWidth = ctx.measureText(testText).width;
+      ctx.font = `72px "${escaped}", ${base}`;
+      const testWidth = ctx.measureText(testText).width;
+      if (Math.abs(testWidth - baseWidth) > 0.5) {
+        detected = true;
+        break;
+      }
+    }
+
+    fontAvailabilityCache.set(key, detected);
+    return detected;
+  } catch {
+    return false;
+  }
+}
 
 const DEFAULT_SAMPLE_LINE = 'みんなの驚きで土砂降りになった';
 
@@ -256,7 +318,7 @@ function buildNormalizedDraft(detectionMode: DetectionMode): AtelierSettings {
     autoSaveIntervalSec: 180 as const,
   };
   const defaultTypography = defaults.typography ?? {
-    defaultFont: 'CC Wild Words',
+    defaultFont: 'Komika Text Kaps',
     defaultPresetSlot: 1 as const,
     autoFitDefault: true,
     defaultFontSize: 22,
@@ -719,27 +781,68 @@ export function PreferencesDialog(props: {
 
   const availableFonts = useMemo(() => {
     const merged: string[] = [];
-    const pushUnique = (name: string | undefined) => {
+    const customSet = new Set((draft.typography.customFonts ?? []).map(f => f.trim().toLowerCase()));
+    const catalogSet = new Set(catalogFonts.map(f => f.trim().toLowerCase()));
+    const isInstalled = (name: string) => {
+      const lower = name.trim().toLowerCase();
+      return customSet.has(lower) || catalogSet.has(lower) || isFontAvailableInRuntime(name);
+    };
+    const pushUnique = (name: string | undefined, requireInstalled: boolean) => {
       const clean = (name || '').trim();
       if (!clean) return;
+      if (requireInstalled && !isInstalled(clean)) return;
       if (!merged.some(item => item.toLowerCase() === clean.toLowerCase())) {
         merged.push(clean);
       }
     };
-    pushUnique(draft.typography.defaultFont);
-    for (const f of draft.typography.customFonts ?? []) pushUnique(f);
-    for (const f of catalogFonts) pushUnique(f);
-    for (const f of DEFAULT_FONTS) pushUnique(f);
+    for (const f of draft.typography.customFonts ?? []) pushUnique(f, false);
+    for (const f of catalogFonts) pushUnique(f, false);
+    for (const f of CANDIDATE_FONTS) pushUnique(f, true);
+    if (merged.length === 0) {
+      merged.push('Segoe UI', 'Arial');
+    }
     return merged;
-  }, [draft.typography.defaultFont, draft.typography.customFonts, catalogFonts]);
+  }, [draft.typography.customFonts, catalogFonts]);
 
-  const presetFontsMap = useMemo<Record<1 | 2 | 3 | 4 | 5, string>>(
-    () => ({
+  const effectiveDefaultFont = useMemo(() => {
+    const saved = draft.typography.defaultFont?.trim();
+    if (saved && availableFonts.some(f => f.toLowerCase() === saved.toLowerCase())) {
+      return saved;
+    }
+    return availableFonts[0] ?? 'Segoe UI';
+  }, [draft.typography.defaultFont, availableFonts]);
+
+  const presetFontsMap = useMemo<Record<1 | 2 | 3 | 4 | 5, string>>(() => {
+    const raw: Record<1 | 2 | 3 | 4 | 5, string> = {
       ...DEFAULT_PRESET_FONTS,
       ...(draft.typography.presetFonts ?? {}),
-    }),
-    [draft.typography.presetFonts],
-  );
+    };
+    const isAvailable = (name: string) =>
+      availableFonts.some(f => f.toLowerCase() === name.trim().toLowerCase());
+    const fallbacks = [
+      ...availableFonts,
+      'Segoe UI',
+      'Arial',
+    ];
+    const used = new Set<string>();
+    const pickFallback = (preferred: string, slotIdx: number): string => {
+      if (isAvailable(preferred)) {
+        used.add(preferred.toLowerCase());
+        return preferred;
+      }
+      const nextDistinct = fallbacks.find(f => !used.has(f.toLowerCase()));
+      const chosen = nextDistinct ?? fallbacks[slotIdx % fallbacks.length] ?? 'Segoe UI';
+      used.add(chosen.toLowerCase());
+      return chosen;
+    };
+    return {
+      1: pickFallback(raw[1], 0),
+      2: pickFallback(raw[2], 1),
+      3: pickFallback(raw[3], 2),
+      4: pickFallback(raw[4], 3),
+      5: pickFallback(raw[5], 4),
+    };
+  }, [draft.typography.presetFonts, availableFonts]);
 
   const dirtyCount = useMemo(
     () => countSettingsDiff(baseline, draft, hasUnsavedKeyInput, extraInstalledModels.length),
@@ -880,6 +983,7 @@ export function PreferencesDialog(props: {
           const face = new FontFace(family, buffer);
           const loaded = await face.load();
           window.document.fonts.add(loaded);
+          fontAvailabilityCache.set(family.toLowerCase(), true);
         }
       } catch {
         // Keep font entry selectable even if browser preview loading fails
@@ -1503,7 +1607,7 @@ export function PreferencesDialog(props: {
               className="ys-set-panel"
             >
               <FontsTab
-                defaultFont={draft.typography.defaultFont}
+                defaultFont={effectiveDefaultFont}
                 availableFonts={availableFonts}
                 presetSlot={draft.typography.defaultPresetSlot}
                 presetFontsMap={presetFontsMap}

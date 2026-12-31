@@ -30,7 +30,7 @@ import {
   RotateCcw,
   Save,
   Scan,
-  Settings2,
+  Settings,
   Sparkles,
   SplitSquareHorizontal,
   Trash2,
@@ -3075,7 +3075,7 @@ export default function App() {
         group: 'View & Typography',
         title: 'Open Settings & Engine Preferences',
         shortcut: 'Ctrl+,',
-        icon: <Settings2 size={16} strokeWidth={1.5} />,
+        icon: <Settings size={16} strokeWidth={1.5} aria-hidden="true" />,
         run: () => setSettings({ section: 'translation' }),
       },
     ];

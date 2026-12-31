@@ -18,7 +18,7 @@ import {
   Redo2,
   Save,
   Search,
-  Settings2,
+  Settings,
   Type,
   Undo2,
 } from 'lucide-react';
@@ -383,7 +383,7 @@ export function StudioHeader(props: {
         </HfButton>
 
         <ChromeButton label="Settings (Ctrl+,)" onClick={props.onSettings}>
-          <Settings2 size={16} strokeWidth={1.5} />
+          <Settings size={16} strokeWidth={1.5} aria-hidden="true" />
         </ChromeButton>
       </div>
     </header>
