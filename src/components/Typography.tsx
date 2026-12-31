@@ -8,7 +8,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Italic,
-  SlidersHorizontal,
 } from 'lucide-react';
 import type { Api, Dialogue, DialogueStyle, FontEntry, LayerPatch, TypographyRender } from '../api';
 import { FontBrowser } from './FontBrowser';
@@ -21,12 +20,8 @@ import {
 } from '../ui/typography';
 import { TextRegionOverlay } from './TextRegionOverlay';
 import {
-  HfColorSwatch,
-  HfDisclosureCard,
   HfScrubber,
   HfSegmented,
-  HfToggle,
-  HfToggleSwatch,
 } from './ui/HyperFlowControls';
 
 export interface TypographyPreset {
@@ -229,8 +224,6 @@ export function TypographyControls({
   allDialogues = [],
   onSelectDialogue,
   overflowAlert,
-  advancedOpen: controlledAdvancedOpen,
-  onAdvancedOpenChange,
   activePresetSlot,
   onApplyPreset,
   layersNode,
@@ -280,7 +273,6 @@ export function TypographyControls({
   const [fonts, setFonts] = useState<FontEntry[]>([]);
   const [fontError, setFontError] = useState('');
   const [tab, setTab] = useState<'style' | 'layers'>('style');
-  const [internalAdvancedOpen, setInternalAdvancedOpen] = useState(false);
   const [internalPreset, setInternalPreset] = useState<number>(1);
   const defaultStdSize = pageWidth ? Math.max(14, Math.min(64, Math.round(pageWidth * 0.024))) : 24;
   const resolvedStdSize = standardFontSize ?? defaultStdSize;
@@ -302,12 +294,6 @@ export function TypographyControls({
   const queuedPatchRef = useRef<Partial<Dialogue> | null>(null);
   const anchorRef = useRef(draftAnchorKey);
   anchorRef.current = draftAnchorKey;
-
-  const isAdvancedOpen = controlledAdvancedOpen !== undefined ? controlledAdvancedOpen : internalAdvancedOpen;
-  const setAdvancedOpen = (next: boolean) => {
-    if (onAdvancedOpenChange) onAdvancedOpenChange(next);
-    else setInternalAdvancedOpen(next);
-  };
 
   useEffect(() => {
     ensuringPromiseRef.current = null;
@@ -470,61 +456,54 @@ export function TypographyControls({
   const strokeWidthVal = Number(style.stroke_width ?? 0);
   const lineHeightVal = Number(style.line_height ?? 1.18);
   const trackingVal = Number(style.letter_spacing ?? 0);
+  const currentRot = Math.round(style.rotation ?? 0);
   const haloEnabled = strokeWidthVal > 0;
   const shownPreset = activePresetSlot ?? internalPreset;
+  const textColorHex = (text.color || '#111216').toUpperCase();
+  const strokeColorHex = (style.stroke_color || '#FFFFFF').toUpperCase();
 
   return (
     <div
-      className="typography-properties"
+      className="typography-properties hf-typo-panel"
       data-typography-inspector="true"
-      style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%', minHeight: 0 }}
     >
-      {/* Header: Typography + Mono #03 + ‹ › Stepper */}
-      <div className="hf-inspector-head">
+      {/* Header: Typography + Active Bubble Pill + ‹ › Stepper */}
+      <div className="hf-inspector-head hf-typo-head">
         <h2 className="hf-inspector-title">Typography</h2>
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-          <span
-            style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: 11,
-              fontWeight: 500,
-              color: 'var(--text-secondary)',
-              paddingRight: 4,
-            }}
-          >
-            {activeBadge}
+        <div className="hf-typo-nav">
+          <span className={`hf-typo-badge ${effectiveTarget ? 'is-selected' : ''}`}>
+            {effectiveTarget ? activeBadge : 'Pilih bubble'}
           </span>
           <button
             type="button"
-            className="hf-icon-btn"
-            style={{ width: 26, height: 26, minWidth: 26, minHeight: 26 }}
+            className="hf-typo-step-btn"
             disabled={!onPrevBubble}
             onClick={onPrevBubble}
             aria-label="Previous bubble"
             title="Previous bubble (Shift+Tab)"
           >
-            <ChevronLeft size={14} strokeWidth={1.5} />
+            <ChevronLeft size={14} strokeWidth={1.75} />
           </button>
           <button
             type="button"
-            className="hf-icon-btn"
-            style={{ width: 26, height: 26, minWidth: 26, minHeight: 26 }}
+            className="hf-typo-step-btn"
             disabled={!onNextBubble}
             onClick={onNextBubble}
             aria-label="Next bubble"
             title="Next bubble (Tab)"
           >
-            <ChevronRight size={14} strokeWidth={1.5} />
+            <ChevronRight size={14} strokeWidth={1.75} />
           </button>
         </div>
       </div>
 
       {/* Compact Box Tools (Sort RTL / Reorder / Merge / Split / + / Del) */}
-      {bubbleHeader}
+      {bubbleHeader && <div className="hf-typo-boxbar">{bubbleHeader}</div>}
 
-      {/* Neutral Style | Layers Tabs (32px) */}
+      {/* Style | Layers Tabs */}
       <HfSegmented<'style' | 'layers'>
         value={tab}
+        compact
         ariaLabel="Typography inspector view"
         options={[
           { value: 'style', label: 'Style' },
@@ -534,20 +513,19 @@ export function TypographyControls({
       />
 
       {tab === 'style' ? (
-        <>
+        <div
+          key={selectedText?.id ?? (canDraftNew ? 'drafting-bubble' : 'no-dialogue')}
+          className={`hf-typo-body ${disabled ? 'is-idle' : ''}`}
+          aria-disabled={disabled}
+        >
           {fontError && (
             <p role="alert" className="warning-note m-0" style={{ fontSize: 11 }}>
               {fontError}
             </p>
           )}
 
-          {/* Core 6 Style Controls (Fixed position — 0px shift when Advanced opens!) */}
-          <div
-            key={selectedText?.id ?? (canDraftNew ? 'drafting-bubble' : 'no-dialogue')}
-            className="hf-inspector-section"
-            aria-disabled={disabled}
-          >
-            {/* 1. Font */}
+          {/* GROUP 1 — FONT, PRESETS & FORMAT (Chisa-style compact rows) */}
+          <div className="hf-typo-group">
             <div className="hf-font-field">
               <FontBrowser
                 fonts={catalogWithStandard}
@@ -557,92 +535,290 @@ export function TypographyControls({
               />
             </div>
 
-            {/* 2. Presets 1–5 (Alt+1..5) */}
-            <div className="hf-preset-bar" role="group" aria-label="Typography presets">
-              {TYPOGRAPHY_PRESETS.map(p => (
-                <button
-                  key={p.slot}
-                  type="button"
-                  disabled={disabled}
-                  className={`hf-preset-btn ${shownPreset === p.slot ? 'is-active' : ''}`}
-                  title={`Preset ${p.slot}: ${p.name} (Alt+${p.slot})`}
-                  aria-pressed={shownPreset === p.slot}
-                  onClick={() => handlePresetClick(p.slot)}
-                >
-                  {p.slot}
-                </button>
-              ))}
+            {/* Inline Presets 1–5 */}
+            <div className="hf-typo-preset-row">
+              <span className="hf-typo-inline-lbl">Preset</span>
+              <div className="hf-preset-bar" role="group" aria-label="Typography presets">
+                {TYPOGRAPHY_PRESETS.map(p => (
+                  <button
+                    key={p.slot}
+                    type="button"
+                    disabled={disabled}
+                    className={`hf-preset-btn ${shownPreset === p.slot ? 'is-active' : ''}`}
+                    title={`Preset ${p.slot}: ${p.name} (Alt+${p.slot})`}
+                    aria-pressed={shownPreset === p.slot}
+                    onClick={() => handlePresetClick(p.slot)}
+                  >
+                    {p.slot}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {/* 3. Size Scrubber (32px, neutral) */}
-            <HfScrubber
-              label="Size"
-              value={displayedSize}
-              min={8}
-              max={120}
-              step={1}
-              unit="px"
-              disabled={disabled}
-              onChange={val => change(manualFontSizePatch(text, val))}
-              onCommit={commit}
-            />
+            {/* Unified Format Strip: B · I | Left · Center · Right | Tategaki */}
+            <div className="hf-typo-format-strip">
+              <div className="hf-typo-btn-cluster" role="group" aria-label="Text emphasis">
+                <button
+                  type="button"
+                  aria-label="Bold text"
+                  aria-pressed={text.weight >= 600}
+                  disabled={disabled || (!supportsBold && text.weight < 600)}
+                  title={supportsBold ? 'Bold' : 'Bold tidak tersedia pada font ini'}
+                  className={`hf-typo-fmt-btn ${text.weight >= 600 ? 'is-active' : ''}`}
+                  onClick={() => change({ weight: text.weight >= 600 ? 400 : 700 }, true)}
+                >
+                  <Bold size={13} strokeWidth={2.2} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Italic text"
+                  aria-pressed={Boolean(style.italic)}
+                  disabled={disabled}
+                  title="Italic"
+                  className={`hf-typo-fmt-btn ${style.italic ? 'is-active' : ''}`}
+                  onClick={() => changeStyle({ italic: !style.italic }, true)}
+                >
+                  <Italic size={13} strokeWidth={2.1} aria-hidden="true" />
+                </button>
+              </div>
 
-            {/* 4. Leading Scrubber (32px, neutral) */}
-            <HfScrubber
-              label="Leading"
-              value={lineHeightVal}
-              min={0.85}
-              max={2.0}
-              step={0.02}
-              formatValue={v => v.toFixed(2)}
-              disabled={disabled}
-              onChange={val => changeStyle({ line_height: val })}
-              onCommit={commit}
-            />
+              <span className="hf-typo-vdiv" aria-hidden="true" />
 
-            {/* 5. Alignment (3-segment neutral) */}
-            <HfSegmented<'left' | 'center' | 'right'>
-              value={text.alignment}
-              ariaLabel="Text alignment"
-              disabled={disabled}
-              options={[
-                { value: 'left', label: <AlignLeft size={15} strokeWidth={1.5} aria-hidden="true" />, title: 'Align left' },
-                { value: 'center', label: <AlignCenter size={15} strokeWidth={1.5} aria-hidden="true" />, title: 'Align center' },
-                { value: 'right', label: <AlignRight size={15} strokeWidth={1.5} aria-hidden="true" />, title: 'Align right' },
-              ]}
-              onChange={alignment => change({ alignment }, true)}
-            />
+              <div className="hf-typo-btn-cluster is-grow" role="group" aria-label="Text alignment">
+                {(
+                  [
+                    { value: 'left', icon: <AlignLeft size={14} strokeWidth={1.75} aria-hidden="true" />, title: 'Rata kiri' },
+                    { value: 'center', icon: <AlignCenter size={14} strokeWidth={1.75} aria-hidden="true" />, title: 'Rata tengah' },
+                    { value: 'right', icon: <AlignRight size={14} strokeWidth={1.75} aria-hidden="true" />, title: 'Rata kanan' },
+                  ] as const
+                ).map(opt => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-label={opt.title}
+                    aria-pressed={text.alignment === opt.value}
+                    disabled={disabled}
+                    title={opt.title}
+                    className={`hf-typo-fmt-btn ${text.alignment === opt.value ? 'is-active' : ''}`}
+                    onClick={() => change({ alignment: opt.value }, true)}
+                  >
+                    {opt.icon}
+                  </button>
+                ))}
+              </div>
 
-            {/* 6. Auto-Fit inside bubble (Neutral toggle ON/OFF) */}
-            <HfToggle
-              label="Auto-Fit inside bubble"
-              checked={Boolean(text.auto_fit)}
-              disabled={disabled}
-              onChange={checked => {
-                if (!checked) {
-                  change({ auto_fit: false }, true);
-                  return;
+              <span className="hf-typo-vdiv" aria-hidden="true" />
+
+              <button
+                type="button"
+                aria-label="Teks vertikal (Tategaki)"
+                aria-pressed={Boolean(style.vertical_text)}
+                disabled={disabled}
+                title="Teks vertikal Jepang (Tategaki)"
+                className={`hf-typo-vert-btn ${style.vertical_text ? 'is-active' : ''}`}
+                onClick={() =>
+                  changeStyle(
+                    style.vertical_text ? { vertical_text: false } : { vertical_text: true, rotation: 0 },
+                    true,
+                  )
                 }
-                const targetSize = Math.max(text.size, 26);
-                const autoRotate =
-                  Math.round(style.rotation ?? 0) === 0 &&
-                  shouldAutoRotateVerticalStrip(text.width, text.height, text.text);
-                change(
-                  {
-                    auto_fit: true,
-                    size: targetSize,
-                    minimum_size: Math.min(text.minimum_size, 8),
-                    ...(autoRotate ? { style: { ...style, rotation: 90 } } : {}),
-                  },
-                  true,
-                );
-              }}
-            />
+              >
+                縦
+              </button>
+            </div>
+          </div>
 
-            {onChangePageTypeset && (
-              <>
+          {/* GROUP 2 — METRICS 2-COLUMN GRID (Zero scroll: Size, Leading, Tracking, Angle, Rotasi, Auto-Fit) */}
+          <div className="hf-typo-group">
+            <div className="hf-typo-grid-2">
+              <HfScrubber
+                label="Size"
+                value={displayedSize}
+                min={8}
+                max={120}
+                step={1}
+                unit="px"
+                disabled={disabled}
+                onChange={val => change(manualFontSizePatch(text, val))}
+                onCommit={commit}
+              />
+              <HfScrubber
+                label="Leading"
+                value={lineHeightVal}
+                min={0.85}
+                max={2.0}
+                step={0.02}
+                formatValue={v => v.toFixed(2)}
+                disabled={disabled}
+                onChange={val => changeStyle({ line_height: val })}
+                onCommit={commit}
+              />
+            </div>
+
+            <div className="hf-typo-grid-2">
+              <HfScrubber
+                label="Track"
+                ariaLabel="Tracking"
+                value={trackingVal}
+                min={-2}
+                max={8}
+                step={0.2}
+                formatValue={v => `${v > 0 ? '+' : ''}${v.toFixed(1)}`}
+                disabled={disabled}
+                onChange={val => changeStyle({ letter_spacing: val })}
+                onCommit={commit}
+              />
+              <HfScrubber
+                label="Angle"
+                value={currentRot}
+                min={-180}
+                max={180}
+                step={1}
+                unit="°"
+                disabled={disabled}
+                onChange={val => changeStyle({ rotation: val })}
+                onCommit={commit}
+              />
+            </div>
+
+            {/* Rotation Quick Presets + Auto-Fit Toggle on 1 compact row */}
+            <div className="hf-typo-rot-fit-row">
+              <div className="hf-typo-rot-pills" role="group" aria-label="Text rotation presets">
+                {([
+                  { deg: 0, label: '0°', title: 'Horizontal (0°)' },
+                  { deg: -90, label: '-90°', title: 'Vertikal ke atas (-90°)' },
+                  { deg: 90, label: '+90°', title: 'Vertikal ke bawah (+90°)' },
+                ] as const).map(opt => (
+                  <button
+                    key={opt.deg}
+                    type="button"
+                    aria-label={opt.title}
+                    aria-pressed={currentRot === opt.deg}
+                    disabled={disabled}
+                    title={opt.title}
+                    className={`hf-typo-rot-btn ${currentRot === opt.deg ? 'is-active' : ''}`}
+                    onClick={() => changeStyle({ rotation: opt.deg }, true)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-label="Auto-Fit inside bubble"
+                aria-checked={Boolean(text.auto_fit)}
+                disabled={disabled}
+                title="Auto-Fit ukuran teks otomatis di dalam bubble"
+                className={`hf-typo-autofit-btn ${text.auto_fit ? 'is-on' : ''}`}
+                onClick={() => {
+                  const checked = !text.auto_fit;
+                  if (!checked) {
+                    change({ auto_fit: false }, true);
+                    return;
+                  }
+                  const targetSize = Math.max(text.size, 26);
+                  const autoRotate =
+                    Math.round(style.rotation ?? 0) === 0 &&
+                    shouldAutoRotateVerticalStrip(text.width, text.height, text.text);
+                  change(
+                    {
+                      auto_fit: true,
+                      size: targetSize,
+                      minimum_size: Math.min(text.minimum_size, 8),
+                      ...(autoRotate ? { style: { ...style, rotation: 90 } } : {}),
+                    },
+                    true,
+                  );
+                }}
+              >
+                <span>Auto-Fit</span>
+                <span className={`hf-switch-track is-mini ${text.auto_fit ? 'is-on' : ''}`} aria-hidden="true">
+                  <span className="hf-switch-knob" />
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* GROUP 3 — WARNA & OUTLINE / HALO (Always visible, zero accordion, zero scroll!) */}
+          <div className="hf-typo-group">
+            <span className="hf-typo-section-cap">Warna &amp; Outline</span>
+            <div className="hf-typo-grid-2">
+              <label className={`hf-typo-swatch ${disabled ? 'is-disabled' : ''}`} title={`Text color: ${textColorHex}`}>
+                <span className="hf-swatch-box" style={{ backgroundColor: text.color }} aria-hidden="true" />
+                <span className="hf-typo-swatch-name">Text</span>
+                <span className="hf-typo-swatch-hex">{textColorHex}</span>
+                <input
+                  type="color"
+                  aria-label="Text color"
+                  value={text.color}
+                  disabled={disabled}
+                  onChange={e => change({ color: e.target.value })}
+                  onBlur={commit}
+                  className="hf-swatch-input"
+                />
+              </label>
+
+              <label className={`hf-typo-swatch ${disabled ? 'is-disabled' : ''}`} title={`Stroke color: ${strokeColorHex}`}>
+                <span className="hf-swatch-box" style={{ backgroundColor: style.stroke_color ?? '#FFFFFF' }} aria-hidden="true" />
+                <span className="hf-typo-swatch-name">Stroke</span>
+                <span className="hf-typo-swatch-hex">{strokeColorHex}</span>
+                <input
+                  type="color"
+                  aria-label="Stroke color"
+                  value={style.stroke_color ?? '#FFFFFF'}
+                  disabled={disabled}
+                  onChange={e => changeStyle({ stroke_color: e.target.value })}
+                  onBlur={commit}
+                  className="hf-swatch-input"
+                />
+              </label>
+            </div>
+
+            <div className="hf-typo-grid-2">
+              <HfScrubber
+                label="Stroke"
+                ariaLabel="Stroke width"
+                value={strokeWidthVal}
+                min={0}
+                max={8}
+                step={0.5}
+                formatValue={v => `${v.toFixed(1)} px`}
+                disabled={disabled}
+                onChange={val => changeStyle({ stroke_width: val })}
+                onCommit={commit}
+              />
+
+              <button
+                type="button"
+                role="switch"
+                aria-label="Toggle Halo"
+                aria-checked={haloEnabled}
+                disabled={disabled}
+                title="Aktifkan/matikan Halo outline cepat (2.5 px)"
+                className={`hf-typo-halo-btn ${haloEnabled ? 'is-on' : ''}`}
+                onClick={() => changeStyle({ stroke_width: haloEnabled ? 0 : Math.max(2.5, strokeWidthVal || 2.5) }, true)}
+              >
+                <span className="hf-swatch-box is-mini" style={{ backgroundColor: style.stroke_color ?? '#FFFFFF' }} aria-hidden="true" />
+                <span className="hf-typo-halo-lbl">Halo</span>
+                <span className={`hf-switch-track is-mini ${haloEnabled ? 'is-on' : ''}`} aria-hidden="true">
+                  <span className="hf-switch-knob" />
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* GROUP 4 — PAGE-WIDE STANDARD & MASK GAP (Side-by-side 2 cols) */}
+          {onChangePageTypeset && (
+            <div className="hf-typo-group hf-typo-page-group">
+              <span className="hf-typo-section-cap">
+                Halaman ({pageWidth ? `${((stdDraft / pageWidth) * 100).toFixed(1)}% W` : '2.4% W'})
+              </span>
+              <div className="hf-typo-grid-2">
                 <HfScrubber
-                  label={`Standar (${pageWidth ? ((stdDraft / pageWidth) * 100).toFixed(1) : '2.4'}% W)`}
+                  label="Standar"
+                  ariaLabel={`Standar (${pageWidth ? ((stdDraft / pageWidth) * 100).toFixed(1) : '2.4'}% W)`}
                   value={stdDraft}
                   min={10}
                   max={72}
@@ -661,7 +837,8 @@ export function TypographyControls({
                   }}
                 />
                 <HfScrubber
-                  label="Gap mask"
+                  label="Gap"
+                  ariaLabel="Gap mask"
                   value={gapDraft}
                   min={0.10}
                   max={0.60}
@@ -679,158 +856,16 @@ export function TypographyControls({
                     }
                   }}
                 />
-              </>
-            )}
-          </div>
-
-          {/* Inline Downward Advanced Card (03 closed ↔ 03b open, NO X, NO shadow) */}
-          <div className="hf-inspector-scroll">
-            <HfDisclosureCard
-              title="Advanced"
-              icon={<SlidersHorizontal size={15} strokeWidth={1.5} />}
-              open={isAdvancedOpen}
-              onToggle={() => setAdvancedOpen(!isAdvancedOpen)}
-            >
-              <span className="hf-group-caption">Teks</span>
-              <HfColorSwatch
-                label="Text color"
-                value={text.color}
-                disabled={disabled}
-                onChange={hex => change({ color: hex })}
-                onCommit={commit}
-              />
-
-              <div className="hf-style-inline-pair">
-                <span className="hf-section-label">Gaya huruf</span>
-                <div className="hf-style-inline-btns" role="group" aria-label="Text emphasis">
-                  <button
-                    type="button"
-                    aria-label="Bold text"
-                    aria-pressed={text.weight >= 600}
-                    disabled={disabled || (!supportsBold && text.weight < 600)}
-                    title={supportsBold ? 'Bold' : 'Bold not available for this font'}
-                    className={`hf-mini-toggle-btn ${text.weight >= 600 ? 'is-active' : ''}`}
-                    onClick={() => change({ weight: text.weight >= 600 ? 400 : 700 }, true)}
-                  >
-                    <Bold size={13} strokeWidth={2} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Italic text"
-                    aria-pressed={Boolean(style.italic)}
-                    disabled={disabled}
-                    title="Italic"
-                    className={`hf-mini-toggle-btn ${style.italic ? 'is-active' : ''}`}
-                    onClick={() => changeStyle({ italic: !style.italic }, true)}
-                  >
-                    <Italic size={13} strokeWidth={2} aria-hidden="true" />
-                  </button>
-                </div>
               </div>
+            </div>
+          )}
 
-              <HfScrubber
-                label="Tracking"
-                value={trackingVal}
-                min={-2}
-                max={8}
-                step={0.2}
-                formatValue={v => `${v > 0 ? '+' : ''}${v.toFixed(1)} px`}
-                disabled={disabled}
-                onChange={val => changeStyle({ letter_spacing: val })}
-                onCommit={commit}
-              />
-
-              <HfToggle
-                label="Teks vertikal (Tategaki)"
-                checked={Boolean(style.vertical_text)}
-                disabled={disabled}
-                onChange={checked =>
-                  changeStyle(
-                    checked ? { vertical_text: true, rotation: 0 } : { vertical_text: false },
-                    true,
-                  )
-                }
-              />
-
-              <div className="hf-style-inline-pair">
-                <span className="hf-section-label">Rotasi</span>
-                <div className="hf-style-inline-btns" role="group" aria-label="Text rotation presets">
-                  {([
-                    { deg: 0, label: '0°', title: 'Horizontal (0°)' },
-                    { deg: -90, label: '-90°', title: 'Vertikal ke atas (-90°)' },
-                    { deg: 90, label: '+90°', title: 'Vertikal ke bawah (+90°)' },
-                  ] as const).map(opt => {
-                    const currentRot = Math.round(style.rotation ?? 0);
-                    return (
-                      <button
-                        key={opt.deg}
-                        type="button"
-                        aria-label={opt.title}
-                        aria-pressed={currentRot === opt.deg}
-                        disabled={disabled}
-                        title={opt.title}
-                        className={`hf-mini-toggle-btn ${currentRot === opt.deg ? 'is-active' : ''}`}
-                        style={{ minWidth: 34, padding: '0 6px', fontSize: 11 }}
-                        onClick={() => changeStyle({ rotation: opt.deg }, true)}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <HfScrubber
-                label="Angle"
-                value={Math.round(style.rotation ?? 0)}
-                min={-180}
-                max={180}
-                step={1}
-                unit="°"
-                disabled={disabled}
-                onChange={val => changeStyle({ rotation: val })}
-                onCommit={commit}
-              />
-
-              <span className="hf-group-caption" style={{ marginTop: 4 }}>Outline &amp; Halo</span>
-              <HfScrubber
-                label="Stroke width"
-                value={strokeWidthVal}
-                min={0}
-                max={8}
-                step={0.5}
-                formatValue={v => `${v.toFixed(1)} px`}
-                disabled={disabled}
-                onChange={val => changeStyle({ stroke_width: val })}
-                onCommit={commit}
-              />
-
-              <HfColorSwatch
-                label="Stroke color"
-                value={style.stroke_color ?? '#FFFFFF'}
-                disabled={disabled}
-                onChange={hex => changeStyle({ stroke_color: hex })}
-                onCommit={commit}
-              />
-
-              <HfToggleSwatch
-                label="Halo"
-                value={style.stroke_color ?? '#FFFFFF'}
-                checked={haloEnabled}
-                disabled={disabled}
-                onColorChange={hex => changeStyle({ stroke_color: hex })}
-                onColorCommit={commit}
-                onToggle={next => changeStyle({ stroke_width: next ? Math.max(2.5, strokeWidthVal || 2.5) : 0 }, true)}
-              />
-            </HfDisclosureCard>
-
-            {live.errors[text.id] && (
-              <p role="alert" className="warning-note m-0" style={{ fontSize: 11 }}>
-                {live.errors[text.id]}
-              </p>
-            )}
-          </div>
-        </>
+          {live.errors[text.id] && (
+            <p role="alert" className="warning-note m-0" style={{ fontSize: 11 }}>
+              {live.errors[text.id]}
+            </p>
+          )}
+        </div>
       ) : (
         <div className="hf-inspector-scroll">
           {layersNode ? (
