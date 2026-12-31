@@ -193,7 +193,7 @@ export default function App() {
   const initialAtelierSettings = useMemo(() => loadAtelierSettings(), []);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
-  const [leftWidth, setLeftWidth] = useState(172);
+  const [leftWidth, setLeftWidth] = useState(206);
   const [rightWidth, setRightWidth] = useState(304);
   const [exportOpen, setExportOpen] = useState(false);
   const [showOriginal] = useState(true);
@@ -3403,7 +3403,6 @@ export default function App() {
           </main>
         ) : (
           <main className="workarea hf-workarea">
-            {!zenHidden && verticalToolDockNode}
             {document && !leftCollapsed && !zenHidden && (
               <div className="left-dock-container hf-left-dock" style={{ width: leftWidth }}>
                 {state.chapter ? (
@@ -3439,9 +3438,10 @@ export default function App() {
                     onOpen={addPages}
                   />
                 )}
-                <DockResizeHandle side="left" width={leftWidth} minimum={152} maximum={224} onResize={setLeftWidth} />
+                <DockResizeHandle side="left" width={leftWidth} minimum={184} maximum={268} onResize={setLeftWidth} />
               </div>
             )}
+            {!zenHidden && verticalToolDockNode}
 
             <div className="canvas-column hf-canvas-column">
               {saveNotice && <div className="save-notice" role="status">{saveNotice}</div>}

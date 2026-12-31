@@ -154,7 +154,13 @@ export function QALightbox({
   const [compareAfterUrl, setCompareAfterUrl] = useState<string | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
   const compareStageRef = useRef<HTMLDivElement | null>(null);
+  const compareBeforeRef = useRef<HTMLImageElement | null>(null);
+  const compareDividerRef = useRef<HTMLDivElement | null>(null);
   const draggingSplitRef = useRef(false);
+  const splitPctRef = useRef(50);
+  const dragRectRef = useRef<DOMRect | null>(null);
+  const splitRafRef = useRef<number | null>(null);
+  const pendingClientXRef = useRef<number | null>(null);
 
   const summaryByPageId = useMemo(() => {
     const map: Record<string, QaPageSummary> = {};
@@ -470,12 +476,75 @@ export function QALightbox({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [inspectedPage, inspectedIndex, pages, inspectMode]);
 
-  const updateSplitFromClientX = useCallback((clientX: number) => {
-    const box = compareStageRef.current?.getBoundingClientRect();
-    if (!box || box.width <= 0) return;
-    const pct = ((clientX - box.left) / box.width) * 100;
-    setSplitPct(Math.max(0, Math.min(100, pct)));
+  const applySplitToDom = useCallback((pct: number) => {
+    const clamped = Math.max(0, Math.min(100, pct));
+    splitPctRef.current = clamped;
+    if (compareBeforeRef.current) {
+      compareBeforeRef.current.style.clipPath = `inset(0 ${(100 - clamped).toFixed(3)}% 0 0)`;
+    }
+    if (compareDividerRef.current) {
+      compareDividerRef.current.style.left = `${clamped.toFixed(3)}%`;
+    }
   }, []);
+
+  useEffect(() => {
+    applySplitToDom(splitPct);
+  }, [splitPct, inspectMode, inspectPageId, compareBeforeUrl, applySplitToDom]);
+
+  useEffect(() => {
+    return () => {
+      if (splitRafRef.current !== null) {
+        cancelAnimationFrame(splitRafRef.current);
+        splitRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const updateSplitImmediate = useCallback(
+    (clientX: number) => {
+      const box = dragRectRef.current ?? compareStageRef.current?.getBoundingClientRect();
+      if (!box || box.width <= 0) return;
+      const pct = ((clientX - box.left) / box.width) * 100;
+      applySplitToDom(pct);
+    },
+    [applySplitToDom],
+  );
+
+  const scheduleSplitUpdate = useCallback(
+    (clientX: number) => {
+      pendingClientXRef.current = clientX;
+      if (splitRafRef.current !== null) return;
+      splitRafRef.current = requestAnimationFrame(() => {
+        splitRafRef.current = null;
+        if (pendingClientXRef.current !== null) {
+          updateSplitImmediate(pendingClientXRef.current);
+        }
+      });
+    },
+    [updateSplitImmediate],
+  );
+
+  const finishSplitDrag = useCallback(
+    (el: HTMLDivElement, pointerId?: number) => {
+      if (!draggingSplitRef.current) return;
+      draggingSplitRef.current = false;
+      el.classList.remove('is-dragging');
+      if (splitRafRef.current !== null) {
+        cancelAnimationFrame(splitRafRef.current);
+        splitRafRef.current = null;
+      }
+      if (pendingClientXRef.current !== null) {
+        updateSplitImmediate(pendingClientXRef.current);
+        pendingClientXRef.current = null;
+      }
+      dragRectRef.current = null;
+      if (pointerId !== undefined && el.hasPointerCapture(pointerId)) {
+        el.releasePointerCapture(pointerId);
+      }
+      setSplitPct(splitPctRef.current);
+    },
+    [updateSplitImmediate],
+  );
 
   const gridDensityClass =
     density === 'large' ? 'is-large' : density === 'compact' ? 'is-compact' : 'is-medium';
@@ -1022,21 +1091,20 @@ export function QALightbox({
                     className={`hf-qa-compare-box ${inspectZoomFull ? 'is-full' : 'is-fit'}`}
                     onPointerDown={event => {
                       draggingSplitRef.current = true;
+                      dragRectRef.current = event.currentTarget.getBoundingClientRect();
+                      event.currentTarget.classList.add('is-dragging');
                       event.currentTarget.setPointerCapture(event.pointerId);
-                      updateSplitFromClientX(event.clientX);
+                      updateSplitImmediate(event.clientX);
                     }}
                     onPointerMove={event => {
                       if (!draggingSplitRef.current) return;
-                      updateSplitFromClientX(event.clientX);
+                      scheduleSplitUpdate(event.clientX);
                     }}
                     onPointerUp={event => {
-                      draggingSplitRef.current = false;
-                      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                        event.currentTarget.releasePointerCapture(event.pointerId);
-                      }
+                      finishSplitDrag(event.currentTarget, event.pointerId);
                     }}
-                    onPointerCancel={() => {
-                      draggingSplitRef.current = false;
+                    onPointerCancel={event => {
+                      finishSplitDrag(event.currentTarget, event.pointerId);
                     }}
                   >
                     <img
@@ -1052,6 +1120,7 @@ export function QALightbox({
                     />
                     {compareBeforeUrl && (
                       <img
+                        ref={compareBeforeRef}
                         src={compareBeforeUrl}
                         alt="Sebelum (Raw)"
                         draggable={false}
@@ -1064,6 +1133,7 @@ export function QALightbox({
                       SESUDAH · {compareTarget === 'final' ? 'Final' : 'Clean'}
                     </span>
                     <div
+                      ref={compareDividerRef}
                       className="hf-qa-compare-divider"
                       style={{ left: `${splitPct}%` }}
                       aria-hidden="true"

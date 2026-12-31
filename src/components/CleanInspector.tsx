@@ -175,31 +175,12 @@ export function CleanInspector({
       <div className="yw-clean-card">
         <div className="yw-clean-card-head">
           <span className="yw-clean-card-title">1. Deteksi &amp; Bersihkan</span>
+          {onToggleAll && (
+            <span className="yw-clean-scope-pill" title="Ubah cakupan 1P / All di bar atas">
+              {scopeAll && pageCount > 1 ? `Semua (${pageCount})` : '1 Halaman'}
+            </span>
+          )}
         </div>
-
-        {onToggleAll && (
-          <div className="yw-clean-field">
-            <span className="yw-clean-field-label">Cakupan</span>
-            <HfSegmented<'1p' | 'all'>
-              value={scopeAll && pageCount > 1 ? 'all' : '1p'}
-              ariaLabel="Cakupan deteksi dan pembersihan"
-              compact
-              disabled={!canScan || disabled}
-              options={[
-                { value: '1p', label: '1 Halaman', title: 'Terapkan hanya pada halaman aktif' },
-                {
-                  value: 'all',
-                  label: `Semua (${pageCount})`,
-                  title: 'Terapkan pada seluruh halaman chapter',
-                  disabled: pageCount < 2,
-                },
-              ]}
-              onChange={next => {
-                if ((next === 'all') !== (scopeAll && pageCount > 1)) onToggleAll();
-              }}
-            />
-          </div>
-        )}
 
         <div className="yw-clean-field">
           <span className="yw-clean-field-label">Engine</span>

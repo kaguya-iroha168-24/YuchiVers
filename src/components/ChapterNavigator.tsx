@@ -150,7 +150,7 @@ const ChapterPageRow = memo(function ChapterPageRow({
 
         <div className="hf-rail-info">
           <div className="hf-rail-toprow">
-            <span className="hf-rail-name">Page {index + 1}</span>
+            <span className="hf-rail-name">Page {String(index + 1).padStart(2, '0')}</span>
             <span className={`hf-rail-pill ${pillClass}`}>{pillText}</span>
           </div>
           <span className="hf-rail-filename" title={page.name}>

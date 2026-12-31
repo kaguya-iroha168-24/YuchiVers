@@ -800,16 +800,27 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                   userSelect: 'none',
                 }}
               />
-              {props.debugOverlay.items.map(item => (
+              {props.debugOverlay.items.map(item => {
+                const modeLabel = item.mode === 'mask'
+                  ? (item.maskSource === 'screentone_contour' ? 'TONE' : 'MASK')
+                  : 'BOX';
+                const gapRounded = Number(Number(item.gapPx ?? 0).toFixed(1));
+                const statusLabel = item.pixelCheckPassed && !item.overflow ? 'OK' : 'OVF';
+                const catTag = item.category && item.category !== 'normal' ? ` · ${item.category}` : '';
+                const ratioTag = item.ratio !== null ? ` · r${item.ratio.toFixed(1)}` : '';
+                const compactLabel = `${modeLabel} ${Math.round(item.effectiveSize)}px · g${gapRounded}${catTag}${ratioTag} · ${statusLabel}`;
+                const fullDetail = `${modeLabel} · font ${Math.round(item.effectiveSize)}px · gap ${gapRounded}px · ${item.category} · ratio ${item.ratio !== null ? item.ratio.toFixed(2) : '—'} · ${statusLabel}`;
+                return (
                 <div
                   key={item.id}
+                  title={fullDetail}
                   style={{
                     position: 'absolute',
                     left: offset.x + item.rect[0] * scale,
                     top: Math.max(4, offset.y + item.rect[1] * scale - 18),
-                    background: item.overflow ? 'rgba(180, 28, 28, 0.9)' : 'rgba(15, 23, 34, 0.86)',
+                    background: item.overflow ? 'rgba(180, 28, 28, 0.92)' : 'rgba(14, 20, 30, 0.88)',
                     color: item.overflow ? '#FFE4E4' : '#7BF2FF',
-                    border: `1px solid ${item.overflow ? '#FF5A5F' : '#00D4FF'}`,
+                    border: `1px solid ${item.overflow ? '#FF5A5F' : 'rgba(0, 212, 255, 0.72)'}`,
                     borderRadius: 4,
                     padding: '1px 5px',
                     fontSize: 10,
@@ -817,11 +828,13 @@ const CanvasPane = memo(function CanvasPane(props: PaneProps) {
                     fontFamily: 'var(--font-mono, monospace)',
                     whiteSpace: 'nowrap',
                     pointerEvents: 'none',
+                    boxShadow: '0 1px 4px rgba(0, 0, 0, 0.45)',
                   }}
                 >
-                  {item.mode === 'mask' ? `MASK(${item.maskSource === 'screentone_contour' ? 'tone' : 'cnt'})` : 'BOX'} · {Math.round(item.effectiveSize)}px · gap {item.gapPx}px · {item.category} · r:{item.ratio !== null ? item.ratio.toFixed(2) : '—'} · {item.pixelCheckPassed && !item.overflow ? 'OK' : 'OVF'}
+                  {compactLabel}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
 

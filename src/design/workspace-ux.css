@@ -72,14 +72,55 @@
   opacity: 0.32;
 }
 
-/* ---------- 2. Docked Slim Left Tool Rail (44px, 0% canvas overlap) ---------- */
+.hf-topbar .hf-topbar-center {
+  gap: 8px;
+}
+
+.hf-topbar .hf-scope-switcher {
+  background: var(--yh-bg, #0C0C0E);
+  border: 1px solid var(--yh-border, #2A2A32);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 2px;
+  height: 38px;
+  min-height: 38px;
+}
+
+.hf-topbar .hf-scope-switcher .hf-segmented-btn {
+  min-width: 38px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--yh-text-secondary, #A3A3AE);
+}
+
+.hf-topbar .hf-scope-switcher .hf-segmented-btn:hover:not(.is-active):not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--yh-text, #F2F2F4);
+}
+
+.hf-topbar .hf-scope-switcher .hf-segmented-btn.is-active {
+  background: var(--yh-accent-soft, rgba(251, 90, 117, 0.16));
+  color: var(--yh-text, #F2F2F4);
+  box-shadow: inset 0 0 0 1px var(--yh-accent-border, rgba(251, 90, 117, 0.45));
+}
+
+/* ---------- 2. Docked Slim Tool Rail BETWEEN Pages & Canvas (46px, 0% overlap) ---------- */
+
+.workarea.hf-workarea {
+  padding: 8px 10px !important;
+  gap: 8px !important;
+}
 
 .yw-tool-rail {
   flex: none;
-  width: 44px;
-  min-width: 44px;
+  width: 46px;
+  min-width: 46px;
   background: var(--yh-card, #141418);
-  border-right: 1px solid var(--yh-border, #2A2A32);
+  border: 1px solid var(--yh-border, #2A2A32);
+  border-radius: 12px;
   padding: 8px 4px;
   display: flex;
   flex-direction: column;
@@ -299,8 +340,8 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px;
-  background: var(--yh-bg, #0C0C0E);
-  border: 1px solid var(--yh-border, #2A2A32);
+  background: #18181F;
+  border: 1px solid #32323E;
   border-radius: 10px;
 }
 
@@ -312,10 +353,21 @@
 }
 
 .yw-clean-card-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--yh-text-secondary, #A3A3AE);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #F4F4F6;
   letter-spacing: 0.01em;
+}
+
+.yw-clean-scope-pill {
+  font-family: var(--yh-font-mono, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  color: #D4D4DE;
+  background: #23232E;
+  border: 1px solid #3A3A4A;
+  border-radius: 6px;
+  padding: 2px 7px;
 }
 
 .yw-clean-field {
@@ -327,7 +379,63 @@
 .yw-clean-field-label {
   font-size: 12px;
   font-weight: 500;
-  color: var(--yh-text-muted, #8A8A96);
+  color: #C8C8D4;
+}
+
+/* High-contrast inspector controls (Spot Brush, Engine, Secondary CTA, Accordions) */
+.hf-inspector-inner .hf-segmented {
+  background: #0F0F14;
+  border: 1px solid #363644;
+  height: 34px;
+  min-height: 34px;
+  padding: 3px;
+}
+
+.hf-inspector-inner .hf-segmented-btn {
+  color: #C8C8D6;
+  font-weight: 500;
+}
+
+.hf-inspector-inner .hf-segmented-btn:hover:not(:disabled):not(.is-active) {
+  background: rgba(255, 255, 255, 0.07);
+  color: #FFFFFF;
+}
+
+.hf-inspector-inner .hf-segmented-btn.is-active {
+  background: #2A2A36;
+  color: #FFFFFF;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px rgba(251, 90, 117, 0.48);
+}
+
+.hf-inspector-inner .hf-btn-secondary {
+  background: #22222C;
+  border-color: #3C3C4C;
+  color: #F4F4F6;
+}
+
+.hf-inspector-inner .hf-btn-secondary:hover:not(:disabled) {
+  background: #2B2B38;
+  border-color: #4D4D60;
+}
+
+.hf-inspector-inner .hf-disclosure-card {
+  background: #121218;
+  border: 1px solid #323240;
+}
+
+.hf-inspector-inner .hf-disclosure-header {
+  color: #E4E4EC;
+  font-weight: 600;
+}
+
+.hf-inspector-inner .hf-disclosure-header:hover {
+  background: #1E1E28;
+  color: #FFFFFF;
+}
+
+.hf-inspector-inner .hf-disclosure-icon {
+  color: #B8B8C8;
 }
 
 .yw-clean-stack {
@@ -343,20 +451,20 @@
 /* 2-row studio scrubber — ZERO overlap between slider thumb and text */
 .hf-inspector-inner .hf-scrubber {
   height: auto !important;
-  min-height: 46px;
+  min-height: 48px;
   padding: 8px 10px 10px !important;
   display: flex !important;
   flex-direction: column;
   justify-content: space-between;
   gap: 7px;
-  background: var(--yh-card, #141418) !important;
-  border: 1px solid var(--yh-border, #2A2A32) !important;
+  background: #121218 !important;
+  border: 1px solid #343442 !important;
   border-radius: 8px !important;
   overflow: visible !important;
 }
 
 .hf-inspector-inner .hf-scrubber:hover:not(.is-disabled) {
-  border-color: var(--yh-border-hover, #3D3D47) !important;
+  border-color: #4A4A5C !important;
 }
 
 .hf-inspector-inner .hf-scrubber-row {
@@ -372,7 +480,7 @@
   position: static !important;
   font-size: 12px !important;
   font-weight: 500;
-  color: var(--yh-text-secondary, #A3A3AE) !important;
+  color: #D4D4E0 !important;
 }
 
 .hf-inspector-inner .hf-scrubber-value {
@@ -380,7 +488,7 @@
   font-family: var(--yh-font-mono, monospace) !important;
   font-size: 12px !important;
   font-weight: 600;
-  color: var(--yh-text, #F2F2F4) !important;
+  color: #FFFFFF !important;
 }
 
 .hf-inspector-inner .hf-scrubber-rail {
@@ -388,7 +496,7 @@
   width: 100%;
   height: 5px;
   border-radius: 999px;
-  background: var(--yh-raised, #1C1C22);
+  background: #2C2C38;
   pointer-events: none;
 }
 
@@ -451,6 +559,115 @@
 .yw-status-chip-btn:hover {
   border-color: var(--yh-border-hover, #3D3D47);
   color: var(--yh-text, #F2F2F4);
+}
+
+/* ---------- 6. Zoom-Responsive Crisp Resize Handles (Never Tiny at 200-435% Zoom) ---------- */
+
+.text-region-handle {
+  width: calc(28px * var(--yw-handle-scale, 1)) !important;
+  height: calc(28px * var(--yw-handle-scale, 1)) !important;
+  transform: translate(-50%, -50%) !important;
+}
+
+.text-region-handle.handle-nw { left: 0 !important; top: 0 !important; right: auto !important; bottom: auto !important; }
+.text-region-handle.handle-n  { left: 50% !important; top: 0 !important; right: auto !important; bottom: auto !important; }
+.text-region-handle.handle-ne { left: 100% !important; top: 0 !important; right: auto !important; bottom: auto !important; }
+.text-region-handle.handle-e  { left: 100% !important; top: 50% !important; right: auto !important; bottom: auto !important; }
+.text-region-handle.handle-se { left: 100% !important; top: 100% !important; right: auto !important; bottom: auto !important; }
+.text-region-handle.handle-s  { left: 50% !important; top: 100% !important; right: auto !important; bottom: auto !important; }
+.text-region-handle.handle-sw { left: 0 !important; top: 100% !important; right: auto !important; bottom: auto !important; }
+.text-region-handle.handle-w  { left: 0 !important; top: 50% !important; right: auto !important; bottom: auto !important; }
+
+.text-region-handle:after {
+  width: calc(11px * var(--yw-handle-scale, 1)) !important;
+  height: calc(11px * var(--yw-handle-scale, 1)) !important;
+  border: 2.5px solid #2563EB !important;
+  background: #FFFFFF !important;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 2px 6px rgba(0, 0, 0, 0.6) !important;
+}
+
+.text-region-handle.handle-n:after,
+.text-region-handle.handle-s:after {
+  width: calc(18px * var(--yw-handle-scale, 1)) !important;
+  height: calc(6px * var(--yw-handle-scale, 1)) !important;
+}
+
+.text-region-handle.handle-e:after,
+.text-region-handle.handle-w:after {
+  width: calc(6px * var(--yw-handle-scale, 1)) !important;
+  height: calc(18px * var(--yw-handle-scale, 1)) !important;
+}
+
+.text-region-handle:hover:after {
+  transform: translate(-50%, -50%) scale(1.24) !important;
+  background: #DBEAFE !important;
+}
+
+/* ---------- 7. QA Before/After Curtain GPU-Accelerated Zero-Lag Drag ---------- */
+
+.hf-qa-compare-box {
+  contain: layout paint;
+}
+
+.hf-qa-compare-before {
+  will-change: clip-path;
+  transform: translateZ(0);
+  transition: none !important;
+}
+
+.hf-qa-compare-divider {
+  will-change: left;
+  transform: translateZ(0);
+  transition: none !important;
+}
+
+.hf-qa-compare-box.is-dragging {
+  cursor: ew-resize !important;
+}
+
+/* ---------- 8. Readable Pages Rail (Zero "Pag..." Truncation) ---------- */
+
+.left-dock-container.hf-left-dock {
+  max-width: 268px !important;
+}
+
+.chapter-navigator.hf-page-rail {
+  min-width: 184px !important;
+  max-width: 268px !important;
+}
+
+.hf-rail-list {
+  padding: 6px !important;
+}
+
+.hf-rail-item {
+  height: 58px !important;
+  min-height: 58px !important;
+  padding: 5px 7px 5px 9px !important;
+}
+
+.hf-rail-item-btn {
+  gap: 8px !important;
+}
+
+.hf-rail-thumb {
+  width: 34px !important;
+  height: 46px !important;
+}
+
+.hf-rail-toprow {
+  gap: 4px !important;
+}
+
+.hf-rail-name {
+  font-size: 12px !important;
+  flex-shrink: 0;
+  color: #F4F4F6;
+}
+
+.hf-rail-filename {
+  font-size: 10.5px !important;
+  color: #9A9AA8;
 }
 
 @media (prefers-reduced-motion: reduce) {

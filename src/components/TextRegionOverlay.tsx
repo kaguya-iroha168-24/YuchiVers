@@ -68,8 +68,15 @@ export const TextRegionOverlay = memo(function TextRegionOverlay(props: {
     current.moved ||= Math.hypot(delta.x, delta.y) >= 3;
     return editRegion(current.rect, current.handle, { x: delta.x / props.scale, y: delta.y / props.scale }, { width: props.imageWidth, height: props.imageHeight });
   };
+  const handleScale = Math.min(1.6, Math.max(1, 0.88 + props.scale * 0.28));
   return <div ref={surface} className="text-region-overlays">
-    <div className="text-region-overlays-stage" style={{ transform: `translate3d(${props.offset.x}px, ${props.offset.y}px, 0)` }}>
+    <div
+      className="text-region-overlays-stage"
+      style={{
+        transform: `translate3d(${props.offset.x}px, ${props.offset.y}px, 0)`,
+        ['--yw-handle-scale' as string]: handleScale.toFixed(3),
+      }}
+    >
     {props.regions.map((region, index) => {
       const rect = draft?.id === region.id ? draft.rect : region.rect;
       const [x, y, width, height] = rect;

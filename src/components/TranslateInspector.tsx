@@ -2,13 +2,12 @@ import { useState } from 'react';
 import { AlertTriangle, BookMarked, Check, ChevronRight, FileText, Languages, Settings2, SlidersHorizontal } from 'lucide-react';
 import type { DocumentState } from '../api';
 import { sourceValue } from '../ui/sourceText';
-import { HfButton, HfDisclosureCard, HfSegmented, HfToggle } from './ui/HyperFlowControls';
+import { HfButton, HfDisclosureCard, HfToggle } from './ui/HyperFlowControls';
 
 export function TranslateInspector({
   document,
   detectAll,
   pageCount,
-  onToggleAll,
   activeBubbleId,
   activeTextId,
   overflowIds,
@@ -99,28 +98,8 @@ export function TranslateInspector({
         </span>
       </div>
 
-      {/* Scope + Primary Vermilion CTA */}
+      {/* Primary Vermilion CTA (scope controlled from top bar 1P / All) */}
       <div className="hf-inspector-section">
-        {onToggleAll && (
-          <HfSegmented<'1p' | 'all'>
-            value={allPages ? 'all' : '1p'}
-            ariaLabel="Cakupan terjemahan"
-            compact
-            disabled={disabled || translateBusy}
-            options={[
-              { value: '1p', label: '1 Halaman', title: 'Terjemahkan halaman aktif saja' },
-              {
-                value: 'all',
-                label: `Semua (${pageCount})`,
-                title: 'Terjemahkan seluruh chapter',
-                disabled: pageCount < 2,
-              },
-            ]}
-            onChange={next => {
-              if ((next === 'all') !== allPages) onToggleAll();
-            }}
-          />
-        )}
         <HfButton
           variant="primary"
           disabled={disabled || translateBusy}
@@ -133,7 +112,7 @@ export function TranslateInspector({
             {translateBusy
               ? 'Translating…'
               : allPages
-                ? 'Translate Chapter'
+                ? `Translate All (${pageCount})`
                 : 'Translate Page'}
           </span>
         </HfButton>

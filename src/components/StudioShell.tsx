@@ -301,7 +301,7 @@ export function StudioHeader(props: {
         )}
       </div>
 
-      {/* Center: 4-Stage Pipeline Switcher (Clean · Translate · Typeset · QA) */}
+      {/* Center: 4-Stage Pipeline Switcher + 1P / All Scope Toggle */}
       <div className="hf-topbar-center">
         <HfSegmented<WorkspaceStage>
           value={currentStage}
@@ -311,6 +311,29 @@ export function StudioHeader(props: {
           options={STAGE_OPTIONS}
           onChange={next => props.onStageChange?.(next)}
         />
+        {file && (
+          <HfSegmented<'1p' | 'all'>
+            value={props.detectAll && props.pageCount > 1 ? 'all' : '1p'}
+            ariaLabel="Cakupan halaman (1 halaman atau semua)"
+            compact
+            className="hf-scope-switcher"
+            disabled={props.busy || props.processing}
+            options={[
+              { value: '1p', label: '1P', title: 'Terapkan hanya pada 1 halaman aktif' },
+              {
+                value: 'all',
+                label: 'All',
+                title: props.pageCount > 1 ? `Terapkan pada semua ${props.pageCount} halaman` : 'Hanya 1 halaman tersedia',
+                disabled: props.pageCount < 2,
+              },
+            ]}
+            onChange={next => {
+              if ((next === 'all') !== (props.detectAll && props.pageCount > 1)) {
+                props.onToggleAll();
+              }
+            }}
+          />
+        )}
       </div>
 
       {/* Right: Undo/Redo, Save, Ctrl+K, Export, Settings */}
