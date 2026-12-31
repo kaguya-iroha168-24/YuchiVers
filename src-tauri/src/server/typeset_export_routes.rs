@@ -1282,7 +1282,7 @@ pub(crate) async fn qa_scan_leftover(
             out.push(ScanTarget {
                 page_id: pid,
                 revision: page.revision,
-                working: page.working.clone(),
+                working: (*page.working).clone(),
                 excluded_rects,
             });
         }
@@ -1783,9 +1783,14 @@ fn resize_single_page(page: &mut PageRecord, nw: u32, nh: u32) {
     let s_font = ((sx + sy) * 0.5).clamp(0.1, 10.0);
 
     page.push_undo_with_source();
-    page.source = image::imageops::resize(&page.source, nw, nh, FilterType::Lanczos3);
+    let was_shared = std::sync::Arc::ptr_eq(&page.source, &page.working);
+    page.source = std::sync::Arc::new(image::imageops::resize(&*page.source, nw, nh, FilterType::Lanczos3));
     page.bubble_masks.clear();
-    page.working = image::imageops::resize(&page.working, nw, nh, FilterType::Lanczos3);
+    page.working = if was_shared {
+        std::sync::Arc::clone(&page.source)
+    } else {
+        std::sync::Arc::new(image::imageops::resize(&*page.working, nw, nh, FilterType::Lanczos3))
+    };
     page.mask = image::imageops::resize(&page.mask, nw, nh, FilterType::Nearest);
 
     let (nwi, nhi) = (nw as i32, nh as i32);
@@ -2488,7 +2493,7 @@ fn collect_export_bundles(
             out.push(ExportPageBundle {
                 page_id: page.id.clone(),
                 name: page.name.clone(),
-                orig: page.source.clone(),
+                orig: (*page.source).clone(),
                 cleaned: apply_page_composition_rgb(page),
                 typeset_rgba: render_dialogue_layer_rgba(page),
                 final_rgb: render_page_final_rgb(page),

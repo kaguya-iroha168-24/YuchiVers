@@ -5,7 +5,9 @@ use ort::value::Tensor;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ai::build_ort_session;
 use crate::ai::ogkalu::{box_iou, DetectedBox, OgkaluDetectionOutput, Rect};
@@ -93,6 +95,15 @@ struct CachedSession {
 
 static MAJIME_SESSION: Mutex<Option<CachedSession>> = Mutex::new(None);
 static SHIMEJI_SESSION: Mutex<Option<CachedSession>> = Mutex::new(None);
+static DETECTOR_LAST_USED_MS: AtomicU64 = AtomicU64::new(0);
+static WARMUP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 pub(crate) fn reset_sessions() {
     if let Ok(mut g) = MAJIME_SESSION.lock() {
@@ -101,6 +112,33 @@ pub(crate) fn reset_sessions() {
     if let Ok(mut g) = SHIMEJI_SESSION.lock() {
         *g = None;
     }
+    DETECTOR_LAST_USED_MS.store(0, Ordering::Relaxed);
+}
+
+/// Drop cached MajimeV2 / ShimejiV1 ONNX sessions (~250 MB RAM) after `idle_ms` of non-use.
+/// Non-blocking (`try_lock`) so an active detection job is never interrupted.
+pub(crate) fn unload_if_idle(idle_ms: u64) -> bool {
+    let last = DETECTOR_LAST_USED_MS.load(Ordering::Relaxed);
+    if last == 0 || now_ms().saturating_sub(last) < idle_ms {
+        return false;
+    }
+    let mut unloaded = false;
+    if let Ok(mut g) = MAJIME_SESSION.try_lock() {
+        if g.is_some() {
+            *g = None;
+            unloaded = true;
+        }
+    }
+    if let Ok(mut g) = SHIMEJI_SESSION.try_lock() {
+        if g.is_some() {
+            *g = None;
+            unloaded = true;
+        }
+    }
+    if unloaded {
+        DETECTOR_LAST_USED_MS.store(0, Ordering::Relaxed);
+    }
+    unloaded
 }
 
 /// Unload inactive detector sessions so switching between MajimeV2 / ShimejiV1 / Ogkalu
@@ -121,8 +159,8 @@ fn release_other_detectors(active: Yolo26Variant) {
     crate::ai::ogkalu::reset_session();
 }
 
-/// Pre-load the default MajimeV2 detector session in the background at app startup
-/// to eliminate the ~4-6s DirectML/ONNX cold-start on the user's first Auto-Clean click.
+/// Pre-load the default MajimeV2 detector session in the background once a chapter is opened
+/// to eliminate cold-start on the user's first Detect click while keeping Home Hub RAM minimal.
 pub(crate) fn warmup_default_detector() {
     let Ok(path) = majime_model_path() else {
         return;
@@ -134,11 +172,38 @@ pub(crate) fn warmup_default_detector() {
         return;
     };
     if guard.is_some() {
+        DETECTOR_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
         return;
     }
     if let Ok(sess) = load_session(Yolo26Variant::MajimeV2, true) {
         *guard = Some(sess);
+        DETECTOR_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
     }
+}
+
+/// Non-blocking trigger called when a chapter/file is opened in the workspace.
+pub(crate) fn spawn_warmup_if_needed() {
+    if let Ok(g) = MAJIME_SESSION.try_lock() {
+        if g.is_some() {
+            DETECTOR_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
+            return;
+        }
+    }
+    if let Ok(g) = SHIMEJI_SESSION.try_lock() {
+        if g.is_some() {
+            return;
+        }
+    }
+    if WARMUP_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    tokio::task::spawn_blocking(|| {
+        warmup_default_detector();
+        WARMUP_IN_FLIGHT.store(false, Ordering::SeqCst);
+    });
 }
 
 pub fn majime_model_path() -> Result<PathBuf, String> {
@@ -569,6 +634,7 @@ pub fn detect_yolo26_in_image(
     if guard.is_none() {
         *guard = Some(load_session(variant, true)?);
     }
+    DETECTOR_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
 
     let run_tiles_with_session = |sess: &mut Session| -> Result<Vec<Yolo26Detection>, String> {
         let mut all = Vec::new();

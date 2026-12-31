@@ -693,7 +693,6 @@ function countSettingsDiff(
   if (base.bubbleOcr.detectionModel !== current.bubbleOcr.detectionModel) count++;
   if (base.bubbleOcr.ocrEngine !== current.bubbleOcr.ocrEngine) count++;
   if (base.inpainting.defaultEngine !== current.inpainting.defaultEngine) count++;
-  if (base.appearance.theme !== current.appearance.theme) count++;
   if (base.appearance.defaultExportFormat !== current.appearance.defaultExportFormat) count++;
   if (base.appearance.exportFolder !== current.appearance.exportFolder) count++;
   if (base.appearance.uiLanguage !== current.appearance.uiLanguage) count++;
@@ -1644,7 +1643,7 @@ export function PreferencesDialog(props: {
         props.onExportFormat('png');
       }
       if (typeof window !== 'undefined' && window.document?.documentElement) {
-        window.document.documentElement.dataset.theme = nextSettings.appearance.theme;
+        window.document.documentElement.dataset.theme = 'sumi-dark';
       }
 
       saveAtelierSettings(nextSettings);
@@ -2699,39 +2698,7 @@ export function PreferencesDialog(props: {
             </span>
 
             <div className="hf-set-list-rows">
-              {/* Row 1: Tema */}
-              <div className="hf-set-list-row">
-                <span className="hf-set-row-label">Tema</span>
-                <div className="hf-set-segmented hf-set-seg-theme" role="group" aria-label="Tema tampilan">
-                  {(
-                    [
-                      { value: 'sumi-dark', label: 'Sumi Dark' },
-                      { value: 'washi-light', label: 'Washi Light' },
-                    ] as const
-                  ).map((opt, idx) => {
-                    const active = draft.appearance.theme === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        data-section-first-control={idx === 0 ? 'display' : undefined}
-                        className={`hf-set-seg-btn ${active ? 'is-active' : ''}`}
-                        aria-pressed={active}
-                        onClick={() =>
-                          setDraft(prev => ({
-                            ...prev,
-                            appearance: { ...prev.appearance, theme: opt.value },
-                          }))
-                        }
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Row 2: Format ekspor default */}
+              {/* Row 1: Format ekspor default */}
               <div className="hf-set-list-row">
                 <span className="hf-set-row-label">Format ekspor default</span>
                 <div className="hf-set-segmented hf-set-seg-export" role="group" aria-label="Format ekspor default">
@@ -2741,12 +2708,13 @@ export function PreferencesDialog(props: {
                       { value: 'psd', label: 'PSD' },
                       { value: 'png', label: 'PNG' },
                     ] as const
-                  ).map(opt => {
+                  ).map((opt, idx) => {
                     const active = draft.appearance.defaultExportFormat === opt.value;
                     return (
                       <button
                         key={opt.value}
                         type="button"
+                        data-section-first-control={idx === 0 ? 'display' : undefined}
                         className={`hf-set-seg-btn ${active ? 'is-active' : ''}`}
                         aria-pressed={active}
                         onClick={() =>

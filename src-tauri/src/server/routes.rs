@@ -451,9 +451,11 @@ pub(crate) fn load_yui_project_from_disk(path: &Path) -> Result<(Vec<PageRecord>
         .unwrap_or_else(|| "page.png".to_string());
 
     let mut page = PageRecord::from_rgb(name, source);
-    page.working = working;
+    if working.as_raw() != page.source.as_raw() {
+        page.working = std::sync::Arc::new(working);
+        page.thumbnail = crate::server::state::encode_thumbnail_data_url(&page.working);
+    }
     page.mask = mask;
-    page.thumbnail = crate::server::state::encode_thumbnail_data_url(&page.working);
     page.saved_path = Some(path.to_string_lossy().to_string());
 
     if let Some(bubbles_val) = manifest.get("bubbles") {
@@ -1398,6 +1400,7 @@ pub(crate) async fn open_path(
             };
         }
     }
+    crate::ai::yolo26::spawn_warmup_if_needed();
     Json(st.public_state(false, true, true)).into_response()
 }
 
@@ -1468,6 +1471,7 @@ pub(crate) async fn open_upload(
         guard.chapter = session;
         guard.preview = None;
     }
+    crate::ai::yolo26::spawn_warmup_if_needed();
     Json(st.public_state(false, true, true)).into_response()
 }
 
@@ -1582,6 +1586,7 @@ pub(crate) async fn import_pages(
             guard.chapter = ChapterSession::from_pages(pages, None, persisted_path);
         }
     }
+    crate::ai::yolo26::spawn_warmup_if_needed();
     Json(st.public_state(false, true, true)).into_response()
 }
 
@@ -1597,7 +1602,7 @@ pub(crate) fn apply_page_composition_rgb(page: &PageRecord) -> image::RgbImage {
     if comp.artwork == "hidden" {
         return image::RgbImage::from_pixel(w, h, image::Rgb([255, 255, 255]));
     }
-    let base = if comp.artwork == "original" {
+    let base: &image::RgbImage = if comp.artwork == "original" {
         &page.source
     } else {
         &page.working
@@ -1660,7 +1665,7 @@ fn encode_page_image(
     }
 
     let owned_rgb;
-    let rgb = match kind {
+    let rgb: &image::RgbImage = match kind {
         "original" => &page.source,
         "working" => {
             owned_rgb = apply_page_composition_rgb(page);
@@ -1734,7 +1739,7 @@ async fn serve_page_image_fast(
                 }
                 let ptr = page.source.as_raw().as_ptr() as usize;
                 let (w, h) = page.source.dimensions();
-                (page.id.clone(), true, 0u64, ptr, w, h, 0u64, page.source.clone())
+                (page.id.clone(), true, 0u64, ptr, w, h, 0u64, std::sync::Arc::clone(&page.source))
             } else {
                 if let Some(cached) = page.get_cached_working_jpeg() {
                     return Ok(((*cached).clone(), "image/jpeg"));
@@ -1743,7 +1748,14 @@ async fn serve_page_image_fast(
                 let ptr = page.working.as_raw().as_ptr() as usize;
                 let (w, h) = page.working.dimensions();
                 let ckey = crate::server::state::composition_visual_key(&page.composition);
-                let img = apply_page_composition_rgb(page);
+                let img = if page.composition.artwork == "working"
+                    && page.composition.brightness.abs() < 0.01
+                    && page.composition.contrast.abs() < 0.01
+                {
+                    std::sync::Arc::clone(&page.working)
+                } else {
+                    std::sync::Arc::new(apply_page_composition_rgb(page))
+                };
                 (page.id.clone(), false, rev, ptr, w, h, ckey, img)
             }
         };
@@ -1753,7 +1765,7 @@ async fn serve_page_image_fast(
         let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
             let mut buf = Cursor::new(Vec::with_capacity(256 * 1024));
             let mut enc = JpegEncoder::new_with_quality(&mut buf, 90);
-            enc.encode_image(&img)
+            enc.encode_image(&*img)
                 .map_err(|e| format!("JPEG encode failed: {e}"))?;
             Ok(buf.into_inner())
         })

@@ -21,7 +21,7 @@ export interface CanvasTheme {
 }
 
 const FALLBACK_THEME: CanvasTheme = {
-  bgCanvas: '#14171C',
+  bgCanvas: '#08080A',
   accent: '#2F6BEA',
   accentText: '#7FAEFF',
   accentSelection: 'rgba(47, 107, 234, 0.18)',

@@ -77,9 +77,11 @@ fn restore_source_rect(page: &mut PageRecord, rect: [i32; 4]) {
     let y0 = rect[1].max(0) as u32;
     let x1 = ((rect[0] + rect[2]).max(0) as u32).min(w);
     let y1 = ((rect[1] + rect[3]).max(0) as u32).min(h);
+    let src_arc = std::sync::Arc::clone(&page.source);
+    let work_mut = page.working_mut();
     for y in y0..y1 {
         for x in x0..x1 {
-            page.working.put_pixel(x, y, *page.source.get_pixel(x, y));
+            work_mut.put_pixel(x, y, *src_arc.get_pixel(x, y));
         }
     }
 }
@@ -187,7 +189,7 @@ pub(crate) async fn start_detect(
             resolved_choice == DetectorChoice::Ogkalu && !is_text_only_provider && explicit_include_free.is_none();
         let provider_for_bg = requested_provider.clone();
         let res = tokio::task::spawn_blocking(move || {
-            let dyn_img = DynamicImage::ImageRgb8(source_img.clone());
+            let dyn_img = DynamicImage::ImageRgb8((*source_img).clone());
             let mut out = detect_unified(
                 &provider_for_bg,
                 &dyn_img,
@@ -1764,7 +1766,7 @@ async fn run_pipeline_job(
         let mut list = Vec::new();
         for pid in requested_ids {
             if let Some(p) = ch.pages.get(&pid) {
-                list.push((p.id.clone(), p.revision, p.source.clone(), p.working.clone()));
+                list.push((p.id.clone(), p.revision, (*p.source).clone(), (*p.working).clone()));
             }
         }
         if list.is_empty() {
@@ -2140,7 +2142,7 @@ async fn run_pipeline_job(
                             page.composition.text_mode = "overlay".to_string();
                         }
                         if auto_clean && cleaned_count > 0 {
-                            page.working = new_working;
+                            page.working = std::sync::Arc::new(new_working);
                             page.thumbnail = new_thumb;
                         }
                         for (dst, &src) in page.mask.as_mut().iter_mut().zip(new_mask.as_raw().iter()) {

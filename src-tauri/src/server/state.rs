@@ -375,8 +375,8 @@ pub struct QaPageSummaryDto {
 pub struct PageRecord {
     pub id: String,
     pub name: String,
-    pub source: RgbImage,
-    pub working: RgbImage,
+    pub source: Arc<RgbImage>,
+    pub working: Arc<RgbImage>,
     pub mask: GrayImage,
     pub revision: u64,
     pub dirty: bool,
@@ -416,7 +416,8 @@ impl PageRecord {
     pub fn from_rgb(name: String, source: RgbImage) -> Self {
         let (w, h) = source.dimensions();
         let thumbnail = encode_thumbnail_data_url(&source);
-        let working = source.clone();
+        let source = Arc::new(source);
+        let working = Arc::clone(&source);
         let working_ptr = working.as_raw().as_ptr() as usize;
         Self {
             id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
@@ -446,6 +447,13 @@ impl PageRecord {
             source_jpeg_cache: std::sync::RwLock::new(None),
             working_jpeg_cache: std::sync::RwLock::new(None),
         }
+    }
+
+    /// Copy-on-Write mutable access to `working` pixels.
+    /// Zero-cost when uniquely owned; clones lazily only on first mutation while shared with `source`/undo.
+    #[inline]
+    pub fn working_mut(&mut self) -> &mut RgbImage {
+        Arc::make_mut(&mut self.working)
     }
 
     pub fn uses_source_as_working(&self) -> bool {
@@ -507,9 +515,12 @@ impl PageRecord {
         }
     }
 
-    /// Cached O(1) check whether `working` differs from `source` (avoids scanning 6 MB × N pages
-    /// on every `/v1/state` refresh, while auto-invalidating whenever `revision` or buffer changes).
+    /// Cached O(1) check whether `working` differs from `source` (instant `Arc::ptr_eq` fast path
+    /// for unmodified CoW pages, plus cached fallback when buffers diverge).
     pub fn is_working_modified(&self) -> bool {
+        if Arc::ptr_eq(&self.working, &self.source) {
+            return false;
+        }
         let ptr = self.working.as_raw().as_ptr() as usize;
         if self.working_diff_rev.load(Ordering::Relaxed) == self.revision
             && self.working_diff_ptr.load(Ordering::Relaxed) == ptr
@@ -526,7 +537,7 @@ impl PageRecord {
     pub fn snapshot(&self) -> PageSnapshot {
         PageSnapshot {
             source: None,
-            working: Some(Arc::new(self.working.clone())),
+            working: Some(Arc::clone(&self.working)),
             mask: Some(Arc::new(self.mask.clone())),
             bubbles: self.bubbles.clone(),
             text_regions: self.text_regions.clone(),
@@ -551,7 +562,7 @@ impl PageRecord {
 
     pub fn snapshot_with_source(&self) -> PageSnapshot {
         let mut s = self.snapshot();
-        s.source = Some(Arc::new(self.source.clone()));
+        s.source = Some(Arc::clone(&self.source));
         s
     }
 
@@ -559,12 +570,12 @@ impl PageRecord {
         let mut source_changed = false;
         let mut pixels_changed = false;
         if let Some(src) = snap.source {
-            self.source = Arc::try_unwrap(src).unwrap_or_else(|a| (*a).clone());
+            self.source = src;
             source_changed = true;
             pixels_changed = true;
         }
         if let Some(w) = snap.working {
-            self.working = Arc::try_unwrap(w).unwrap_or_else(|a| (*a).clone());
+            self.working = w;
             pixels_changed = true;
         }
         if let Some(m) = snap.mask {
@@ -909,16 +920,19 @@ mod tests {
         page.revision += 1;
         assert!(!page.is_working_modified());
 
-        // Pixel undo stores working/mask and detects modification immediately after revision bump
+        // Pixel undo stores working/mask via Arc (zero copy) and CoW splits on first pixel mutation
+        assert!(Arc::ptr_eq(&page.source, &page.working));
         page.push_undo();
         assert!(page.undo_stack[1].working.is_some());
-        page.working.put_pixel(10, 10, Rgb([0, 0, 0]));
+        page.working_mut().put_pixel(10, 10, Rgb([0, 0, 0]));
+        assert!(!Arc::ptr_eq(&page.source, &page.working));
         page.revision += 1;
         assert!(page.is_working_modified());
 
-        // Undo pixel edit -> working restored to white -> cached flag updates to false
+        // Undo pixel edit -> working restored to shared Arc with source
         let (ok, _) = page.undo();
         assert!(ok);
+        assert!(Arc::ptr_eq(&page.source, &page.working));
         assert!(!page.is_working_modified());
         assert_eq!(page.working.get_pixel(10, 10).0, [255, 255, 255]);
 
@@ -945,7 +959,7 @@ mod tests {
 
         // Pixel edit invalidates working sharing and uses revision-keyed working cache
         page.push_undo();
-        page.working.put_pixel(5, 5, Rgb([10, 10, 10]));
+        page.working_mut().put_pixel(5, 5, Rgb([10, 10, 10]));
         page.revision += 1;
         assert!(!page.uses_source_as_working());
         assert!(page.get_cached_working_jpeg().is_none());

@@ -1,27 +1,27 @@
 :root {
   color-scheme: dark;
 
-  /* 3-Level Flat Surfaces — Graphite Night × Calm Blue (NO gradients, NO glows) */
-  --bg-canvas:          #14171C;
-  --bg-surface:         #1A1D24;
-  --bg-elevated:        #222630;
-  --bg-hover:           #2A2F3A;
+  /* 3-Level True Neutral Obsidian Studio Surfaces (ZERO blue-slate wash, ZERO milky IPS haze) */
+  --bg-canvas:          #08080A;
+  --bg-surface:         #101012;
+  --bg-elevated:        #17171B;
+  --bg-hover:           #212127;
 
-  /* Borders (1px low-opacity only) */
-  --border:             rgba(255, 255, 255, 0.08);
-  --border-ctrl:        rgba(255, 255, 255, 0.12);
-  --border-strong:      rgba(255, 255, 255, 0.18);
-  --ring-page-active:   rgba(255, 255, 255, 0.40);
+  /* Crisp Solid Graphite Borders (ZERO translucent white fog) */
+  --border:             #1E1E23;
+  --border-ctrl:        #292930;
+  --border-strong:      #383842;
+  --ring-page-active:   #52525E;
 
-  /* Typography */
+  /* High-Contrast Neutral Typography */
   --font-ui:            'Inter', 'Geist', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono:          'JetBrains Mono', 'Liberation Mono', Consolas, ui-monospace, monospace;
-  --text-primary:       #E8EAEE;
-  --text-secondary:     #A3A9B6;
-  --text-muted:         #838A99;
-  --text-disabled:      #616775;
-  --text-done-primary:  #A8AEBC;
-  --text-done-secondary:#788090;
+  --text-primary:       #F4F4F6;
+  --text-secondary:     #A1A1AA;
+  --text-muted:         #70707A;
+  --text-disabled:      #46464F;
+  --text-done-primary:  #B2B2BC;
+  --text-done-secondary:#70707A;
 
   /* Primary Accent — Calm Blue (STRICT: 1 Primary CTA per screen + canvas selection + focus) */
   --accent:             #2F6BEA;
@@ -214,38 +214,4 @@
   --mb-ctrl-h:          32px;
   --mb-radius-ctrl:     8px;
   --mb-radius-modal:    12px;
-}
-
-/* Optional Washi Light surface tokens when toggled in Settings -> Tema */
-:root[data-theme='washi-light'] {
-  color-scheme: light;
-  --set-bg-input:       #ECEAE4;
-  --set-bg-dialog:      #F7F5F0;
-  --set-bg-control:     #E3E0D8;
-  --set-bg-control-hi:  #D8D4CA;
-  --set-border:         rgba(18, 20, 26, 0.10);
-  --set-border-ctrl:    rgba(18, 20, 26, 0.16);
-  --set-border-dialog:  rgba(18, 20, 26, 0.22);
-  --set-focus-ring:     rgba(18, 20, 26, 0.36);
-  --set-text-primary:   #17191F;
-  --set-text-secondary: #4C5160;
-  --set-text-muted:     #6A7080;
-  --set-toggle-on:      #1F232C;
-  --set-toggle-on-knob: #F7F5F0;
-  --set-progress-fill:  #4C5160;
-  --mb-bg-input:        #ECEAE4;
-  --mb-bg-modal:        #F7F5F0;
-  --mb-bg-control:      #E3E0D8;
-  --mb-bg-control-hi:   #D8D4CA;
-  --mb-border:          rgba(18, 20, 26, 0.10);
-  --mb-border-ctrl:     rgba(18, 20, 26, 0.16);
-  --mb-border-modal:    rgba(18, 20, 26, 0.22);
-  --mb-focus-ring:      rgba(18, 20, 26, 0.36);
-  --mb-text-primary:    #17191F;
-  --mb-text-secondary:  #4C5160;
-  --mb-text-muted:      #6A7080;
-  --mb-toggle-on:       #1F232C;
-  --mb-toggle-on-knob:  #F7F5F0;
-  --mb-progress-track:  rgba(18, 20, 26, 0.10);
-  --mb-progress-fill:   #4C5160;
 }

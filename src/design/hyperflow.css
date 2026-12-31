@@ -958,7 +958,7 @@ body {
 .hf-rail-chapter-progress {
   height: 2px;
   width: 100%;
-  background: rgba(255, 255, 255, 0.04);
+  background: #18181D;
   flex: none;
   overflow: hidden;
 }
@@ -1007,13 +1007,13 @@ body {
 }
 
 .hf-rail-item:hover {
-  background: rgba(255, 255, 255, 0.045);
+  background: #16161A;
 }
 
 .hf-rail-item.is-active {
-  background: rgba(255, 255, 255, 0.075);
-  border-color: rgba(255, 255, 255, 0.11);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+  background: #1B1B21;
+  border-color: #2B2B33;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
 }
 
 .hf-rail-item.is-active::before {
@@ -1075,16 +1075,16 @@ body {
   height: 54px;
   flex: none;
   border-radius: 5px;
-  background: #0F1115;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #08080A;
+  border: 1px solid #2A2A32;
   overflow: hidden;
   display: grid;
   place-items: center;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
 
 .hf-rail-item.is-active .hf-rail-thumb {
-  border-color: rgba(255, 255, 255, 0.28);
+  border-color: #464652;
 }
 
 .hf-rail-thumb img {
@@ -1180,7 +1180,7 @@ body {
 
 .hf-rail-pill.is-raw {
   color: var(--text-muted);
-  background: rgba(255, 255, 255, 0.04);
+  background: #17171B;
 }
 
 .hf-rail-pill.is-progress {
@@ -1217,7 +1217,7 @@ body {
   height: 2px;
   margin-top: 2px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.07);
+  background: #23232A;
   overflow: hidden;
 }
 
@@ -2752,10 +2752,10 @@ body {
   display: flex;
   flex-direction: column;
   border-radius: 14px;
-  background: #10131a;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #0F0F12;
+  border: 1px solid #26262D;
   overflow: hidden;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.8);
 }
 
 .hf-qa-inspect-bar {
@@ -2765,8 +2765,8 @@ body {
   flex-wrap: wrap;
   gap: 12px;
   padding: 10px 16px;
-  background: #141821;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #131317;
+  border-bottom: 1px solid #202026;
   flex: none;
 }
 
@@ -2847,7 +2847,7 @@ body {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: #090b10;
+  background: #08080A;
   display: flex;
 }
 
@@ -2938,8 +2938,8 @@ body {
   flex-wrap: wrap;
   gap: 8px;
   padding: 8px 16px;
-  background: #11151e;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: #101013;
+  border-bottom: 1px solid #1E1E24;
   flex: none;
 }
 
@@ -3036,13 +3036,13 @@ body {
   width: 34px;
   height: 34px;
   border-radius: 999px;
-  background: #141821;
+  background: #141418;
   border: 2px solid #ffffff;
   color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.72);
 }
 
 .hf-qa-single-wrap {
@@ -5025,15 +5025,15 @@ body {
   overflow: hidden;
 }
 
-/* ---------- Minimalist Studio Settings v3 (Chisa-inspired card calm + left sidebar rail) ---------- */
+/* ---------- Minimalist Studio Settings v3 (True Neutral Obsidian Dark) ---------- */
 .hf-settings-dialog.hf-settings-v3 {
   width: min(748px, calc(100vw - 28px));
   height: min(564px, calc(100dvh - 36px));
   max-height: min(564px, calc(100dvh - 36px));
   border-radius: 14px;
-  background: #13151A;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.03);
+  background: #0E0E11;
+  border: 1px solid #26262D;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.85);
 }
 
 .hf-set-shell {
@@ -5046,8 +5046,8 @@ body {
 .hf-set-sidebar {
   width: 184px;
   min-width: 184px;
-  background: #0F1116;
-  border-right: 1px solid rgba(255, 255, 255, 0.065);
+  background: #0A0A0C;
+  border-right: 1px solid #1C1C21;
   display: flex;
   flex-direction: column;
   padding: 14px 10px 12px;
@@ -5060,7 +5060,7 @@ body {
   align-items: center;
   gap: 9px;
   padding: 2px 6px 8px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid #1A1A1F;
 }
 
 .hf-set-sidebar-brand-copy {
@@ -5077,7 +5077,8 @@ body {
   line-height: 1;
   padding: 3px 5px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.06);
+  background: #17171C;
+  border: 1px solid #25252C;
   color: var(--text-muted);
 }
 
@@ -5110,13 +5111,13 @@ body {
 }
 
 .hf-set-nav-item:hover {
-  background: rgba(255, 255, 255, 0.045);
+  background: #151519;
   color: var(--text-primary);
 }
 
 .hf-set-nav-item.is-active {
-  background: rgba(255, 255, 255, 0.075);
-  border-color: rgba(255, 255, 255, 0.08);
+  background: #1A1A20;
+  border-color: #292932;
   color: var(--text-primary);
   font-weight: 600;
 }
@@ -5138,7 +5139,7 @@ body {
   align-items: center;
   gap: 7px;
   padding: 8px 8px 2px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid #1A1A1F;
   font-size: 11px;
 }
 
@@ -5148,7 +5149,7 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #14171D;
+  background: #101013;
 }
 
 .hf-settings-v3 .hf-set-header {
@@ -5156,7 +5157,7 @@ body {
   min-height: 48px;
   padding: 0 16px 0 22px;
   background: transparent;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.065);
+  border-bottom: 1px solid #1C1C21;
 }
 
 .hf-set-stage-head {
@@ -5182,8 +5183,8 @@ body {
   gap: 14px;
   padding: 14px 16px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.032);
-  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: #151519;
+  border: 1px solid #24242B;
 }
 
 .hf-set-about-brand {
@@ -5241,8 +5242,8 @@ body {
   gap: 3px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.026);
-  border: 1px solid rgba(255, 255, 255, 0.065);
+  background: #151519;
+  border: 1px solid #23232A;
 }
 
 .hf-set-about-spec-label {
@@ -5276,16 +5277,16 @@ body {
 .hf-set-changelog-card {
   padding: 11px 13px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(255, 255, 255, 0.065);
+  background: #141418;
+  border: 1px solid #222229;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
 .hf-set-changelog-card.is-latest {
-  background: rgba(255, 255, 255, 0.036);
-  border-color: rgba(255, 255, 255, 0.1);
+  background: #17171C;
+  border-color: #2C2C35;
 }
 
 .hf-set-changelog-top {
@@ -5300,7 +5301,7 @@ body {
   font-weight: 700;
   padding: 2px 6px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.07);
+  background: #202027;
   color: var(--text-primary);
   flex: none;
 }
@@ -5341,8 +5342,8 @@ body {
   color: var(--text-secondary);
   padding: 3px 8px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #1A1A20;
+  border: 1px solid #282830;
 }
 
 /* ---------- Topbar Pages Panel Restore Pill ---------- */
@@ -5366,20 +5367,20 @@ body {
 }
 
 .hf-pages-toggle-btn:hover {
-  background: rgba(255, 255, 255, 0.07);
+  background: #1C1C22;
   color: var(--text-primary);
 }
 
 .hf-pages-toggle-btn.is-collapsed {
   padding: 0 9px;
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.13);
+  background: #17171C;
+  border-color: #2B2B34;
   color: var(--text-primary);
 }
 
 .hf-pages-toggle-btn.is-collapsed:hover {
-  background: rgba(225, 29, 72, 0.15);
-  border-color: rgba(244, 63, 94, 0.42);
+  background: rgba(225, 29, 72, 0.16);
+  border-color: rgba(244, 63, 94, 0.48);
   color: #FFFFFF;
 }
 
@@ -5409,15 +5410,15 @@ body {
 .hf-settings-v3 .hf-set-list-row {
   padding: 11px 14px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.028);
-  border: 1px solid rgba(255, 255, 255, 0.065);
+  background: #151519;
+  border: 1px solid #23232A;
   min-height: 46px;
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .hf-settings-v3 .hf-set-list-row:hover {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.1);
+  background: #19191E;
+  border-color: #2F2F38;
 }
 
 .hf-settings-v3 .hf-set-adv-card.is-flat {
@@ -5434,23 +5435,23 @@ body {
 .hf-settings-v3 .hf-set-adv-card.is-flat .hf-set-adv-row {
   padding: 11px 14px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.028);
-  border: 1px solid rgba(255, 255, 255, 0.065);
-  border-top: 1px solid rgba(255, 255, 255, 0.065);
+  background: #151519;
+  border: 1px solid #23232A;
+  border-top: 1px solid #23232A;
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .hf-settings-v3 .hf-set-adv-card.is-flat .hf-set-adv-row:hover {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.1);
+  background: #19191E;
+  border-color: #2F2F38;
 }
 
 .hf-settings-v3 .hf-set-footer {
   height: 52px;
   min-height: 52px;
   padding: 0 18px 0 22px;
-  background: #111318;
-  border-top: 1px solid rgba(255, 255, 255, 0.065);
+  background: #0C0C0E;
+  border-top: 1px solid #1C1C21;
 }
 
 .hf-set-footer-hint {

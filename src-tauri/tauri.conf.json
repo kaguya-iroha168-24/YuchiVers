@@ -9,7 +9,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "YuchiVers", "width": 1440, "height": 900, "minWidth": 940, "minHeight": 590, "theme": "Dark", "backgroundColor": "#151619", "create": false }],
+    "windows": [{ "title": "YuchiVers", "width": 1440, "height": 900, "minWidth": 940, "minHeight": 590, "theme": "Dark", "backgroundColor": "#08080A", "create": false }],
     "security": { "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:" }
   },
   "bundle": {

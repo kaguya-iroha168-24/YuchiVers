@@ -164,16 +164,16 @@ pub(crate) async fn ensure_rust_server() -> Result<Session, String> {
     });
 
     // Background lifecycle helper:
-    // 1) Pre-warm the default MajimeV2 detector after window startup (~1.5s delay) to eliminate cold-start.
-    // 2) Periodically release idle LaMa (~350 MB RAM) after 3 minutes of non-use.
+    // Keep Home Hub lean (MajimeV2 pre-warms lazily when a chapter is opened) and periodically
+    // release idle AI sessions (LaMa after 3 min, detectors after 5 min) so RAM stays low.
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        let _ = tokio::task::spawn_blocking(crate::ai::yolo26::warmup_default_detector).await;
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         interval.tick().await;
         loop {
             interval.tick().await;
             let _ = crate::ai::inpaint::unload_if_idle(180_000);
+            let _ = crate::ai::yolo26::unload_if_idle(300_000);
+            let _ = crate::ai::ogkalu::unload_if_idle(300_000);
         }
     });
 
@@ -1475,7 +1475,7 @@ mod tests {
             let p1_id = ch.page_order[0].clone();
             let p2_id = ch.page_order[1].clone();
             if let Some(p1) = ch.pages.get_mut(&p1_id) {
-                p1.working = image::RgbImage::from_pixel(100, 120, image::Rgb([255, 255, 255]));
+                p1.working = std::sync::Arc::new(image::RgbImage::from_pixel(100, 120, image::Rgb([255, 255, 255])));
                 p1.bubbles.push(state::BubbleDto {
                     id: "b_1".to_string(),
                     rect: [10, 10, 60, 60],
@@ -1519,7 +1519,7 @@ mod tests {
                 p1.dirty = true;
             }
             if let Some(p2) = ch.pages.get_mut(&p2_id) {
-                p2.working = image::RgbImage::from_pixel(100, 120, image::Rgb([245, 245, 245]));
+                p2.working = std::sync::Arc::new(image::RgbImage::from_pixel(100, 120, image::Rgb([245, 245, 245])));
                 p2.dirty = true;
             }
             ch.active_page_id = p2_id;
@@ -1616,7 +1616,7 @@ mod tests {
             let ch = g.chapter.as_mut().unwrap();
             for pid in ch.page_order.clone() {
                 if let Some(p) = ch.pages.get_mut(&pid) {
-                    p.working = image::RgbImage::from_pixel(80, 100, image::Rgb([255, 255, 255]));
+                    p.working = std::sync::Arc::new(image::RgbImage::from_pixel(80, 100, image::Rgb([255, 255, 255])));
                     p.dirty = true;
                 }
             }
@@ -1768,7 +1768,7 @@ mod tests {
         {
             let mut g = st.store.write().unwrap();
             let p = g.chapter.as_mut().unwrap().active_page_mut().unwrap();
-            p.working = image::RgbImage::from_pixel(90, 110, image::Rgb([255, 255, 255]));
+            p.working = std::sync::Arc::new(image::RgbImage::from_pixel(90, 110, image::Rgb([255, 255, 255])));
             p.dialogues.push(state::DialogueDto {
                 id: "dlg_auto".to_string(),
                 text: "Pulih dari autosave!".to_string(),

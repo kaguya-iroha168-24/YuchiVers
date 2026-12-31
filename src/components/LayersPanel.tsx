@@ -143,7 +143,7 @@ export function LayersPanel(props: LayersPanelProps) {
         className={`w-full min-h-[28px] px-2.5 py-1.5 rounded-md border text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all duration-150 ${
           peeking
             ? 'bg-[var(--accent-selection)] border-[var(--accent)] text-[var(--accent-text)]'
-            : 'bg-[var(--bg-surface)] border-[#232730] text-[#9CA3AF] hover:text-[#F3F4F6] hover:border-[#323846]'
+            : 'bg-[var(--bg-surface)] border-[#23232A] text-[#9CA3AF] hover:text-[#F3F4F6] hover:border-[#323846]'
         }`}
       >
         <Eye size={13} />
@@ -167,7 +167,7 @@ export function LayersPanel(props: LayersPanelProps) {
               key={layer.id}
               onClick={() => setSelectedLayer(layer.id)}
               className={`bg-[var(--bg-surface)] border rounded-md p-2 flex flex-col gap-2 cursor-pointer transition-colors duration-150 ${
-                isSelected ? 'border-[var(--accent)]/70 bg-[#181B22]' : 'border-[#232730] hover:border-[#323846]'
+                isSelected ? 'border-[var(--accent)]/70 bg-[#181B22]' : 'border-[#23232A] hover:border-[#323846]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -227,7 +227,7 @@ export function LayersPanel(props: LayersPanelProps) {
 
               {isSelected && (
                 <div
-                  className="flex items-center gap-2 pt-1.5 border-t border-[#232730]"
+                  className="flex items-center gap-2 pt-1.5 border-t border-[#23232A]"
                   onClick={e => e.stopPropagation()}
                 >
                   <span className="text-[10px] text-[#9CA3AF] w-11 flex-none">Opacity</span>
@@ -248,7 +248,7 @@ export function LayersPanel(props: LayersPanelProps) {
                       className="studio-range-overlay"
                     />
                   </div>
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[#232730] text-[#F3F4F6] w-10 text-right">
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[#23232A] text-[#F3F4F6] w-10 text-right">
                     {pct}%
                   </span>
                 </div>
@@ -260,11 +260,11 @@ export function LayersPanel(props: LayersPanelProps) {
 
       {/* Dialogue sub-layers */}
       {props.typographyLayerList && (
-        <div className="pt-1 border-t border-[#232730]">{props.typographyLayerList}</div>
+        <div className="pt-1 border-t border-[#23232A]">{props.typographyLayerList}</div>
       )}
 
       {/* Section 2: Viewport HUD & Geometry Overlays (2x2 Grid) */}
-      <div className="flex flex-col gap-1.5 pt-1 border-t border-[#232730]">
+      <div className="flex flex-col gap-1.5 pt-1 border-t border-[#23232A]">
         <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF] px-0.5">
           Viewport Overlays (HUD)
         </span>
@@ -276,7 +276,7 @@ export function LayersPanel(props: LayersPanelProps) {
             className={`min-h-[28px] px-2 py-1.5 rounded-md border text-[11px] flex items-center gap-1.5 transition-colors duration-150 ${
               props.showRegions
                 ? 'bg-[var(--bg-elevated)] border-[var(--accent)]/60 text-[#F3F4F6]'
-                : 'bg-[var(--bg-surface)] border-[#232730] text-[#9CA3AF] hover:border-[#323846]'
+                : 'bg-[var(--bg-surface)] border-[#23232A] text-[#9CA3AF] hover:border-[#323846]'
             }`}
           >
             <Hash size={12} className={props.showRegions ? 'text-[var(--accent-text)]' : 'text-[#6B7280]'} />
@@ -290,7 +290,7 @@ export function LayersPanel(props: LayersPanelProps) {
             className={`min-h-[28px] px-2 py-1.5 rounded-md border text-[11px] flex items-center gap-1.5 transition-colors duration-150 ${
               props.showSelection
                 ? 'bg-[var(--bg-elevated)] border-[var(--accent)]/60 text-[#F3F4F6]'
-                : 'bg-[var(--bg-surface)] border-[#232730] text-[#9CA3AF] hover:border-[#323846]'
+                : 'bg-[var(--bg-surface)] border-[#23232A] text-[#9CA3AF] hover:border-[#323846]'
             }`}
           >
             <Move size={12} className={props.showSelection ? 'text-[var(--accent-text)]' : 'text-[#6B7280]'} />
@@ -304,7 +304,7 @@ export function LayersPanel(props: LayersPanelProps) {
             className={`min-h-[28px] px-2 py-1.5 rounded-md border text-[11px] flex items-center gap-1.5 transition-colors duration-150 ${
               props.showBoxes
                 ? 'bg-[var(--bg-elevated)] border-[var(--accent)]/60 text-[#F3F4F6]'
-                : 'bg-[var(--bg-surface)] border-[#232730] text-[#9CA3AF] hover:border-[#323846]'
+                : 'bg-[var(--bg-surface)] border-[#23232A] text-[#9CA3AF] hover:border-[#323846]'
             }`}
           >
             <Scan size={12} className={props.showBoxes ? 'text-[var(--accent-text)]' : 'text-[#6B7280]'} />
@@ -318,10 +318,10 @@ export function LayersPanel(props: LayersPanelProps) {
             onClick={() => props.onShowMask(!props.showMask)}
             className={`min-h-[28px] px-2 py-1.5 rounded-md border text-[11px] flex items-center gap-1.5 transition-colors duration-150 ${
               !props.hasMask
-                ? 'opacity-40 cursor-not-allowed bg-[var(--bg-surface)] border-[#232730] text-[#6B7280]'
+                ? 'opacity-40 cursor-not-allowed bg-[var(--bg-surface)] border-[#23232A] text-[#6B7280]'
                 : props.showMask
                   ? 'bg-[var(--bg-elevated)] border-[var(--accent)]/60 text-[#F3F4F6]'
-                  : 'bg-[var(--bg-surface)] border-[#232730] text-[#9CA3AF] hover:border-[#323846]'
+                  : 'bg-[var(--bg-surface)] border-[#23232A] text-[#9CA3AF] hover:border-[#323846]'
             }`}
           >
             <span className="w-2.5 h-2.5 rounded-full flex-none bg-[var(--accent)]/50 border border-[var(--accent)]" />
@@ -331,11 +331,11 @@ export function LayersPanel(props: LayersPanelProps) {
       </div>
 
       {/* Section 3: Export & Active Pipeline Target */}
-      <div className="flex flex-col gap-1.5 pt-1 border-t border-[#232730]">
+      <div className="flex flex-col gap-1.5 pt-1 border-t border-[#23232A]">
         <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF] px-0.5">
           Artwork in Editing &amp; Export
         </span>
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-md bg-[var(--bg-canvas)] border border-[#232730]">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-md bg-[var(--bg-canvas)] border border-[#23232A]">
           {[
             { id: 'cleaned-typeset' as const, label: 'Cleaned + Type' },
             { id: 'cleaned-only' as const, label: 'Cleaned Only' },

@@ -1684,7 +1684,7 @@ pub(crate) async fn clean_bubbles_batch(
             return api_error(StatusCode::NOT_FOUND, "Kotak target tidak ditemukan.");
         }
         (
-            page.working.clone(),
+            (*page.working).clone(),
             items,
             page.id.clone(),
             payload.method.unwrap_or_else(|| "auto".to_string()),
@@ -1777,7 +1777,7 @@ pub(crate) async fn clean_bubbles_batch(
             .and_then(|c| c.pages.get_mut(&page_id_snap))
         {
             page.push_undo();
-            page.working = new_working;
+            page.working = std::sync::Arc::new(new_working);
             page.thumbnail = crate::server::state::encode_thumbnail_data_url(&page.working);
             for (dst, &src) in page.mask.as_mut().iter_mut().zip(applied_mask.as_raw().iter()) {
                 if src > 0 {
@@ -1868,7 +1868,7 @@ pub(crate) async fn clean_confirm(
             },
         );
         (
-            page.working.clone(),
+            (*page.working).clone(),
             wh.mask,
             prev.safe.clone(),
             prev.bubble_ids.clone(),
@@ -1920,7 +1920,7 @@ pub(crate) async fn clean_confirm(
             .and_then(|c| c.pages.get_mut(&page_id_snap))
         {
             page.push_undo();
-            page.working = new_working;
+            page.working = std::sync::Arc::new(new_working);
             page.thumbnail = crate::server::state::encode_thumbnail_data_url(&page.working);
             for (dst, &src) in page.mask.as_mut().iter_mut().zip(mask_clone.as_raw().iter()) {
                 if src > 0 {
@@ -2034,10 +2034,12 @@ pub(crate) async fn healing_direct(
         page.push_undo();
         match payload.mode.as_str() {
             "restore" => {
+                let src_arc = std::sync::Arc::clone(&page.source);
+                let work_mut = page.working_mut();
                 for y in 0..h {
                     for x in 0..w {
                         if stroke.get_pixel(x, y).0[0] > 0 {
-                            page.working.put_pixel(x, y, *page.source.get_pixel(x, y));
+                            work_mut.put_pixel(x, y, *src_arc.get_pixel(x, y));
                         }
                     }
                 }
@@ -2087,11 +2089,11 @@ pub(crate) async fn healing_direct(
                         }
                     }
                 }
-                apply_solid_fill(&mut page.working, &stroke, fill);
+                apply_solid_fill(page.working_mut(), &stroke, fill);
             }
             _ => {
                 // "paint"
-                apply_solid_fill(&mut page.working, &stroke, payload.color);
+                apply_solid_fill(page.working_mut(), &stroke, payload.color);
             }
         }
         page.thumbnail = crate::server::state::encode_thumbnail_data_url(&page.working);
@@ -2326,7 +2328,7 @@ pub(crate) async fn healing_roi(
             (max_x.saturating_sub(min_x) + 1) as i32,
             (max_y.saturating_sub(min_y) + 1) as i32,
         ];
-        (page.working.clone(), mask, page.id.clone(), roi, method)
+        ((*page.working).clone(), mask, page.id.clone(), roi, method)
     };
 
     let mask_for_worker = mask.clone();
@@ -2371,7 +2373,7 @@ pub(crate) async fn healing_roi(
             .and_then(|c| c.pages.get_mut(&page_id_snap))
         {
             page.push_undo();
-            page.working = new_working;
+            page.working = std::sync::Arc::new(new_working);
             page.thumbnail = crate::server::state::encode_thumbnail_data_url(&page.working);
             for (dst, &src) in page.mask.as_mut().iter_mut().zip(mask.as_raw().iter()) {
                 if src > 0 {

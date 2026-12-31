@@ -8,7 +8,9 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ai::build_ort_session;
 use crate::backend::workspace;
@@ -45,11 +47,35 @@ pub struct OgkaluDetectionOutput {
 }
 
 static OGKALU_SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static OGKALU_LAST_USED_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 pub(crate) fn reset_session() {
     if let Ok(mut guard) = OGKALU_SESSION.lock() {
         *guard = None;
     }
+    OGKALU_LAST_USED_MS.store(0, Ordering::Relaxed);
+}
+
+pub(crate) fn unload_if_idle(idle_ms: u64) -> bool {
+    let last = OGKALU_LAST_USED_MS.load(Ordering::Relaxed);
+    if last == 0 || now_ms().saturating_sub(last) < idle_ms {
+        return false;
+    }
+    if let Ok(mut guard) = OGKALU_SESSION.try_lock() {
+        if guard.is_some() {
+            *guard = None;
+            OGKALU_LAST_USED_MS.store(0, Ordering::Relaxed);
+            return true;
+        }
+    }
+    false
 }
 
 pub fn model_path() -> Result<PathBuf, String> {
@@ -84,6 +110,7 @@ fn lock_or_init_session() -> Result<std::sync::MutexGuard<'static, Option<Sessio
         .lock()
         .map_err(|_| "Ogkalu ONNX session lock poisoned.".to_string())?;
     if guard.is_some() {
+        OGKALU_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
         return Ok(guard);
     }
     let path = model_path()?;
@@ -100,6 +127,7 @@ fn lock_or_init_session() -> Result<std::sync::MutexGuard<'static, Option<Sessio
         build_ort_session(&path, GraphOptimizationLevel::Level3, cpu_threads, true, "Ogkalu")?;
 
     *guard = Some(session);
+    OGKALU_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
     Ok(guard)
 }
 

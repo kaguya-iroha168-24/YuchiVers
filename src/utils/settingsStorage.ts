@@ -74,7 +74,7 @@ export interface AtelierSettings {
     vramPolicy: 'keep_in_vram' | 'sequential_low_vram';
   };
   appearance: {
-    theme: 'sumi-dark' | 'washi-light';
+    theme: 'sumi-dark';
     defaultExportFormat: 'cbz' | 'psd' | 'png';
     exportFolder: string;
     uiLanguage: 'id' | 'en' | 'ja';
@@ -266,7 +266,7 @@ export function loadAtelierSettings(): AtelierSettings {
             : (parsed.bubbleOcr?.detectionModel ?? DEFAULT_ATELIER_SETTINGS.bubbleOcr.detectionModel),
       },
       inpainting: { ...DEFAULT_ATELIER_SETTINGS.inpainting, ...parsed.inpainting },
-      appearance: { ...DEFAULT_ATELIER_SETTINGS.appearance, ...parsed.appearance },
+      appearance: { ...DEFAULT_ATELIER_SETTINGS.appearance, ...parsed.appearance, theme: 'sumi-dark' },
       typography: {
         ...DEFAULT_ATELIER_SETTINGS.typography,
         ...parsed.typography,
