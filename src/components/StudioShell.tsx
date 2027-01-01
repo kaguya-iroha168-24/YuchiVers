@@ -623,6 +623,8 @@ export function EngineStatusBar({
   activeContext,
   activeBubbleLabel,
   chapterChip,
+  centerControls,
+  rightControls,
   errorCount = 0,
   onJumpError,
   onCancel,
@@ -631,6 +633,8 @@ export function EngineStatusBar({
   activeBubbleLabel?: string | null;
   bubbleSummary?: string;
   chapterChip?: { variant: 'ok' | 'warn' | 'err'; label: string; title?: string; onClick?: () => void } | null;
+  centerControls?: ReactNode;
+  rightControls?: ReactNode;
   zoom?: ReactNode;
   zoomPercent?: number;
   errorCount?: number;
@@ -652,7 +656,7 @@ export function EngineStatusBar({
     chapterChip?.variant === 'err' ? 'is-err' : chapterChip?.variant === 'ok' ? 'is-ok' : '';
 
   return (
-    <footer className="engine-statusbar hf-statusbar" aria-label="Status bar">
+    <footer className="engine-statusbar hf-statusbar yw-unified-statusbar" aria-label="Status bar">
       <div className="hf-status-left">
         {chapterChip && (
           chapterChip.onClick ? (
@@ -671,6 +675,9 @@ export function EngineStatusBar({
           )
         )}
         <span className="truncate">{leftLabel}</span>
+        {document && !centerControls && (
+          <span className="yw-status-dims">{document.width} × {document.height}</span>
+        )}
         {job?.status === 'running' && onCancel && (
           <button
             type="button"
@@ -684,10 +691,11 @@ export function EngineStatusBar({
       </div>
 
       <div className="hf-status-center">
-        {document ? `${document.width} × ${document.height}` : ''}
+        {centerControls ?? (document ? `${document.width} × ${document.height}` : '')}
       </div>
 
       <div className="hf-status-right">
+        {rightControls}
         {errorCount > 0 ? (
           <button
             type="button"
@@ -696,12 +704,12 @@ export function EngineStatusBar({
             title="Jump to next overflow / error (Ctrl+Shift+N)"
           >
             <AlertTriangle size={12} strokeWidth={1.75} aria-hidden="true" />
-            <span>{errorCount} {errorCount === 1 ? 'error' : 'errors'}</span>
+            <span>{errorCount}</span>
           </button>
         ) : (
-          <span className="hf-status-err-btn is-ok">
+          <span className="hf-status-err-btn is-ok" title="0 errors">
             <Check size={12} strokeWidth={2} aria-hidden="true" />
-            <span>0 errors</span>
+            <span>0</span>
           </span>
         )}
       </div>

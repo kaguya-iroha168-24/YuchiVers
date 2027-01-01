@@ -7,17 +7,18 @@ export type PixelPointer = { point: Point; source: 'original' | 'editing' } | nu
 
 const MIN_CANVAS_SCALE = 0.34;
 const MAX_CANVAS_ZOOM = 12;
+const VIEWPORT_FIT_PAD = 14;
 
 function minScaleForViewport(size: { width: number; height: number }, image: { width: number; height: number }): number {
-  if (size.width <= 44 || size.height <= 44 || image.width <= 0 || image.height <= 0) {
+  if (size.width <= VIEWPORT_FIT_PAD || size.height <= VIEWPORT_FIT_PAD || image.width <= 0 || image.height <= 0) {
     return MIN_CANVAS_SCALE;
   }
-  const pageFit = Math.min((size.width - 44) / image.width, (size.height - 44) / image.height);
+  const pageFit = Math.min((size.width - VIEWPORT_FIT_PAD) / image.width, (size.height - VIEWPORT_FIT_PAD) / image.height);
   return Math.max(0.15, Math.min(MIN_CANVAS_SCALE, pageFit));
 }
 
 export function fitScale(size: { width: number; height: number }, image: { width: number; height: number }, fit: FitMode, zoom: number): number {
-  const base = fit === 'actual' ? 1 : fit === 'width' ? (size.width - 44) / image.width : Math.min((size.width - 44) / image.width, (size.height - 44) / image.height);
+  const base = fit === 'actual' ? 1 : fit === 'width' ? (size.width - VIEWPORT_FIT_PAD) / image.width : Math.min((size.width - VIEWPORT_FIT_PAD) / image.width, (size.height - VIEWPORT_FIT_PAD) / image.height);
   return Math.max(minScaleForViewport(size, image), base * zoom);
 }
 export function imageOffset(size: { width: number; height: number }, image: { width: number; height: number }, pan: Point, scale: number): Point {

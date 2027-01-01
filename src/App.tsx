@@ -2,7 +2,7 @@ import { sourceValue } from './ui/sourceText';
 import { PageFrames, type PageFrame } from './ui/pageFrames';
 import { PageNavigation } from './ui/pageNavigation';
 import { processingPageIds, processingMessage, refreshJobImages, textCleanHint } from './ui/processing';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@radix-ui/react-tooltip';
 import { Toaster } from 'sonner';
@@ -59,7 +59,7 @@ import { LiveProgressDock } from './components/LiveProgressDock';
 import { QALightbox } from './components/QALightbox';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
 import { blocksStudioShortcuts, resolveStudioShortcut } from './ui/shortcuts';
-import { CanvasWorkspace, ViewportModeControls, type CanvasTool, type HealingStroke, type PcdStage } from './components/CanvasWorkspace';
+import { CanvasStatusControls, CanvasWorkspace, CanvasZoomStrip, ViewportModeControls, type CanvasTool, type HealingStroke, type PcdStage } from './components/CanvasWorkspace';
 import { SourceTextDialog, sessionForRegion, type TextEditSession } from './components/SourceTextDialog';
 import { RegionInteraction, type RegionRect } from './ui/regionEditing';
 import { evaluateDialogueOverflow } from './ui/mangaUtils';
@@ -146,6 +146,8 @@ function WorkspaceStatusBar({
   tool,
   activeContext,
   chapterChip,
+  centerControls,
+  rightControls,
   errorCount,
   onJumpError,
   onCancel,
@@ -158,6 +160,8 @@ function WorkspaceStatusBar({
   tool: Tool;
   activeContext: string;
   chapterChip?: { variant: 'ok' | 'warn' | 'err'; label: string; title?: string; onClick?: () => void } | null;
+  centerControls?: ReactNode;
+  rightControls?: ReactNode;
   errorCount: number;
   onJumpError?: () => void;
   onCancel?: () => void;
@@ -173,6 +177,8 @@ function WorkspaceStatusBar({
       controller={controller}
       activeContext={activeContext}
       chapterChip={chapterChip}
+      centerControls={centerControls}
+      rightControls={rightControls}
       zoomPercent={document ? Math.round(scale * 100) : undefined}
       errorCount={errorCount}
       onJumpError={onJumpError}
@@ -193,8 +199,8 @@ export default function App() {
   const initialAtelierSettings = useMemo(() => loadAtelierSettings(), []);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
-  const [leftWidth, setLeftWidth] = useState(206);
-  const [rightWidth, setRightWidth] = useState(304);
+  const [leftWidth, setLeftWidth] = useState(172);
+  const [rightWidth, setRightWidth] = useState(274);
   const [exportOpen, setExportOpen] = useState(false);
   const [showOriginal] = useState(true);
   const [showWorking, setShowWorking] = useState(true);
@@ -3438,7 +3444,7 @@ export default function App() {
                     onOpen={addPages}
                   />
                 )}
-                <DockResizeHandle side="left" width={leftWidth} minimum={184} maximum={268} onResize={setLeftWidth} />
+                <DockResizeHandle side="left" width={leftWidth} minimum={156} maximum={248} onResize={setLeftWidth} />
               </div>
             )}
             {!zenHidden && verticalToolDockNode}
@@ -3772,7 +3778,7 @@ export default function App() {
                   )}
                   </div>
                 </InspectorDock>
-                <DockResizeHandle side="right" width={rightWidth} minimum={288} maximum={340} onResize={setRightWidth} />
+                <DockResizeHandle side="right" width={rightWidth} minimum={256} maximum={332} onResize={setRightWidth} />
               </div>
             )}
           </main>
@@ -3787,6 +3793,23 @@ export default function App() {
           tool={tool}
           activeContext={activeStatusContext}
           chapterChip={chapterChip}
+          centerControls={
+            displayDocument && stage !== 'qa' ? (
+              <CanvasStatusControls
+                controller={viewport}
+                pcdStage={pcdStage}
+                onPcdStage={nextPcd => {
+                  setPcdStage(nextPcd);
+                  if (nextPcd !== 'mask' && !preview) setShowMask(false);
+                }}
+                showDebugOverlay={showDebugOverlay}
+                onToggleDebugOverlay={() => setShowDebugOverlay(v => !v)}
+              />
+            ) : undefined
+          }
+          rightControls={
+            displayDocument && stage !== 'qa' ? <CanvasZoomStrip controller={viewport} /> : undefined
+          }
           errorCount={overflowEntries.length}
           onJumpError={overflowEntries.length > 0 ? jumpToNextOverflow : undefined}
           onCancel={activeJob ? () => { if (api) void api.post(`/v1/jobs/${activeJob.id}/cancel`).catch(reportError); } : undefined}
@@ -3830,7 +3853,7 @@ export default function App() {
       />
     )}
     {textEditor && <SourceTextDialog session={textEditor} busy={busy} error={textEditorError} onClose={() => { if (!busy) setTextEditor(null); }} onSave={value => void saveEditorText(value)} />}
-    {settings && <PreferencesDialog api={api} needsGeminiKey={Boolean(settings.needsGeminiKey)} initialSection={settings.section} onClose={() => setSettings(null)} density={density} onDensity={setDensity} exportFormat={exportFormat} onExportFormat={setExportFormat} provider={provider} onProvider={setProvider} detectionMode={detectionMode} onDetectionMode={mode => { setDetectionMode(mode); setShowBoxes(true); resetSelection(); if (tool.startsWith('mask-')) setTool('select'); }} textMode={composition.text_mode ?? 'clean'} onTextMode={document && api ? mode => changeComposition({text_mode:mode}) : undefined} includeFreeText={includeFreeText} onIncludeFreeText={setIncludeFreeText} busy={busy || jobActive || regionGesture || Boolean(textEditor)} onAtelierSettingsApplied={nextSettings => { setProvider(nextSettings.bubbleOcr.detectionModel); setInpaintEngine(nextSettings.inpainting.defaultEngine); setHealingDilation(nextSettings.inpainting.autoDilation); setMethod(nextSettings.inpainting.defaultEngine === 'opencv' ? 'Telea Inpainting' : 'Auto / Recommended'); setAutoSaveIntervalSec(nextSettings.appearance.autoSaveIntervalSec ?? 180); }} onReset={() => { setDensity('Balanced'); setLeftCollapsed(false); setRightCollapsed(false); setLeftWidth(192); setRightWidth(304); viewport.reset(); }} />}
+    {settings && <PreferencesDialog api={api} needsGeminiKey={Boolean(settings.needsGeminiKey)} initialSection={settings.section} onClose={() => setSettings(null)} density={density} onDensity={setDensity} exportFormat={exportFormat} onExportFormat={setExportFormat} provider={provider} onProvider={setProvider} detectionMode={detectionMode} onDetectionMode={mode => { setDetectionMode(mode); setShowBoxes(true); resetSelection(); if (tool.startsWith('mask-')) setTool('select'); }} textMode={composition.text_mode ?? 'clean'} onTextMode={document && api ? mode => changeComposition({text_mode:mode}) : undefined} includeFreeText={includeFreeText} onIncludeFreeText={setIncludeFreeText} busy={busy || jobActive || regionGesture || Boolean(textEditor)} onAtelierSettingsApplied={nextSettings => { setProvider(nextSettings.bubbleOcr.detectionModel); setInpaintEngine(nextSettings.inpainting.defaultEngine); setHealingDilation(nextSettings.inpainting.autoDilation); setMethod(nextSettings.inpainting.defaultEngine === 'opencv' ? 'Telea Inpainting' : 'Auto / Recommended'); setAutoSaveIntervalSec(nextSettings.appearance.autoSaveIntervalSec ?? 180); }} onReset={() => { setDensity('Balanced'); setLeftCollapsed(false); setRightCollapsed(false); setLeftWidth(172); setRightWidth(274); viewport.reset(); }} />}
     {glossaryOpen && api && <GlossaryDialog api={api} onClose={() => setGlossaryOpen(false)} />}
     {exportOpen && document && api && (
       <QuickExportDialog

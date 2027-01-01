@@ -76,7 +76,7 @@ export function curtainSplitFromClientX(
   return Math.max(0, Math.min(1, (localX - imgLeft) / Math.max(1, imgWidth)));
 }
 
-export function FloatingCanvasToolbar({
+export function CanvasStatusControls({
   controller,
   pcdStage = 'final',
   onPcdStage,
@@ -84,14 +84,12 @@ export function FloatingCanvasToolbar({
   onToggleDebugOverlay,
 }: {
   controller: ViewportController;
-  boxOps?: ReactNode;
   pcdStage?: PcdStage;
   onPcdStage?: (stage: PcdStage) => void;
   showDebugOverlay?: boolean;
   onToggleDebugOverlay?: () => void;
 }) {
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
-  const { scale } = useSyncExternalStore(controller.subscribeMetrics, controller.getMetrics, controller.getMetrics);
   const viewModes: Array<{ id: ViewMode; label: string; title: string }> = [
     { id: 'dual', label: 'Split', title: 'Synced Dual-Canvas Split View' },
     { id: 'onion', label: 'Curtain', title: 'Curtain Wipe Compare View' },
@@ -105,75 +103,71 @@ export function FloatingCanvasToolbar({
   ];
 
   return (
-    <aside
-      className="yw-bottom-bar"
-      role="toolbar"
-      aria-label="Kontrol tampilan kanvas dan zoom"
-      onPointerDown={event => event.stopPropagation()}
-    >
-      <div className="yw-bottom-bar-left">
-        <div className="yw-bar-group" role="group" aria-label="Mode tampilan kanvas">
-          {viewModes.map(m => (
-            <button
-              key={m.id}
-              type="button"
-              className={`yw-bar-btn ${view.mode === m.id ? 'is-active' : ''}`}
-              title={m.title}
-              aria-pressed={view.mode === m.id}
-              onClick={() => controller.update({ mode: m.id, peek: false })}
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
+    <div className="yw-status-controls" role="toolbar" aria-label="Kontrol tampilan kanvas">
+      <div className="yw-bar-group" role="group" aria-label="Mode tampilan kanvas">
+        {viewModes.map(m => (
+          <button
+            key={m.id}
+            type="button"
+            className={`yw-bar-btn ${view.mode === m.id ? 'is-active' : ''}`}
+            title={m.title}
+            aria-pressed={view.mode === m.id}
+            onClick={() => controller.update({ mode: m.id, peek: false })}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
 
-        {onPcdStage && (
-          <>
-            <div className="yw-bar-sep" aria-hidden="true" />
-            <div className="yw-bar-group" role="group" aria-label="Lapisan kanvas">
-              {stages.map(s => (
-                <button
-                  key={s.id}
-                  type="button"
-                  className={`yw-bar-btn ${pcdStage === s.id ? 'is-active' : ''}`}
-                  title={s.title}
-                  aria-pressed={pcdStage === s.id}
-                  onClick={() => onPcdStage(s.id)}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-
-        {onToggleDebugOverlay && (
-          <>
-            <div className="yw-bar-sep" aria-hidden="true" />
-            <div className="yw-bar-group" role="group" aria-label="Debug overlay">
+      {onPcdStage && (
+        <>
+          <div className="yw-bar-sep" aria-hidden="true" />
+          <div className="yw-bar-group" role="group" aria-label="Lapisan kanvas">
+            {stages.map(s => (
               <button
+                key={s.id}
                 type="button"
-                className={`yw-bar-btn ${showDebugOverlay ? 'is-active' : ''}`}
-                title="Tampilkan Debug Overlay (body_mask cyan, safe_mask hijau/merah, kategori & rasio)"
-                aria-pressed={showDebugOverlay}
-                onClick={onToggleDebugOverlay}
+                className={`yw-bar-btn ${pcdStage === s.id ? 'is-active' : ''}`}
+                title={s.title}
+                aria-pressed={pcdStage === s.id}
+                onClick={() => onPcdStage(s.id)}
               >
-                Debug
+                {s.label}
               </button>
-            </div>
-          </>
-        )}
-      </div>
+            ))}
+          </div>
+        </>
+      )}
 
-      <div className="yw-bottom-bar-right">
-        <div className="yw-bar-group" role="group" aria-label="Kontrol zoom">
-          <button type="button" className="yw-bar-btn is-zoom-step" title="Perkecil (−)" aria-label="Perkecil zoom" onClick={() => controller.zoomBy(1 / 1.2)}>−</button>
-          <button type="button" className="yw-bar-btn is-zoom-readout" title="Reset zoom ke 100%" onClick={() => controller.actualScale(1.0)}>{Math.round(scale * 100)}%</button>
-          <button type="button" className="yw-bar-btn is-zoom-step" title="Perbesar (+)" aria-label="Perbesar zoom" onClick={() => controller.zoomBy(1.2)}>+</button>
-          <button type="button" className="yw-bar-btn" title="Sesuaikan halaman (Fit)" aria-label="Fit halaman" onClick={() => controller.fit('page')}>Fit</button>
-        </div>
-      </div>
-    </aside>
+      {onToggleDebugOverlay && (
+        <>
+          <div className="yw-bar-sep" aria-hidden="true" />
+          <div className="yw-bar-group" role="group" aria-label="Debug overlay">
+            <button
+              type="button"
+              className={`yw-bar-btn ${showDebugOverlay ? 'is-active' : ''}`}
+              title="Tampilkan Debug Overlay (body_mask cyan, safe_mask hijau/merah, gap)"
+              aria-pressed={showDebugOverlay}
+              onClick={onToggleDebugOverlay}
+            >
+              Debug
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function CanvasZoomStrip({ controller }: { controller: ViewportController }) {
+  const { scale } = useSyncExternalStore(controller.subscribeMetrics, controller.getMetrics, controller.getMetrics);
+  return (
+    <div className="yw-bar-group" role="group" aria-label="Kontrol zoom">
+      <button id="canvas-zoom-out" type="button" className="yw-bar-btn is-zoom-step" title="Perkecil (−)" aria-label="Perkecil zoom" onClick={() => controller.zoomBy(1 / 1.2)}>−</button>
+      <button type="button" className="yw-bar-btn is-zoom-readout" title="Reset zoom ke 100%" onClick={() => controller.actualScale(1.0)}>{Math.round(scale * 100)}%</button>
+      <button type="button" className="yw-bar-btn is-zoom-step" title="Perbesar (+)" aria-label="Perbesar zoom" onClick={() => controller.zoomBy(1.2)}>+</button>
+      <button type="button" className="yw-bar-btn" title="Sesuaikan halaman (Fit)" aria-label="Fit halaman" onClick={() => controller.fit('page')}>Fit</button>
+    </div>
   );
 }
 
@@ -948,7 +942,7 @@ export function CanvasWorkspace(props: {
   const qol = useQolCanvas();
   const activeStage: PcdStage = props.pcdStage ?? 'final';
   const rulerSize = props.showRulers ? 20 : 0;
-  const captionOffset = view.mode === 'onion' ? 0 : 30;
+  const captionOffset = view.mode === 'onion' ? 0 : 24;
   const area = {
     width: Math.max(1, (view.mode === 'dual' ? (size.width - 1) / 2 : size.width) - rulerSize),
     height: Math.max(1, size.height - captionOffset - rulerSize),
@@ -1063,15 +1057,6 @@ export function CanvasWorkspace(props: {
 
         {props.onCanvasHud}
       </div>
-
-      <FloatingCanvasToolbar
-        controller={props.controller}
-        boxOps={qol?.boxOpsNode}
-        pcdStage={activeStage}
-        onPcdStage={props.onPcdStage}
-        showDebugOverlay={props.showDebugOverlay}
-        onToggleDebugOverlay={props.onToggleDebugOverlay}
-      />
     </div>
   );
 }

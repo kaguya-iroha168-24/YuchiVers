@@ -6,27 +6,27 @@
 /* ---------- 1. Top Bar (3 balanced zones, Crimson active stage) ---------- */
 
 .studio-header.hf-topbar {
-  height: 50px;
-  min-height: 50px;
+  height: 44px;
+  min-height: 44px;
   background: var(--yh-card, #141418);
   border-bottom: 1px solid var(--yh-border, #2A2A32);
-  padding: 0 12px;
-  gap: 16px;
+  padding: 0 10px;
+  gap: 12px;
 }
 
 .hf-topbar .hf-stage-switcher {
   background: var(--yh-bg, #0C0C0E);
   border: 1px solid var(--yh-border, #2A2A32);
   border-radius: 8px;
-  padding: 3px;
+  padding: 2px;
   gap: 2px;
 }
 
 .hf-topbar .hf-stage-switcher .hf-segmented-btn {
-  min-width: 82px;
-  height: 30px;
+  min-width: 76px;
+  height: 28px;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--yh-text-secondary, #A3A3AE);
   transition: background-color 150ms ease, color 150ms ease;
@@ -80,16 +80,16 @@
   background: var(--yh-bg, #0C0C0E);
   border: 1px solid var(--yh-border, #2A2A32);
   border-radius: 8px;
-  padding: 3px;
+  padding: 2px;
   gap: 2px;
-  height: 38px;
-  min-height: 38px;
+  height: 34px;
+  min-height: 34px;
 }
 
 .hf-topbar .hf-scope-switcher .hf-segmented-btn {
-  min-width: 38px;
-  height: 30px;
-  padding: 0 10px;
+  min-width: 34px;
+  height: 28px;
+  padding: 0 9px;
   border-radius: 6px;
   font-size: 12px;
   font-weight: 600;
@@ -107,49 +107,49 @@
   box-shadow: inset 0 0 0 1px var(--yh-accent-border, rgba(96, 165, 250, 0.45));
 }
 
-/* ---------- 2. Docked Slim Tool Rail BETWEEN Pages & Canvas (46px, 0% overlap) ---------- */
+/* ---------- 2. Ultra-Slim Centered Tool Rail (38px, max canvas width) ---------- */
 
 .workarea.hf-workarea {
-  padding: 8px 10px !important;
-  gap: 8px !important;
+  padding: 4px 6px !important;
+  gap: 6px !important;
 }
 
 .yw-tool-rail {
   flex: none;
   align-self: center;
-  width: 44px;
-  min-width: 44px;
+  width: 38px;
+  min-width: 38px;
   height: auto;
-  max-height: calc(100% - 20px);
+  max-height: calc(100% - 16px);
   background: #101014;
   border: 1px solid #22222A;
-  border-radius: 12px;
-  padding: 6px 4px;
+  border-radius: 10px;
+  padding: 5px 3px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   overflow-y: auto;
   overflow-x: hidden;
   z-index: 6;
 }
 
 .yw-tool-rail-sep {
-  width: 22px;
+  width: 20px;
   height: 1px;
   background: #24242E;
-  margin: 3px 0;
+  margin: 2px 0;
   flex: none;
 }
 
 .yw-tool-btn {
   position: relative;
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   color: var(--yh-text-secondary, #A3A3AE);
   display: grid;
@@ -215,6 +215,26 @@
   min-width: 0;
 }
 
+/* Slim 24px canvas pane headers (Original / Cleaned / Translated) */
+.yw-canvas-shell .pane-header {
+  height: 24px !important;
+  min-height: 24px !important;
+  padding: 0 10px !important;
+  font-size: 11px !important;
+}
+
+.yw-status-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.yw-status-dims {
+  font-family: var(--yh-font-mono, monospace);
+  font-size: 11px;
+  color: var(--yh-text-muted, #8A8A96);
+}
+
 /* Docked bottom bar — sits BELOW artwork, 0% overlap at any zoom */
 .yw-bottom-bar {
   flex: none;
@@ -258,27 +278,27 @@
   gap: 2px;
   background: var(--yh-bg, #0C0C0E);
   border: 1px solid var(--yh-border, #2A2A32);
-  border-radius: 8px;
-  height: 30px;
+  border-radius: 7px;
+  height: 26px;
 }
 
 .yw-bar-sep {
   width: 1px;
-  height: 18px;
+  height: 15px;
   background: var(--yh-border, #2A2A32);
   flex: none;
 }
 
 .yw-bar-btn {
-  height: 24px;
-  min-height: 24px;
-  padding: 0 10px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: var(--yh-text-secondary, #A3A3AE);
   font-family: var(--yh-font-sans, inherit);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -523,15 +543,134 @@
   border: 2px solid var(--yh-accent-solid, #2563EB);
 }
 
-/* ---------- 5. Bottom Status Bar (neutral info chip) ---------- */
+/* ---------- 5. Unified 34px Studio Status + Viewport + Zoom Bar ---------- */
 
-.hf-statusbar {
-  height: 28px !important;
-  min-height: 28px !important;
+.hf-statusbar.yw-unified-statusbar {
+  height: 34px !important;
+  min-height: 34px !important;
+  padding: 0 10px !important;
   background: var(--yh-card, #141418) !important;
   border-top: 1px solid var(--yh-border, #2A2A32) !important;
-  font-size: 12px !important;
+  font-size: 11.5px !important;
   color: var(--yh-text-secondary, #A3A3AE) !important;
+  gap: 8px;
+}
+
+.hf-statusbar.yw-unified-statusbar .hf-status-left {
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.hf-statusbar.yw-unified-statusbar .hf-status-center {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hf-statusbar.yw-unified-statusbar .hf-status-right {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ---------- 5B. Dense, Zero-Scroll 274px Right Inspector (Typography & Clean) ---------- */
+
+.right-dock-container.hf-inspector-dock {
+  min-width: 256px !important;
+}
+
+.hf-inspector-inner {
+  padding: 10px !important;
+  gap: 8px !important;
+}
+
+.hf-inspector-head {
+  min-height: 26px !important;
+}
+
+.hf-inspector-title {
+  font-size: 14px !important;
+}
+
+.yw-clean-card {
+  gap: 8px !important;
+  padding: 10px !important;
+}
+
+.yw-clean-stack {
+  gap: 8px !important;
+  padding-bottom: 6px !important;
+}
+
+.hf-inspector-inner .hf-disclosure-header {
+  height: 32px !important;
+  min-height: 32px !important;
+  padding: 0 10px !important;
+}
+
+.hf-inspector-inner .hf-scrubber {
+  min-height: 40px !important;
+  padding: 6px 8px 8px !important;
+  gap: 5px !important;
+}
+
+.hf-inspector-inner .hf-scrubber-label,
+.hf-inspector-inner .hf-scrubber-value {
+  font-size: 11px !important;
+}
+
+.hf-inspector-inner .hf-typo-body {
+  gap: 7px !important;
+}
+
+.hf-inspector-inner .hf-typo-group {
+  padding: 8px !important;
+  gap: 6px !important;
+}
+
+.hf-inspector-inner .hf-typo-grid-2 {
+  gap: 6px !important;
+}
+
+.hf-inspector-inner .hf-typo-body .hf-scrubber {
+  min-height: 36px !important;
+  padding: 5px 7px 7px !important;
+  gap: 4px !important;
+}
+
+.hf-inspector-inner .hf-typo-swatch {
+  padding: 0 6px !important;
+  height: 30px !important;
+  gap: 5px !important;
+}
+
+.hf-inspector-inner .hf-typo-swatch-name {
+  font-size: 11px !important;
+}
+
+.hf-inspector-inner .hf-typo-swatch-hex {
+  font-size: 10px !important;
+}
+
+.hf-inspector-inner .hf-typo-rot-fit-row {
+  gap: 5px !important;
+}
+
+.hf-inspector-inner .hf-typo-rot-btn {
+  padding: 0 6px !important;
+  font-size: 11px !important;
+  height: 28px !important;
+}
+
+.hf-inspector-inner .hf-typo-autofit-btn,
+.hf-inspector-inner .hf-typo-halo-btn {
+  height: 28px !important;
+  padding: 0 7px !important;
+  font-size: 11px !important;
 }
 
 .yw-status-chip-neutral {
@@ -678,38 +817,46 @@
 /* ---------- 8. Clean Dual-Mode Pages Rail (List View & Large Preview Card View) ---------- */
 
 .left-dock-container.hf-left-dock {
-  max-width: 268px !important;
+  max-width: 248px !important;
 }
 
 .chapter-navigator.hf-page-rail {
-  min-width: 184px !important;
-  max-width: 268px !important;
+  min-width: 156px !important;
+  max-width: 248px !important;
   background: #111115 !important;
   border-color: #24242D !important;
 }
 
-.hf-rail-list {
-  padding: 6px !important;
-  gap: 5px !important;
+.hf-rail-header {
+  padding: 8px 8px 6px 10px !important;
 }
 
-/* Mode 1: Compact List View (clean rows: thumb + Page N + filename) */
+.hf-rail-filter-wrap {
+  padding: 0 6px 6px !important;
+}
+
+.hf-rail-list {
+  padding: 5px !important;
+  gap: 4px !important;
+}
+
+/* Mode 1: Compact List View (clean rows: thumb + Page N + filename, Chisa-slim 172px) */
 .hf-rail-item.is-list-card {
   flex: 0 0 auto !important;
-  height: 60px !important;
-  min-height: 60px !important;
-  padding: 5px 8px 5px 10px !important;
-  border-radius: 9px !important;
+  height: 52px !important;
+  min-height: 52px !important;
+  padding: 4px 6px 4px 8px !important;
+  border-radius: 8px !important;
 }
 
 .hf-rail-item.is-list-card .hf-rail-item-btn {
-  gap: 9px !important;
+  gap: 7px !important;
 }
 
 .hf-rail-item.is-list-card .hf-rail-thumb {
-  width: 36px !important;
-  height: 48px !important;
-  border-radius: 5px !important;
+  width: 32px !important;
+  height: 44px !important;
+  border-radius: 4px !important;
 }
 
 /* Mode 2: Large Thumbnail Preview View (vertical manga cards, ZERO overlap) */
@@ -718,8 +865,8 @@
   display: block !important;
   height: auto !important;
   min-height: 0 !important;
-  padding: 6px !important;
-  border-radius: 10px !important;
+  padding: 5px !important;
+  border-radius: 9px !important;
   overflow: visible !important;
 }
 
@@ -733,14 +880,14 @@
   align-items: stretch !important;
   width: 100% !important;
   height: auto !important;
-  gap: 6px !important;
+  gap: 5px !important;
 }
 
 .hf-rail-item.is-preview-card .hf-rail-thumb {
   position: relative;
   flex: 0 0 auto !important;
   width: 100% !important;
-  height: 196px !important;
+  height: 158px !important;
   border-radius: 6px !important;
   background: #0A0A0D;
   border: 1px solid #2A2A34;
